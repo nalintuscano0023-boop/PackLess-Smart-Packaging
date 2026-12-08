@@ -32,10 +32,17 @@ import {
   saveSimulationCounts,
   saveUserPreferences,
 } from './storage/localStore';
+import { sanitizeDemoPhotoPath } from './security/sanitize';
 import { OverviewView } from './components/OverviewView';
 import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
 import { ImpactReportView } from './components/ImpactReportView';
 import { AboutView } from './components/AboutView';
+import {
+  clearAllBoxPhotos,
+  deleteBoxPhoto,
+  loadAllBoxPhotos,
+  saveBoxPhoto,
+} from './storage/photoStore';
 import { ThemeProvider } from './theme/useTheme';
 import { ThemeToggle } from './components/ThemeToggle';
 
@@ -69,6 +76,8 @@ export function App() {
     loadSimulationCounts()
   );
   const [allocations, setAllocations] = useState<AllocationRecord[]>(() => loadAllocations());
+  const [boxPhotos, setBoxPhotos] = useState<Record<string, string>>({});
+  const [demoBoxSignal, setDemoBoxSignal] = useState<number>(0);
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => loadSavedProducts()[0]?.id ?? ''
@@ -122,6 +131,18 @@ export function App() {
     saveAllocations(allocations);
   }, [allocations]);
 
+  useEffect(() => {
+    let active = true;
+    loadAllBoxPhotos(boxes.map((b) => b.id)).then((loaded) => {
+      if (active && Object.keys(loaded).length > 0) {
+        setBoxPhotos((prev) => ({ ...loaded, ...prev }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleConfirmAllocation = (record: AllocationRecord) => {
     const deductionMap = new Map<string, number>();
     for (const d of record.deductions) {
@@ -158,15 +179,36 @@ export function App() {
     setAllocations((prev) => prev.filter((a) => a.id !== allocationId));
   };
 
-  const handleSaveBox = (box: BoxOption) => {
+  const handleSaveBox = (box: BoxOption, photoDataUrl?: string | null) => {
     setBoxes((prev) => {
       const exists = prev.some((b) => b.id === box.id);
       return exists ? prev.map((b) => (b.id === box.id ? box : b)) : [box, ...prev];
     });
+    if (photoDataUrl !== undefined) {
+      if (photoDataUrl) {
+        setBoxPhotos((prev) => ({ ...prev, [box.id]: photoDataUrl }));
+        if (!sanitizeDemoPhotoPath(photoDataUrl)) {
+          void saveBoxPhoto(box.id, photoDataUrl);
+        }
+      } else {
+        setBoxPhotos((prev) => {
+          const next = { ...prev };
+          delete next[box.id];
+          return next;
+        });
+        void deleteBoxPhoto(box.id);
+      }
+    }
   };
 
   const handleDeleteBox = (id: string) => {
     setBoxes((prev) => prev.filter((b) => b.id !== id));
+    setBoxPhotos((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void deleteBoxPhoto(id);
     if (baselineBoxId === id) {
       setBaselineBoxId('');
     }
@@ -174,6 +216,8 @@ export function App() {
 
   const handleResetBoxes = () => {
     setBoxes(STARTER_BOXES);
+    setBoxPhotos({});
+    void clearAllBoxPhotos();
     setBaselineBoxId('box-oversized-lg');
   };
 
@@ -207,6 +251,7 @@ export function App() {
     setSettings({ ...DEFAULT_SETTINGS });
     setBaselineBoxId(defaultScenario.suggestedBaselineBoxId);
     setOptimizeSubTab('single');
+    setDemoBoxSignal((n) => n + 1);
     setActiveTab('optimize');
   };
 
@@ -394,9 +439,11 @@ export function App() {
               handleNewBlankProduct();
             }}
             boxes={isDemoMode ? STARTER_BOXES : boxes}
-            onSaveBox={(b) => {
+            boxPhotos={isDemoMode ? {} : boxPhotos}
+            demoBoxSignal={demoBoxSignal}
+            onSaveBox={(b, photoUrl) => {
               setIsDemoMode(false);
-              handleSaveBox(b);
+              handleSaveBox(b, photoUrl);
             }}
             onDeleteBox={(id) => {
               setIsDemoMode(false);

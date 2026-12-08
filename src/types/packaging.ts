@@ -47,6 +47,52 @@ export interface BoxOption {
   isReusable?: boolean;
   condition?: PackagingCondition;
   notes?: string;
+  hasPhoto?: boolean;
+  dimensionsConfirmed?: boolean;
+  isDemo?: boolean;
+  photoAssetPath?: string;
+}
+
+export interface DemoBoxPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  imagePath: string;
+  box: BoxOption;
+}
+
+export type PhotoAnalysisStatus =
+  | 'printed-complete'
+  | 'printed-partial'
+  | 'needs-confirmation';
+
+export interface ParsedBoxStamp {
+  length: number | null;
+  width: number | null;
+  height: number | null;
+  unit: DimensionUnit | null;
+  dimensionBasisHint: 'internal' | 'external' | null;
+  materialHint: MaterialType | null;
+  reusableHint: boolean;
+  fragileHint: boolean;
+  matchedText: string | null;
+  missingFields: Array<'length' | 'width' | 'height' | 'unit'>;
+}
+
+export interface BoxPhotoAnalysisResult {
+  status: PhotoAnalysisStatus;
+  previewDataUrl: string;
+  imageWidthPx: number;
+  imageHeightPx: number;
+  compressedBytes: number;
+  boxShapeDetected: boolean;
+  cardboardToneDetected: boolean;
+  aspectHint: string | null;
+  ocrSupported: boolean;
+  ocrRawText: string;
+  parsed: ParsedBoxStamp;
+  summaryMessage: string;
+  cautionMessage: string;
 }
 
 export interface SavedProduct extends ProductSpec {

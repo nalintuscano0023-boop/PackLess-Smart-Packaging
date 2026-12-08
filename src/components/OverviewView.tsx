@@ -177,7 +177,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] border border-[var(--border-strong)] text-sm font-semibold transition-colors cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current text-[var(--brand-text)]" />
-                Try Demo
+                Try PackLess with Demo Data
               </button>
 
               <button

@@ -32,6 +32,8 @@ export const SECURITY_LIMITS = {
   MAX_QUANTITY: 1_000_000,
   MAX_CLEARANCE_MM: 200,
   MAX_STORED_ITEMS: 200,
+  MAX_PHOTO_UPLOAD_BYTES: 15 * 1024 * 1024,
+  MAX_STORED_PHOTO_CHARS: 600_000,
 } as const;
 
 const VALID_DIM_UNITS: ReadonlySet<string> = new Set(['cm', 'mm', 'in']);
@@ -213,7 +215,39 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
     isReusable: Boolean(raw.isReusable),
     condition,
     ...(notes ? { notes } : {}),
+    ...(raw.hasPhoto ? { hasPhoto: true } : {}),
+    ...(raw.dimensionsConfirmed === false ? { dimensionsConfirmed: false } : {}),
+    ...(raw.isDemo ? { isDemo: true } : {}),
+    ...(sanitizeDemoPhotoPath(raw.photoAssetPath)
+      ? { photoAssetPath: sanitizeDemoPhotoPath(raw.photoAssetPath) ?? undefined }
+      : {}),
   };
+}
+
+const SAFE_DEMO_PHOTO_PATH_RE = /^\/demo-boxes\/[a-z0-9-]+\.png$/;
+
+export function sanitizeDemoPhotoPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return SAFE_DEMO_PHOTO_PATH_RE.test(value) ? value : null;
+}
+
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/**
+ * Validates that a stored photo data URL is strictly a safe raster image (JPEG/PNG/WebP).
+ * Rejects SVG, HTML, or unexpected schemes to prevent XSS.
+ */
+export function sanitizePhotoDataUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > SECURITY_LIMITS.MAX_STORED_PHOTO_CHARS) {
+    return null;
+  }
+  return SAFE_IMAGE_DATA_URL_RE.test(value) ? value : null;
+}
+
+export function sanitizeBoxPhotoUrl(value: unknown): string | null {
+  return sanitizeDemoPhotoPath(value) ?? sanitizePhotoDataUrl(value);
 }
 
 export function sanitizeSavedProduct(raw: unknown): SavedProduct | null {

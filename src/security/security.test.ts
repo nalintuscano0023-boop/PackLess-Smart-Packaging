@@ -8,7 +8,9 @@ import {
   sanitizeAllocationRecord,
   sanitizeBoxOption,
   sanitizeCsvCell,
+  sanitizeDemoPhotoPath,
   sanitizeExportFilename,
+  sanitizePhotoDataUrl,
   sanitizeSavedOptimization,
   sanitizeSettings,
   sanitizeSimulationCounts,
@@ -330,5 +332,26 @@ describe('PackLess Security & Input Hardening', () => {
     expect(valid?.deductions).toHaveLength(1);
     expect(valid?.deductions[0].qty).toBe(15);
     expect(valid?.summary).not.toContain('\u0000');
+  });
+
+  it('rejects unsafe SVG or oversized data URLs in sanitizePhotoDataUrl', () => {
+    expect(
+      sanitizePhotoDataUrl(
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      )
+    ).not.toBeNull();
+    expect(sanitizePhotoDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
+    expect(sanitizePhotoDataUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizePhotoDataUrl('https://evil.example/a.png')).toBeNull();
+    expect(
+      sanitizePhotoDataUrl(
+        `data:image/jpeg;base64,${'A'.repeat(SECURITY_LIMITS.MAX_STORED_PHOTO_CHARS + 10)}`
+      )
+    ).toBeNull();
+
+    expect(sanitizeDemoPhotoPath('/demo-boxes/small-box.png')).toBe('/demo-boxes/small-box.png');
+    expect(sanitizeDemoPhotoPath('/demo-boxes/../secret.png')).toBeNull();
+    expect(sanitizeDemoPhotoPath('https://evil.example/box.png')).toBeNull();
+    expect(sanitizeDemoPhotoPath('/demo-boxes/bad.svg')).toBeNull();
   });
 });

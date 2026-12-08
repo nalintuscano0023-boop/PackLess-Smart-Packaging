@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   BookmarkCheck,
   Boxes,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -15,7 +16,6 @@ import {
   Package,
   PackageCheck,
   PackagePlus,
-  Plus,
   Printer,
   Recycle,
   RotateCcw,
@@ -23,6 +23,7 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Undo2,
   XCircle,
 } from 'lucide-react';
@@ -47,7 +48,6 @@ import {
   runBatchOptimization,
 } from '../engine/batchOptimizer';
 import {
-  MATERIAL_PRESETS,
   formatArea,
   formatDimsTriple,
   formatMass,
@@ -56,6 +56,7 @@ import {
 import { SECURITY_LIMITS, sanitizeExportFilename } from '../security/sanitize';
 import { BoxComparisonVisual } from './BoxComparisonVisual';
 import { BatchOptimizePanel } from './BatchOptimizePanel';
+import { BoxPhotoUploadCard } from './BoxPhotoUploadCard';
 import { LibraryView } from './LibraryView';
 import { WhatIfSimulatorPanel } from './WhatIfSimulatorPanel';
 
@@ -77,7 +78,9 @@ interface OptimizeViewProps {
   onDuplicateProduct: (item: SavedProduct) => void;
   onNewBlankProduct: () => void;
   boxes: BoxOption[];
-  onSaveBox: (box: BoxOption) => void;
+  boxPhotos?: Record<string, string>;
+  demoBoxSignal?: number;
+  onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
   onDeleteBox: (id: string) => void;
   onResetBoxes: () => void;
   settings: OptimizationSettings;
@@ -142,6 +145,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onDuplicateProduct,
   onNewBlankProduct,
   boxes,
+  boxPhotos = {},
+  demoBoxSignal = 0,
   onSaveBox,
   onDeleteBox,
   onResetBoxes,
@@ -159,13 +164,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
   const [showQuickAddBox, setShowQuickAddBox] = useState(false);
-  const [newBoxName, setNewBoxName] = useState('');
-  const [newBoxL, setNewBoxL] = useState('');
-  const [newBoxW, setNewBoxW] = useState('');
-  const [newBoxH, setNewBoxH] = useState('');
-  const [newBoxUnit, setNewBoxUnit] = useState<DimensionUnit>(product.dimensionUnit);
-  const [quickAddError, setQuickAddError] = useState<string | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
+
+  useEffect(() => {
+    if (demoBoxSignal > 0) {
+      setShowQuickAddBox(true);
+    }
+  }, [demoBoxSignal]);
+
+  const getBoxThumb = (box: BoxOption): string | undefined =>
+    boxPhotos[box.id] ?? box.photoAssetPath;
   const [justSavedOpt, setJustSavedOpt] = useState(false);
   const [justSavedProduct, setJustSavedProduct] = useState(false);
   const [justAllocatedId, setJustAllocatedId] = useState<string | null>(null);
@@ -308,43 +316,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       ...prev,
       [id]: prev[id] === false ? true : false,
     }));
-  };
-
-  const handleQuickAddBox = (e: React.FormEvent) => {
-    e.preventDefault();
-    const l = parseFloat(newBoxL);
-    const w = parseFloat(newBoxW);
-    const h = parseFloat(newBoxH);
-    if (![l, w, h].every((v) => Number.isFinite(v) && v > 0 && v <= SECURITY_LIMITS.MAX_DIM_MM)) {
-      setQuickAddError('Enter valid positive box dimensions.');
-      return;
-    }
-    const cleanName =
-      newBoxName.trim().slice(0, SECURITY_LIMITS.MAX_NAME_LENGTH) ||
-      `Box ${l}×${w}×${h} ${newBoxUnit}`;
-    const newBox: BoxOption = {
-      id: `box-${Date.now()}`,
-      name: cleanName,
-      length: l,
-      width: w,
-      height: h,
-      dimensionUnit: newBoxUnit,
-      dimensionBasis: 'internal',
-      materialType: 'single-wall',
-      wallThicknessMm: MATERIAL_PRESETS['single-wall'].defaultWallThicknessMm,
-      boardGsm: MATERIAL_PRESETS['single-wall'].defaultBoardGsm,
-      availableQty: null,
-      isReusable: false,
-      condition: 'good',
-    };
-    onSaveBox(newBox);
-    setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
-    setNewBoxName('');
-    setNewBoxL('');
-    setNewBoxW('');
-    setNewBoxH('');
-    setQuickAddError(null);
-    setShowQuickAddBox(false);
   };
 
   const handleSaveResult = () => {
@@ -505,6 +476,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       {subTab === 'library' ? (
         <LibraryView
           boxes={boxes}
+          boxPhotos={boxPhotos}
           onSaveBox={onSaveBox}
           onDeleteBox={onDeleteBox}
           onResetDefaults={onResetBoxes}
@@ -717,114 +689,101 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setQuickAddError(null);
-                    setShowQuickAddBox((v) => !v);
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
+                  onClick={() => setShowQuickAddBox((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] text-xs font-semibold text-[var(--brand-text)] hover:bg-[var(--bg-sage-strong)] transition-colors cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  {showQuickAddBox ? 'Cancel' : 'Add a box'}
+                  <Camera className="w-3.5 h-3.5" />
+                  {showQuickAddBox ? 'Close' : 'Upload Box Photo'}
                 </button>
               </div>
 
               {showQuickAddBox && (
-                <form
-                  onSubmit={handleQuickAddBox}
-                  className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-3 space-y-2.5"
-                >
-                  <input
-                    type="text"
-                    maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
-                    value={newBoxName}
-                    onChange={(e) => setNewBoxName(e.target.value)}
-                    placeholder="Box name (optional, e.g., Small Mailer)"
-                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+                <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-surface-subtle)] p-3.5">
+                  <BoxPhotoUploadCard
+                    compact
+                    defaultUnit={product.dimensionUnit}
+                    onSaveBoxWithPhoto={(newBox, photoUrl) => {
+                      onSaveBox(newBox, photoUrl);
+                      setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+                      setShowQuickAddBox(false);
+                    }}
+                    onCancel={() => setShowQuickAddBox(false)}
                   />
-                  <div className="grid grid-cols-4 gap-1.5">
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="L"
-                      aria-label="New box length"
-                      value={newBoxL}
-                      onChange={(e) => setNewBoxL(e.target.value)}
-                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="W"
-                      aria-label="New box width"
-                      value={newBoxW}
-                      onChange={(e) => setNewBoxW(e.target.value)}
-                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="H"
-                      aria-label="New box height"
-                      value={newBoxH}
-                      onChange={(e) => setNewBoxH(e.target.value)}
-                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
-                    />
-                    <select
-                      aria-label="New box unit"
-                      value={newBoxUnit}
-                      onChange={(e) => setNewBoxUnit(e.target.value as DimensionUnit)}
-                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-xs"
-                    >
-                      <option value="cm">cm</option>
-                      <option value="mm">mm</option>
-                      <option value="in">in</option>
-                    </select>
-                  </div>
-                  {quickAddError && (
-                    <div className="text-[11px] text-[var(--rose-text)]">{quickAddError}</div>
-                  )}
-                  <button
-                    type="submit"
-                    className="w-full rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white py-1.5 text-xs font-semibold cursor-pointer"
-                  >
-                    Save Box
-                  </button>
-                </form>
+                </div>
               )}
 
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                 {boxes.map((box) => {
                   const checked = selectedBoxIds[box.id] !== false;
+                  const thumb = getBoxThumb(box);
                   return (
-                    <label
+                    <div
                       key={box.id}
-                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
                         checked
                           ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
                           : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] opacity-75'
                       }`}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleAvailableBox(box.id)}
                           className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)] shrink-0"
                         />
+                        {thumb && (
+                          <img
+                            src={thumb}
+                            alt=""
+                            className="w-7 h-6 rounded object-cover border border-[var(--border-default)] shrink-0 bg-[#f5f3ee]"
+                          />
+                        )}
                         <span className="font-medium text-[var(--text-primary)] truncate">
                           {box.name}
                         </span>
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--text-secondary)] shrink-0">
-                        {box.length}×{box.width}×{box.height} {box.dimensionUnit}
-                      </span>
-                    </label>
+                        {box.isDemo && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] shrink-0">
+                            Demo
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                          {box.length}×{box.width}×{box.height} {box.dimensionUnit}
+                        </span>
+                        {box.isDemo && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteBox(box.id)}
+                            aria-label={`Remove ${box.name}`}
+                            title="Remove demo box"
+                            className="p-1 rounded hover:bg-[var(--rose-bg)] text-[var(--rose-text)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
+
+              {boxes.some((b) => b.isDemo) && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      for (const b of boxes) {
+                        if (b.isDemo) onDeleteBox(b.id);
+                      }
+                    }}
+                    className="text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
+                  >
+                    Remove all demo boxes
+                  </button>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
@@ -925,29 +884,48 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               return (
               <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 sm:p-6 shadow-xs space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-[var(--brand-primary)] text-white text-[11px] font-bold flex items-center justify-center">
-                        4
-                      </span>
-                      <span className="text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
-                        Recommended Box
-                      </span>
-                      {result.recommended.box.isReusable && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[11px] font-semibold">
-                          <Recycle className="w-3 h-3" /> Reusable
+                  <div className="flex items-start gap-3">
+                    {getBoxThumb(result.recommended.box) && (
+                      <img
+                        src={getBoxThumb(result.recommended.box)}
+                        alt={`${result.recommended.box.name} photo`}
+                        className="w-16 h-16 rounded-lg object-cover border border-[var(--border-sage)] shrink-0 bg-[#f5f3ee]"
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="w-5 h-5 rounded-full bg-[var(--brand-primary)] text-white text-[11px] font-bold flex items-center justify-center">
+                          4
                         </span>
-                      )}
+                        <span className="text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
+                          Recommended Box
+                        </span>
+                        {result.recommended.box.isDemo && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--amber-bg)] border border-[var(--amber-border)] text-[var(--amber-text)] text-[10px] font-semibold">
+                            Sample Demo Box
+                          </span>
+                        )}
+                        {result.recommended.box.isReusable && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[11px] font-semibold">
+                            <Recycle className="w-3 h-3" /> Reusable
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-2xl font-bold text-[var(--text-primary)]">
+                        {result.recommended.box.name}
+                      </h2>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Box inside size:{' '}
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          {formatDimsTriple(result.recommended.internalMm, product.dimensionUnit)}
+                        </span>
+                        {(result.recommended.box.isDemo || result.baseline?.box.isDemo) && (
+                          <span className="ml-2 text-[11px] text-[var(--amber-text)]">
+                            · Sample demo data (simulated estimates only)
+                          </span>
+                        )}
+                      </p>
                     </div>
-                    <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-                      {result.recommended.box.name}
-                    </h2>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Box inside size:{' '}
-                      <span className="font-mono font-semibold text-[var(--text-primary)]">
-                        {formatDimsTriple(result.recommended.internalMm, product.dimensionUnit)}
-                      </span>
-                    </p>
                   </div>
 
                   <button

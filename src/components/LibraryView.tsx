@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Edit2, PackagePlus, Recycle, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Camera, Copy, Edit2, PackagePlus, Recycle, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
+import { BoxPhotoUploadCard } from './BoxPhotoUploadCard';
 import {
   BoxOption,
   DimensionUnit,
@@ -23,7 +24,8 @@ import {
 
 interface LibraryViewProps {
   boxes: BoxOption[];
-  onSaveBox: (box: BoxOption) => void;
+  boxPhotos?: Record<string, string>;
+  onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
   onDeleteBox: (id: string) => void;
   onResetDefaults: () => void;
 }
@@ -64,10 +66,13 @@ const EMPTY_FORM: BoxFormState = {
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   boxes,
+  boxPhotos = {},
   onSaveBox,
   onDeleteBox,
   onResetDefaults,
 }) => {
+  const [entryMode, setEntryMode] = useState<'photo' | 'manual'>('photo');
+  const [editingBox, setEditingBox] = useState<BoxOption | null>(null);
   const [form, setForm] = useState<BoxFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -174,27 +179,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
     const cleanNotes = sanitizeText(form.notes, SECURITY_LIMITS.MAX_NOTES_LENGTH);
     setFormError(null);
-    onSaveBox({
-      id: form.id ?? `box-${Date.now()}`,
-      name: cleanName,
-      length: l,
-      width: w,
-      height: h,
-      dimensionUnit: form.dimensionUnit,
-      dimensionBasis: form.dimensionBasis,
-      materialType: form.materialType,
-      wallThicknessMm: wall,
-      boardGsm: gsm,
-      availableQty: qty,
-      isReusable: form.isReusable,
-      condition: form.condition,
-      notes: cleanNotes || undefined,
-    });
+    onSaveBox(
+      {
+        id: form.id ?? `box-${Date.now()}`,
+        name: cleanName,
+        length: l,
+        width: w,
+        height: h,
+        dimensionUnit: form.dimensionUnit,
+        dimensionBasis: form.dimensionBasis,
+        materialType: form.materialType,
+        wallThicknessMm: wall,
+        boardGsm: gsm,
+        availableQty: qty,
+        isReusable: form.isReusable,
+        condition: form.condition,
+        notes: cleanNotes || undefined,
+        hasPhoto: editingBox?.hasPhoto,
+        dimensionsConfirmed: true,
+      },
+      undefined
+    );
+    setEditingBox(null);
     setForm(EMPTY_FORM);
   };
 
   const startEdit = (box: BoxOption) => {
     setFormError(null);
+    setEditingBox(box);
+    setEntryMode(boxPhotos[box.id] || box.hasPhoto ? 'photo' : 'manual');
     setForm({
       id: box.id,
       name: box.name,
@@ -214,26 +227,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const duplicateBox = (box: BoxOption) => {
-    onSaveBox({
-      ...box,
-      id: `box-${Date.now()}`,
-      name: `${box.name} (Copy)`,
-    });
+    const copyId = `box-${Date.now()}`;
+    onSaveBox(
+      {
+        ...box,
+        id: copyId,
+        name: `${box.name} (Copy)`,
+      },
+      boxPhotos[box.id]
+    );
   };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Add / Edit Box Form */}
+      {/* Add / Edit Box Form (Upload Box Photo as Primary Option) */}
       <div className="lg:col-span-4 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
-            <PackagePlus className="w-4 h-4 text-[var(--brand-text)]" />
-            {form.id ? 'Edit Packaging Option' : 'Add Packaging Option'}
+            {entryMode === 'photo' ? (
+              <Camera className="w-4 h-4 text-[var(--brand-text)]" />
+            ) : (
+              <PackagePlus className="w-4 h-4 text-[var(--brand-text)]" />
+            )}
+            {editingBox || form.id ? 'Edit Box' : 'Add Packaging'}
           </h2>
-          {form.id && (
+          {(editingBox || form.id) && (
             <button
               type="button"
               onClick={() => {
+                setEditingBox(null);
                 setForm(EMPTY_FORM);
                 setFormError(null);
               }}
@@ -244,6 +266,51 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
 
+        <div className="grid grid-cols-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setEntryMode('photo')}
+            className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+              entryMode === 'photo'
+                ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Upload Box Photo
+          </button>
+          <button
+            type="button"
+            onClick={() => setEntryMode('manual')}
+            className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md font-medium transition-colors cursor-pointer ${
+              entryMode === 'manual'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            Manual Entry
+          </button>
+        </div>
+
+        {entryMode === 'photo' ? (
+          <BoxPhotoUploadCard
+            initialBox={editingBox}
+            initialPhotoUrl={editingBox ? (boxPhotos[editingBox.id] ?? null) : null}
+            onSaveBoxWithPhoto={(savedBox, photoUrl) => {
+              onSaveBox(savedBox, photoUrl);
+              setEditingBox(null);
+              setForm(EMPTY_FORM);
+            }}
+            onCancel={
+              editingBox
+                ? () => {
+                    setEditingBox(null);
+                    setForm(EMPTY_FORM);
+                  }
+                : undefined
+            }
+          />
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Box Name</label>
@@ -466,6 +533,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {form.id ? 'Update Box in Library' : 'Add Box to Library'}
           </button>
         </form>
+        )}
       </div>
 
       {/* Saved Packaging Library List */}
@@ -513,9 +581,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{box.name}</h3>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {(boxPhotos[box.id] ?? box.photoAssetPath) && (
+                          <img
+                            src={boxPhotos[box.id] ?? box.photoAssetPath}
+                            alt={`${box.name} photo`}
+                            className="w-12 h-12 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[#f5f3ee]"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">{box.name}</h3>
+                            {box.isDemo && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--amber-bg)] border border-[var(--amber-border)] text-[var(--amber-text)]">
+                                Demo
+                              </span>
+                            )}
                           {box.isReusable && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
                               <Recycle className="w-2.5 h-2.5" /> Reusable
@@ -528,6 +609,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           )}
                         </div>
                         <span className="text-[11px] text-[var(--text-secondary)]">{preset.label}</span>
+                        </div>
                       </div>
                       {box.availableQty !== null && (
                         <span
