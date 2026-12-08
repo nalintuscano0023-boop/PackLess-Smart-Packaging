@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   FlaskConical,
   Info,
   Layers,
+  Loader2,
   Package,
   PackageCheck,
   PackagePlus,
@@ -29,10 +30,12 @@ import {
 } from 'lucide-react';
 import {
   AllocationRecord,
+  BatchOptimizationResult,
   BoxOption,
   DecisionMode,
   DimensionUnit,
   OptimizationObjective,
+  OptimizationResult,
   OptimizationSettings,
   ProductSpec,
   SavedOptimization,
@@ -41,7 +44,7 @@ import {
   WeightUnit,
 } from '../types/packaging';
 import { SAMPLE_SCENARIOS, SampleProductScenario } from '../data/presets';
-import { optimizePackaging } from '../engine/optimizer';
+import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
 import {
   generateBatchCsv,
   generateBatchSummaryText,
@@ -175,65 +178,49 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [justSavedProduct, setJustSavedProduct] = useState(false);
   const [justAllocatedId, setJustAllocatedId] = useState<string | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
-  const resultSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittedRun, setSubmittedRun] = useState<{
+    runId: number;
+    signature: string;
+    result: OptimizationResult;
+    repeatBatch: BatchOptimizationResult | null;
+  } | null>(null);
+  const calcTimerRef = useRef<number | null>(null);
+  const resultSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (calcTimerRef.current !== null) {
+        window.clearTimeout(calcTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeBoxes = useMemo(
     () => boxes.filter((b) => selectedBoxIds[b.id] !== false),
     [boxes, selectedBoxIds]
   );
 
-  const result = useMemo(() => {
-    const primary = optimizePackaging(
-      product,
-      activeBoxes,
-      settings,
-      baselineBoxId || null,
-      orderQty
-    );
-    if (!primary.valid || !baselineBoxId || primary.baseline) {
-      return primary;
-    }
-    const baseBox = boxes.find((b) => b.id === baselineBoxId);
-    if (!baseBox) return primary;
-    const baseEval = optimizePackaging(product, [baseBox], settings, baseBox.id, orderQty).baseline;
-    if (!baseEval) return primary;
-    const rec = primary.recommended;
-    if (!rec) return { ...primary, baseline: baseEval };
-    const areaSaved = baseEval.externalSurfaceAreaCm2 - rec.externalSurfaceAreaCm2;
-    const massSaved = baseEval.estimatedCardboardMassG - rec.estimatedCardboardMassG;
-    const volReduced = baseEval.externalVolumeCm3 - rec.externalVolumeCm3;
-    const emptyBase = baseEval.emptyVoidVolumeCm3 ?? baseEval.internalVolumeCm3;
-    const emptyRec = rec.emptyVoidVolumeCm3 ?? rec.internalVolumeCm3;
-    const emptyReduced = emptyBase - emptyRec;
-    return {
-      ...primary,
-      baseline: baseEval,
-      comparison: {
-        baselineEval: baseEval,
-        recommendedEval: rec,
-        surfaceAreaSavedCm2: areaSaved,
-        surfaceAreaSavedPct:
-          baseEval.externalSurfaceAreaCm2 > 0
-            ? (areaSaved / baseEval.externalSurfaceAreaCm2) * 100
-            : 0,
-        cardboardMassSavedG: massSaved,
-        cardboardMassSavedPct:
-          baseEval.estimatedCardboardMassG > 0
-            ? (massSaved / baseEval.estimatedCardboardMassG) * 100
-            : 0,
-        volumeReducedCm3: volReduced,
-        volumeReducedPct:
-          baseEval.externalVolumeCm3 > 0 ? (volReduced / baseEval.externalVolumeCm3) * 100 : 0,
-        emptySpaceReducedCm3: emptyReduced,
-        emptySpaceReducedPct: emptyBase > 0 ? (emptyReduced / emptyBase) * 100 : 0,
-      },
-    };
-  }, [product, activeBoxes, boxes, settings, baselineBoxId, orderQty]);
+  const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
+  const canOptimize = liveValidationErrors.length === 0 && activeBoxes.length > 0;
 
-  // Compute single-SKU summary across chosen boxes
-  const repeatBatch = useMemo(() => {
-    if (!result.valid) return null;
-    const safeQty = Math.max(1, orderQty);
+  const currentInputSignature = useMemo(() => {
+    const boxSig = activeBoxes
+      .map(
+        (b) =>
+          `${b.id}:${b.length}x${b.width}x${b.height}:${b.dimensionUnit}:${b.dimensionBasis}:${b.materialType}:${b.availableQty ?? 'any'}:${b.condition ?? 'good'}`
+      )
+      .join('|');
+    const prodSig = `${product.name}|${product.length}x${product.width}x${product.height}:${product.dimensionUnit}|${product.weight}${product.weightUnit}|${product.fragile}|${product.allowRotation}|${product.keepUpright}`;
+    const setSig = `${settings.decisionMode}|${settings.preferReusable}|${settings.nonFragileClearanceMm}|${settings.fragileClearanceMm}|${settings.optimizeBy}|${settings.ignoreOutOfStock}`;
+    return `${prodSig}__${boxSig}__${baselineBoxId}__${orderQty}__${setSig}`;
+  }, [activeBoxes, product, baselineBoxId, orderQty, settings]);
+
+  const computeBatchSummary = (
+    workflowOpt: OptimizationResult,
+    safeQty: number
+  ): BatchOptimizationResult | null => {
+    if (!workflowOpt.valid) return null;
     const batch = runBatchOptimization(
       [
         {
@@ -246,12 +233,20 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       activeBoxes,
       settings
     );
-    if (result.comparison && result.baseline && !activeBoxes.some((b) => b.id === result.baseline?.box.id)) {
-      const comp = result.comparison;
-      const baseArea = result.baseline.externalSurfaceAreaCm2 * safeQty;
-      const recArea = result.recommended ? result.recommended.externalSurfaceAreaCm2 * safeQty : 0;
-      const baseMass = result.baseline.estimatedCardboardMassG * safeQty;
-      const recMass = result.recommended ? result.recommended.estimatedCardboardMassG * safeQty : 0;
+    if (
+      workflowOpt.comparison &&
+      workflowOpt.baseline &&
+      !activeBoxes.some((b) => b.id === workflowOpt.baseline?.box.id)
+    ) {
+      const comp = workflowOpt.comparison;
+      const baseArea = workflowOpt.baseline.externalSurfaceAreaCm2 * safeQty;
+      const recArea = workflowOpt.recommended
+        ? workflowOpt.recommended.externalSurfaceAreaCm2 * safeQty
+        : 0;
+      const baseMass = workflowOpt.baseline.estimatedCardboardMassG * safeQty;
+      const recMass = workflowOpt.recommended
+        ? workflowOpt.recommended.estimatedCardboardMassG * safeQty
+        : 0;
       return {
         ...batch,
         totalBaselineAreaCm2: baseArea,
@@ -268,7 +263,27 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       };
     }
     return batch;
-  }, [result, selectedProductId, product, baselineBoxId, orderQty, activeBoxes, settings]);
+  };
+
+  // Fallback live evaluation object so View calculation details controls stay reactive
+  const liveWorkflow = useMemo(
+    () =>
+      evaluatePackagingWorkflow(
+        product,
+        activeBoxes,
+        boxes,
+        settings,
+        baselineBoxId || null,
+        orderQty
+      ),
+    [product, activeBoxes, boxes, settings, baselineBoxId, orderQty]
+  );
+
+  const result = submittedRun ? submittedRun.result : liveWorkflow.optimization;
+  const repeatBatch = submittedRun ? submittedRun.repeatBatch : null;
+  const hasStaleResults = Boolean(
+    submittedRun && submittedRun.signature !== currentInputSignature
+  );
 
   const updateField = <K extends keyof ProductSpec>(key: K, value: ProductSpec[K]) => {
     setJustSavedOpt(false);
@@ -286,7 +301,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   };
 
   const handleSaveCurrentProduct = () => {
-    if (!result.valid) return;
+    if (liveValidationErrors.length > 0) return;
     const now = new Date().toISOString();
     const id = selectedProductId || `prod-${Date.now()}`;
     onSaveProduct({
@@ -300,10 +315,44 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   };
 
   const handleOneClickOptimize = () => {
+    if (isCalculating) return;
+
+    const workflowCheck = evaluatePackagingWorkflow(
+      product,
+      activeBoxes,
+      boxes,
+      settings,
+      baselineBoxId || null,
+      orderQty
+    );
+
+    if (!workflowCheck.ready) {
+      setSubmitError(workflowCheck.errorMessage ?? 'Please fix product or box inputs.');
+      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    setSubmitError(null);
+    setJustSavedOpt(false);
     setIsCalculating(true);
-    resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    window.setTimeout(() => {
+
+    const safeQty = Math.max(1, orderQty);
+    const computedBatch = computeBatchSummary(workflowCheck.optimization, safeQty);
+
+    if (calcTimerRef.current !== null) {
+      window.clearTimeout(calcTimerRef.current);
+    }
+
+    calcTimerRef.current = window.setTimeout(() => {
+      setSubmittedRun((prev) => ({
+        runId: (prev?.runId ?? 0) + 1,
+        signature: currentInputSignature,
+        result: workflowCheck.optimization,
+        repeatBatch: computedBatch,
+      }));
       setIsCalculating(false);
+      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      calcTimerRef.current = null;
     }, 180);
   };
 
@@ -704,7 +753,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveCurrentProduct}
-                  disabled={!result.valid}
+                  disabled={liveValidationErrors.length > 0}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-text)] hover:underline disabled:opacity-40 cursor-pointer"
                 >
                   <PackagePlus className="w-3.5 h-3.5" />
@@ -845,42 +894,121 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             </section>
 
             {/* STEP 3 — FIND MY BEST BOX */}
-            <button
-              type="button"
-              onClick={handleOneClickOptimize}
-              disabled={!result.valid || activeBoxes.length === 0}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
-            >
-              <Package className="w-5 h-5" />
-              {isCalculating ? 'Checking Boxes...' : 'Find My Best Box'}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleOneClickOptimize}
+                disabled={isCalculating || !canOptimize}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
+              >
+                {isCalculating ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    Finding Best Box...
+                  </>
+                ) : (
+                  <>
+                    <Package className="w-5 h-5" />
+                    Find My Best Box
+                  </>
+                )}
+              </button>
+
+              {(!canOptimize || submitError) && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--amber-text)] flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {submitError ??
+                      (activeBoxes.length === 0
+                        ? 'Select or add at least one available box in Step 2.'
+                        : liveValidationErrors[0])}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* RIGHT COLUMN: Step 4 — THE RECOMMENDATION */}
           <div ref={resultSectionRef} className="lg:col-span-7 space-y-5">
             {activeBoxes.length === 0 && (
               <div className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-5 text-sm text-[var(--amber-text)]">
-                Select or add at least one box in Step 2 to see your recommendation.
+                Select or add at least one box in Step 2 to continue.
               </div>
             )}
 
             {/* Validation Errors */}
-            {!result.valid && (
+            {liveValidationErrors.length > 0 && (
               <div className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-4 space-y-1.5">
                 <div className="text-sm font-semibold text-[var(--rose-text)] flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4" />
                   Enter your product name and dimensions to continue
                 </div>
                 <ul className="list-disc pl-5 text-xs text-[var(--rose-text)] space-y-0.5">
-                  {result.validationErrors.map((err, i) => (
+                  {liveValidationErrors.map((err, i) => (
                     <li key={i}>{err}</li>
                   ))}
                 </ul>
               </div>
             )}
 
-            {/* Important Actionable Warnings (suppress redundant baseline-oversized info card since Results shows comparison directly) */}
-            {result.valid &&
+            {/* Pre-Submission Ready Card (prompts click on Find My Best Box) */}
+            {canOptimize && !submittedRun && (
+              <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-sage)] p-6 shadow-xs space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--brand-text)]">
+                      Ready to Optimize
+                    </span>
+                    <h2 className="text-xl font-bold text-[var(--text-primary)]">
+                      {product.name} ({product.length} × {product.width} × {product.height}{' '}
+                      {product.dimensionUnit})
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      {activeBoxes.length} available box{activeBoxes.length === 1 ? '' : 'es'}{' '}
+                      selected in Step 2
+                      {baselineBoxId
+                        ? ` · Comparing against ${
+                            boxes.find((b) => b.id === baselineBoxId)?.name ?? 'original box'
+                          }`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-4 text-xs text-[var(--text-primary)] flex items-center gap-2.5">
+                  <Package className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
+                  <span>
+                    Click <strong>Find My Best Box</strong> on the left to check fit, rotations,
+                    protection space, and estimated packaging material savings.
+                  </span>
+                </div>
+              </section>
+            )}
+
+            {/* Stale Selection Notice after inputs change post-run */}
+            {submittedRun && hasStaleResults && canOptimize && (
+              <div className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-text)] flex flex-wrap items-center justify-between gap-2 no-print">
+                <span>
+                  Product or box selection changed. Click <strong>Find My Best Box</strong> to
+                  update these results.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleOneClickOptimize}
+                  disabled={isCalculating}
+                  className="px-3 py-1 rounded-md bg-[var(--brand-primary)] text-white font-semibold cursor-pointer"
+                >
+                  Update Results
+                </button>
+              </div>
+            )}
+
+            {/* Important Actionable Warnings (only after optimization has run) */}
+            {submittedRun &&
+              result.valid &&
               activeBoxes.length > 0 &&
               result.alerts.some((a) => a.id !== 'alert-oversized-base') && (
               <div className="space-y-2 no-print">
@@ -917,13 +1045,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             )}
 
-            {/* Step 4 Recommendation Card */}
-            {result.valid && activeBoxes.length > 0 && result.recommended && (() => {
+            {/* Step 4 Recommendation Card (opens after Find My Best Box runs) */}
+            {submittedRun && result.valid && result.recommended && (() => {
               const hasLowClearanceAlert = result.alerts.some((a) => a.category === 'low-clearance');
               const pctSaved = repeatBatch ? Math.round(repeatBatch.areaSavedPct) : 0;
 
               return (
-              <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 sm:p-6 shadow-xs space-y-5">
+              <section
+                key={submittedRun.runId}
+                className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 sm:p-6 shadow-xs space-y-5 animate-fade-up"
+              >
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                   <div className="flex items-start gap-3">
                     {getBoxThumb(result.recommended.box) && (
@@ -1101,8 +1232,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               );
             })()}
 
-            {/* No Suitable Box Found State */}
-            {result.valid && activeBoxes.length > 0 && !result.recommended && (
+            {/* No Suitable Box Found State (after Find My Best Box runs) */}
+            {submittedRun && result.valid && !result.recommended && (
               <section className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-6 space-y-3">
                 <div className="flex items-center gap-2 text-[var(--amber-text)] font-semibold text-base">
                   <AlertTriangle className="w-5 h-5" />
@@ -1131,8 +1262,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </section>
             )}
 
-            {/* Simple Product-Inside-Box Visual */}
-            {result.valid && activeBoxes.length > 0 && (result.recommended || result.baseline) && (
+            {/* Simple Product-Inside-Box Visual (after Find My Best Box runs) */}
+            {submittedRun && result.valid && (result.recommended || result.baseline) && (
               <BoxComparisonVisual
                 productName={product.name}
                 productDimsMm={result.productDimsMm}
@@ -1494,7 +1625,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </div>
 
                   {/* Detailed Calculation Breakdown */}
-                  {result.valid && result.comparison && repeatBatch && (
+                  {!submittedRun && (
+                    <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                      Click <strong className="text-[var(--text-primary)]">Find My Best Box</strong> above to run the optimization engine and view the full breakdown here.
+                    </div>
+                  )}
+
+                  {submittedRun && result.valid && result.comparison && repeatBatch && (
                     <div className="space-y-3">
                       <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                         Calculation Details ({orderQty.toLocaleString()} orders)
@@ -1528,7 +1665,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </div>
                   )}
 
-                  {result.valid && result.structuredExplanation && (
+                  {submittedRun && result.valid && result.structuredExplanation && (
                     <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-4">
                       <div>
                         <dt className="font-semibold text-[var(--text-primary)]">Why Selected</dt>
@@ -1561,7 +1698,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </dl>
                   )}
 
-                  {result.valid && result.alternatives.length > 1 && (
+                  {submittedRun && result.valid && result.alternatives.length > 1 && (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {result.alternatives.map((alt) => (
                         <div
@@ -1583,7 +1720,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </div>
                   )}
 
-                  {result.valid && result.evaluations.length > 0 && (
+                  {submittedRun && result.valid && result.evaluations.length > 0 && (
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>

@@ -1158,3 +1158,87 @@ export function runWhatIfSimulation(
     suitableCount: suitableList.length,
   };
 }
+
+export interface WorkflowEvaluationResult {
+  ready: boolean;
+  errorMessage: string | null;
+  optimization: OptimizationResult;
+}
+
+/**
+ * Executes the full packaging optimization workflow for the user-selected product,
+ * selected available boxes, and optional original baseline box from the library.
+ */
+export function evaluatePackagingWorkflow(
+  product: ProductSpec,
+  selectedAvailableBoxes: BoxOption[],
+  allBoxes: BoxOption[],
+  settings: OptimizationSettings,
+  baselineBoxId?: string | null,
+  orderQty = 1
+): WorkflowEvaluationResult {
+  const productErrors = validateProduct(product);
+  if (productErrors.length > 0) {
+    const emptyRes = optimizePackaging(product, [], settings, null, orderQty);
+    return {
+      ready: false,
+      errorMessage: productErrors[0],
+      optimization: emptyRes,
+    };
+  }
+
+  if (selectedAvailableBoxes.length === 0) {
+    const emptyRes = optimizePackaging(product, [], settings, null, orderQty);
+    return {
+      ready: false,
+      errorMessage: 'Select or add at least one available box in Step 2.',
+      optimization: emptyRes,
+    };
+  }
+
+  const primary = optimizePackaging(
+    product,
+    selectedAvailableBoxes,
+    settings,
+    baselineBoxId || null,
+    orderQty
+  );
+
+  // If the original baseline box was unchecked from shipping availability, still evaluate it for comparison only.
+  if (primary.valid && baselineBoxId && !primary.baseline) {
+    const baseBox = allBoxes.find((b) => b.id === baselineBoxId);
+    if (baseBox) {
+      const baseEval = optimizePackaging(
+        product,
+        [baseBox],
+        settings,
+        baseBox.id,
+        orderQty
+      ).baseline;
+      if (baseEval) {
+        if (!primary.recommended) {
+          return {
+            ready: true,
+            errorMessage: null,
+            optimization: { ...primary, baseline: baseEval },
+          };
+        }
+        return {
+          ready: true,
+          errorMessage: null,
+          optimization: {
+            ...primary,
+            baseline: baseEval,
+            comparison: buildComparison(baseEval, primary.recommended),
+          },
+        };
+      }
+    }
+  }
+
+  return {
+    ready: true,
+    errorMessage: null,
+    optimization: primary,
+  };
+}

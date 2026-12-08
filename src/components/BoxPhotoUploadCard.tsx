@@ -389,13 +389,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               </div>
 
               {selectedDemoPreset ? (
-                <div className="space-y-1 text-xs">
-                  <p className="font-medium text-[var(--text-primary)]">
-                    Loaded <span className="text-[var(--brand-text)]">{selectedDemoPreset.label}</span> ({selectedDemoPreset.box.length} × {selectedDemoPreset.box.width} × {selectedDemoPreset.box.height} {selectedDemoPreset.box.dimensionUnit}).
-                  </p>
-                  <p className="text-[11px] text-[var(--text-secondary)]">
-                    Sample demo packaging—edit sizes if needed or click Save below to test it right away.
-                  </p>
+                <div className="space-y-2 text-xs">
+                  <div className="space-y-1">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      Loaded <span className="text-[var(--brand-text)]">{selectedDemoPreset.label}</span> ({selectedDemoPreset.box.length} × {selectedDemoPreset.box.width} × {selectedDemoPreset.box.height} {selectedDemoPreset.box.dimensionUnit}).
+                    </p>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Sample demo packaging—edit sizes below if needed or add it right now.
+                    </p>
+                  </div>
+                  {!initialBox && (
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-[11px] font-semibold shadow-xs cursor-pointer"
+                    >
+                      Add to Available Boxes
+                    </button>
+                  )}
                 </div>
               ) : analysis ? (
                 <div className="space-y-1.5 text-xs">

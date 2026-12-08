@@ -102,9 +102,14 @@ export function App() {
         }
       : { ...SAMPLE_SCENARIOS[0].product };
   });
-  const [baselineBoxId, setBaselineBoxId] = useState<string>(
-    () => loadSavedProducts()[0]?.preferredBaselineBoxId ?? SAMPLE_SCENARIOS[0].suggestedBaselineBoxId
-  );
+  const [baselineBoxId, setBaselineBoxId] = useState<string>(() => {
+    const initialBoxes = loadBoxes();
+    const preferred = loadSavedProducts()[0]?.preferredBaselineBoxId;
+    if (preferred && initialBoxes.some((b) => b.id === preferred)) {
+      return preferred;
+    }
+    return initialBoxes.find((b) => b.id === 'box-oversized-lg')?.id ?? initialBoxes[0]?.id ?? '';
+  });
 
   useEffect(() => {
     saveBoxes(boxes);
@@ -274,7 +279,9 @@ export function App() {
       allowRotation: true,
       keepUpright: false,
     });
-    setBaselineBoxId(boxes[boxes.length - 1]?.id ?? '');
+    setBaselineBoxId(
+      boxes.find((b) => b.id === 'box-oversized-lg')?.id ?? boxes[boxes.length - 1]?.id ?? ''
+    );
     setOptimizeSubTab('single');
     setActiveTab('optimize');
   };

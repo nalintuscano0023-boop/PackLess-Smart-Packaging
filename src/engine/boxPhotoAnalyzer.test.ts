@@ -5,7 +5,7 @@ import {
   parsePrintedBoxText,
   validatePhotoFile,
 } from './boxPhotoAnalyzer';
-import { optimizePackaging } from './optimizer';
+import { evaluatePackagingWorkflow, optimizePackaging } from './optimizer';
 import { DEFAULT_SETTINGS, DEMO_BOX_PRESETS, SAMPLE_SCENARIOS } from '../data/presets';
 import {
   deleteBoxPhoto,
@@ -187,5 +187,74 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(resShoes.recommended?.box.id).toBe('demo-box-large');
     expect(resShoes.evaluations.find((e) => e.box.id === 'demo-box-small')?.status).toBe('rejected');
     expect(resShoes.evaluations.find((e) => e.box.id === 'demo-box-medium')?.status).toBe('rejected');
+  });
+
+  it('validates product & box selections and evaluates checked demo boxes with baseline comparison in evaluatePackagingWorkflow', () => {
+    const demoBoxes = DEMO_BOX_PRESETS.map((p) => p.box);
+    const smartphone = SAMPLE_SCENARIOS.find((s) => s.id === 'smartphone')!.product;
+    const bottle = SAMPLE_SCENARIOS.find((s) => s.id === 'water-bottle')!.product;
+    const shoes = SAMPLE_SCENARIOS.find((s) => s.id === 'shoes')!.product;
+
+    // 1. No available boxes checked
+    const noBoxRun = evaluatePackagingWorkflow(
+      smartphone,
+      [],
+      demoBoxes,
+      DEFAULT_SETTINGS,
+      'demo-box-large'
+    );
+    expect(noBoxRun.ready).toBe(false);
+    expect(noBoxRun.errorMessage).toBe('Select or add at least one available box in Step 2.');
+
+    // 2. Invalid product dimensions
+    const invalidProduct: ProductSpec = { ...smartphone, length: 0 };
+    const invalidProductRun = evaluatePackagingWorkflow(
+      invalidProduct,
+      demoBoxes,
+      demoBoxes,
+      DEFAULT_SETTINGS,
+      'demo-box-large'
+    );
+    expect(invalidProductRun.ready).toBe(false);
+    expect(invalidProductRun.errorMessage).toContain('Product length');
+
+    // 3. Smartphone with Small & Medium selected in Step 2, while Large is selected as baseline in Step 3
+    const phoneSubset = demoBoxes.filter((b) => b.id !== 'demo-box-large');
+    const phoneRun = evaluatePackagingWorkflow(
+      smartphone,
+      phoneSubset,
+      demoBoxes,
+      DEFAULT_SETTINGS,
+      'demo-box-large',
+      10
+    );
+    expect(phoneRun.ready).toBe(true);
+    expect(phoneRun.errorMessage).toBeNull();
+    expect(phoneRun.optimization.valid).toBe(true);
+    expect(phoneRun.optimization.recommended?.box.id).toBe('demo-box-small');
+    expect(phoneRun.optimization.baseline?.box.id).toBe('demo-box-large');
+    expect(phoneRun.optimization.comparison?.cardboardMassSavedG).toBeGreaterThan(0);
+    expect(phoneRun.optimization.comparison?.surfaceAreaSavedPct).toBeGreaterThan(50);
+
+    // 4. Water bottle & Shoes end-to-end demo selections
+    const bottleRun = evaluatePackagingWorkflow(
+      bottle,
+      demoBoxes,
+      demoBoxes,
+      DEFAULT_SETTINGS,
+      'demo-box-large'
+    );
+    expect(bottleRun.ready).toBe(true);
+    expect(bottleRun.optimization.recommended?.box.id).toBe('demo-box-medium');
+
+    const shoesRun = evaluatePackagingWorkflow(
+      shoes,
+      demoBoxes,
+      demoBoxes,
+      DEFAULT_SETTINGS,
+      'demo-box-large'
+    );
+    expect(shoesRun.ready).toBe(true);
+    expect(shoesRun.optimization.recommended?.box.id).toBe('demo-box-large');
   });
 });
