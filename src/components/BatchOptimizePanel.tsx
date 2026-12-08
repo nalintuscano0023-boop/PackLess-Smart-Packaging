@@ -93,10 +93,12 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
   );
 
   const toggleProduct = (id: string) => {
+    setBatchAllocId(null);
     setSelectedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const setQty = (id: string, val: number) => {
+    setBatchAllocId(null);
     setQuantities((prev) => ({
       ...prev,
       [id]: Math.min(SECURITY_LIMITS.MAX_QUANTITY, Math.max(1, Math.floor(val || 1))),
@@ -124,6 +126,20 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
       'text/plain;charset=utf-8;'
     );
   };
+
+  const hasAllocatableStock = useMemo(
+    () =>
+      batchResult.items.some(
+        (item) =>
+          (item.primaryBox &&
+            item.fulfilledByPrimaryQty > 0 &&
+            item.primaryBox.box.availableQty !== null) ||
+          (item.fallbackBox &&
+            item.fallbackQty > 0 &&
+            item.fallbackBox.box.availableQty !== null)
+      ),
+    [batchResult]
+  );
 
   const handleConfirmBatchAllocation = () => {
     const deductions: AllocationRecord['deductions'] = [];
@@ -267,7 +283,8 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                   <button
                     type="button"
                     onClick={handleConfirmBatchAllocation}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                    disabled={!hasAllocatableStock}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
                     Allocate Simulated Stock

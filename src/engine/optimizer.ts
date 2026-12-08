@@ -61,6 +61,43 @@ export function resolveDecisionModeParams(
 const EPSILON = 1e-6;
 
 /**
+ * Computes the minimum internal box dimensions (including required per-side protection clearance)
+ * strictly obeying the product's rotation and keep-upright restrictions.
+ */
+export function computeMinimumNeededInternalMm(
+  productDimsMm: DimensionsMm,
+  clearancePerSideMm: number,
+  allowRotation: boolean,
+  keepUpright: boolean
+): DimensionsMm {
+  const margin = clearancePerSideMm * 2;
+  const { length: L, width: W, height: H } = productDimsMm;
+
+  if (!allowRotation) {
+    return {
+      length: L + margin,
+      width: W + margin,
+      height: H + margin,
+    };
+  }
+
+  if (keepUpright) {
+    return {
+      length: Math.max(L, W) + margin,
+      width: Math.min(L, W) + margin,
+      height: H + margin,
+    };
+  }
+
+  const sortedAxes = [L, W, H].sort((a, b) => b - a);
+  return {
+    length: sortedAxes[0] + margin,
+    width: sortedAxes[1] + margin,
+    height: sortedAxes[2] + margin,
+  };
+}
+
+/**
  * Generates candidate axis-aligned orientations for a rectangular product.
  * Deduplicates symmetric dimensions while prioritizing standard orientation first.
  */
@@ -482,7 +519,8 @@ export function validateProduct(product: ProductSpec): string[] {
  */
 function buildComparison(
   baselineEval: BoxEvaluation,
-  recommendedEval: BoxEvaluation
+  recommendedEval: BoxEvaluation,
+  productVolumeCm3 = 0
 ): OptimizationComparison {
   const surfaceAreaSavedCm2 =
     baselineEval.externalSurfaceAreaCm2 - recommendedEval.externalSurfaceAreaCm2;
@@ -505,8 +543,12 @@ function buildComparison(
       ? (volumeReducedCm3 / baselineEval.internalVolumeCm3) * 100
       : 0;
 
-  const baseVoid = baselineEval.emptyVoidVolumeCm3 ?? Math.max(0, baselineEval.internalVolumeCm3);
-  const recVoid = recommendedEval.emptyVoidVolumeCm3 ?? Math.max(0, recommendedEval.internalVolumeCm3);
+  const baseVoid =
+    baselineEval.emptyVoidVolumeCm3 ??
+    Math.max(0, baselineEval.internalVolumeCm3 - Math.max(0, productVolumeCm3));
+  const recVoid =
+    recommendedEval.emptyVoidVolumeCm3 ??
+    Math.max(0, recommendedEval.internalVolumeCm3 - Math.max(0, productVolumeCm3));
   const emptySpaceReducedCm3 = baseVoid - recVoid;
   const emptySpaceReducedPct = baseVoid > 0 ? (emptySpaceReducedCm3 / baseVoid) * 100 : 0;
 
@@ -996,16 +1038,12 @@ export function optimizePackaging(
     height: productDimsMm.height + clearancePerSideMm * 2,
   };
 
-  const sortedProductAxes = [
-    productDimsMm.length,
-    productDimsMm.width,
-    productDimsMm.height,
-  ].sort((a, b) => b - a);
-  const minimumNeededInternalMm: DimensionsMm = {
-    length: sortedProductAxes[0] + clearancePerSideMm * 2,
-    width: sortedProductAxes[1] + clearancePerSideMm * 2,
-    height: sortedProductAxes[2] + clearancePerSideMm * 2,
-  };
+  const minimumNeededInternalMm = computeMinimumNeededInternalMm(
+    productDimsMm,
+    clearancePerSideMm,
+    product.allowRotation,
+    product.keepUpright
+  );
 
   if (validationErrors.length > 0) {
     return {
@@ -1174,7 +1212,7 @@ export function optimizePackaging(
   }
 
   const comparison =
-    recommended && baseline ? buildComparison(baseline, recommended) : null;
+    recommended && baseline ? buildComparison(baseline, recommended, productVolumeCm3) : null;
 
   const explanation = buildExplanation(
     product,
@@ -1337,15 +1375,15 @@ export function evaluatePackagingWorkflow(
             optimization: { ...primary, baseline: baseEval },
           };
         }
-        return {
-          ready: true,
-          errorMessage: null,
-          optimization: {
-            ...primary,
-            baseline: baseEval,
-            comparison: buildComparison(baseEval, primary.recommended),
-          },
-        };
+          return {
+            ready: true,
+            errorMessage: null,
+            optimization: {
+              ...primary,
+              baseline: baseEval,
+              comparison: buildComparison(baseEval, primary.recommended, primary.productVolumeCm3),
+            },
+          };
       }
     }
   }

@@ -84,13 +84,21 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
 
   const preset = MATERIAL_PRESETS[materialType];
 
+  const hasValidDims =
+    Number.isFinite(length) &&
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    length > 0 &&
+    width > 0 &&
+    height > 0;
+
   const whatIfBox: BoxOption = useMemo(
     () => ({
       id: 'whatif-box-draft',
       name: `What-If Carton (${length || 0}×${width || 0}×${height || 0} ${unit})`,
-      length: Math.max(0.1, length || 0),
-      width: Math.max(0.1, width || 0),
-      height: Math.max(0.1, height || 0),
+      length: Math.max(0, length || 0),
+      width: Math.max(0, width || 0),
+      height: Math.max(0, height || 0),
       dimensionUnit: unit,
       dimensionBasis: 'internal',
       materialType,
@@ -308,12 +316,17 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
         <button
           type="button"
           onClick={handleSaveToLibrary}
-          disabled={!whatIfEval || whatIfEval.status === 'rejected'}
+          disabled={!hasValidDims || !whatIfEval || whatIfEval.status === 'rejected'}
           className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 text-xs font-semibold cursor-pointer"
         >
           <PackagePlus className="w-4 h-4" />
           {savedNotice ? 'Added to Packaging Library' : 'Save Hypothetical Box to Library'}
         </button>
+        {!hasValidDims && (
+          <p className="text-[11px] text-[var(--rose-text)] font-medium">
+            Enter box length, width, and height greater than 0.
+          </p>
+        )}
       </section>
 
       {/* Right Results: Immediate Fit, Rank, Savings & Live 3D Visual */}

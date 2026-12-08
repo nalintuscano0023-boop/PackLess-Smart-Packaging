@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyAllocationDeductions,
+  computeMinimumNeededInternalMm,
   optimizePackaging,
   restoreAllocationDeductions,
   runWhatIfSimulation,
@@ -853,5 +854,109 @@ describe('PackLess Optimization Engine', () => {
     const invalidRes = optimizePackaging({ ...shoes, length: 0 }, demoBoxesWithoutLarge, DEFAULT_SETTINGS);
     expect(invalidRes.valid).toBe(false);
     expect(invalidRes.alternatives).toEqual([]);
+  });
+
+  it('calculates minimumNeededInternalMm consistently with rotation and keepUpright constraints (Scenarios A, B, C)', () => {
+    const baseBoxTemplate: Omit<BoxOption, 'id' | 'name' | 'length' | 'width' | 'height' | 'dimensionUnit'> = {
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 450,
+      availableQty: 10,
+    };
+
+    // Scenario A: Rotation disabled (asymmetric 12 x 28 x 19 cm, standard 5mm/side -> 130 x 290 x 200 mm)
+    const noRotateProduct: ProductSpec = {
+      name: 'Locked Orientation Part',
+      length: 12,
+      width: 28,
+      height: 19,
+      dimensionUnit: 'cm',
+      weight: 1.5,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: false,
+      keepUpright: false,
+    };
+    const resA = optimizePackaging(noRotateProduct, [], DEFAULT_SETTINGS);
+    expect(resA.minimumNeededInternalMm).toEqual({ length: 130, width: 290, height: 200 });
+    // Box built to exact minimumNeededInternalMm must fit!
+    const exactBoxA: BoxOption = {
+      ...baseBoxTemplate,
+      id: 'exact-a',
+      name: 'Exact A',
+      length: resA.minimumNeededInternalMm.length,
+      width: resA.minimumNeededInternalMm.width,
+      height: resA.minimumNeededInternalMm.height,
+      dimensionUnit: 'mm',
+    };
+    const sortedBoxWrong: BoxOption = {
+      ...baseBoxTemplate,
+      id: 'wrong-sorted',
+      name: 'Sorted Box',
+      length: 290,
+      width: 200,
+      height: 130,
+      dimensionUnit: 'mm',
+    };
+    expect(optimizePackaging(noRotateProduct, [sortedBoxWrong], DEFAULT_SETTINGS).recommended).toBeNull();
+    expect(optimizePackaging(noRotateProduct, [exactBoxA], DEFAULT_SETTINGS).recommended?.box.id).toBe('exact-a');
+
+    // Scenario B: Rotation enabled + Keep Upright enabled (tall asymmetric 10 x 15 x 30 cm, fragile 20mm/side -> 190 x 140 x 340 mm)
+    const uprightTallProduct: ProductSpec = {
+      name: 'Tall Ceramic Vase',
+      length: 10,
+      width: 15,
+      height: 30,
+      dimensionUnit: 'cm',
+      weight: 1.2,
+      weightUnit: 'kg',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: true,
+    };
+    const resB = optimizePackaging(uprightTallProduct, [], DEFAULT_SETTINGS);
+    expect(resB.minimumNeededInternalMm).toEqual({ length: 190, width: 140, height: 340 });
+    const exactBoxB: BoxOption = {
+      ...baseBoxTemplate,
+      id: 'exact-b',
+      name: 'Exact Upright B',
+      length: resB.minimumNeededInternalMm.length,
+      width: resB.minimumNeededInternalMm.width,
+      height: resB.minimumNeededInternalMm.height,
+      dimensionUnit: 'mm',
+    };
+    const tippedWrongBox: BoxOption = {
+      ...baseBoxTemplate,
+      id: 'tipped-wrong',
+      name: 'Tipped Wrong Box',
+      length: 340,
+      width: 190,
+      height: 140,
+      dimensionUnit: 'mm',
+    };
+    expect(optimizePackaging(uprightTallProduct, [tippedWrongBox], DEFAULT_SETTINGS).recommended).toBeNull();
+    const fitB = optimizePackaging(uprightTallProduct, [exactBoxB], DEFAULT_SETTINGS);
+    expect(fitB.recommended?.box.id).toBe('exact-b');
+    expect(fitB.recommended?.bestOrientation?.dimsMm.height).toBe(300); // Vertical height strictly preserved
+    expect(fitB.alerts.find((a) => a.category === 'no-fit')).toBeUndefined();
+
+    // Verify no-fit alert agrees with minimumNeededInternalMm in inches
+    const inchUpright: ProductSpec = {
+      ...uprightTallProduct,
+      length: 4,
+      width: 6,
+      height: 12,
+      dimensionUnit: 'in',
+    };
+    const resInch = optimizePackaging(inchUpright, [tippedWrongBox], DEFAULT_SETTINGS);
+    expect(resInch.recommended).toBeNull();
+    expect(resInch.minimumNeededInternalMm.height).toBeCloseTo(12 * 25.4 + 40, 2);
+    expect(resInch.alerts[0]?.correction).toContain('13.57'); // height 344.8mm = 13.57 in
+
+    // Scenario C: Rotation enabled + Keep Upright disabled (10 x 25 x 18 cm, non-fragile 5mm/side -> 260 x 190 x 110 mm)
+    expect(
+      computeMinimumNeededInternalMm({ length: 100, width: 250, height: 180 }, 5, true, false)
+    ).toEqual({ length: 260, width: 190, height: 110 });
   });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, Home, Leaf, Sliders } from 'lucide-react';
 import {
   AllocationRecord,
@@ -153,7 +153,17 @@ export function App() {
     };
   }, []);
 
+  const appliedAllocIdsRef = useRef<Set<string>>(new Set());
+  const undoneAllocIdsRef = useRef<Set<string>>(new Set());
+
   const handleConfirmAllocation = (record: AllocationRecord) => {
+    if (
+      appliedAllocIdsRef.current.has(record.id) ||
+      allocations.some((a) => a.id === record.id)
+    ) {
+      return;
+    }
+
     const demoIdSet = new Set(demoBoxes.map((b) => b.id));
     const regularIdSet = new Set(boxes.map((b) => b.id));
     const targetsDemoPool =
@@ -163,6 +173,7 @@ export function App() {
     if (targetsDemoPool) {
       const result = applyAllocationDeductions(demoBoxes, record.deductions);
       if (result.appliedDeductions.length === 0) return;
+      appliedAllocIdsRef.current.add(record.id);
       setDemoBoxes(result.updatedBoxes);
       setAllocations((prev) => [
         { ...record, deductions: result.appliedDeductions, sourceInventory: 'demo' },
@@ -173,6 +184,7 @@ export function App() {
 
     const result = applyAllocationDeductions(boxes, record.deductions);
     if (result.appliedDeductions.length === 0) return;
+    appliedAllocIdsRef.current.add(record.id);
     setBoxes(result.updatedBoxes);
     setAllocations((prev) => [
       { ...record, deductions: result.appliedDeductions, sourceInventory: 'library' },
@@ -181,8 +193,10 @@ export function App() {
   };
 
   const handleUndoAllocation = (allocationId: string) => {
+    if (undoneAllocIdsRef.current.has(allocationId)) return;
     const target = allocations.find((a) => a.id === allocationId);
     if (!target) return;
+    undoneAllocIdsRef.current.add(allocationId);
 
     const demoIdSet = new Set(demoBoxes.map((b) => b.id));
     const wasDemoAllocation =
@@ -509,6 +523,12 @@ export function App() {
                 });
                 if (photoUrl) {
                   setBoxPhotos((prev) => ({ ...prev, [b.id]: photoUrl }));
+                } else if (photoUrl === null) {
+                  setBoxPhotos((prev) => {
+                    const next = { ...prev };
+                    delete next[b.id];
+                    return next;
+                  });
                 }
               } else {
                 handleSaveBox(b, photoUrl);
