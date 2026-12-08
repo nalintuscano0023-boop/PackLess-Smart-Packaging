@@ -399,6 +399,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setProductPhotoError(null);
     setProductPhotoUrl(boxPhotos[found.id] ?? null);
     setOrderQty(found.defaultOrderQty || 1);
+    setSubmittedRun(null);
+    setSubmitError(null);
     onSelectSavedProduct(found);
   };
 
@@ -557,6 +559,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               type="button"
               onClick={() => {
                 setJustSavedOpt(false);
+                setSubmittedRun(null);
+                setSubmitError(null);
                 setOrderQty(1);
                 onResetDemo();
               }}
@@ -569,6 +573,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               type="button"
               onClick={() => {
                 setJustSavedOpt(false);
+                setSubmittedRun(null);
+                setSubmitError(null);
                 onExitDemo();
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
@@ -650,6 +656,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   onClick={() => {
                     setJustSavedOpt(false);
                     setJustSavedProduct(false);
+                    setSubmittedRun(null);
+                    setSubmitError(null);
+                    setHasEstimatedDims(false);
                     setOrderQty(1);
                     handleClearProductPhoto();
                     onNewBlankProduct();
@@ -694,6 +703,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         onClick={() => {
                           setJustSavedOpt(false);
                           setJustSavedProduct(false);
+                          setSubmittedRun(null);
+                          setSubmitError(null);
+                          setHasEstimatedDims(false);
                           setOrderQty(1);
                           onLoadDemoScenario(sc);
                         }}

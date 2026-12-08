@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { optimizePackaging, runWhatIfSimulation } from './optimizer';
 import { runBatchOptimization } from './batchOptimizer';
 import { calculateImpactTrends, calculateMultiOrderImpact } from './impact';
-import { CATEGORY_DIMENSION_ESTIMATES, DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
+import {
+  CATEGORY_DIMENSION_ESTIMATES,
+  DEFAULT_SETTINGS,
+  DEMO_BOX_PRESETS,
+  SAMPLE_SCENARIOS,
+  STARTER_BOXES,
+} from '../data/presets';
 import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
 
 describe('PackLess Optimization Engine', () => {
@@ -741,5 +747,44 @@ describe('PackLess Optimization Engine', () => {
     expect(res.minimumNeededInternalMm.width).toBe(490);
     expect(res.minimumNeededInternalMm.height).toBe(390);
     expect(CATEGORY_DIMENSION_ESTIMATES.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('evaluates all 9 demo product and demo box combinations with real fit and clearance logic', () => {
+    const demoBoxes = DEMO_BOX_PRESETS.map((p) => p.box);
+    const small = demoBoxes.find((b) => b.id === 'demo-box-small')!;
+    const medium = demoBoxes.find((b) => b.id === 'demo-box-medium')!;
+    const large = demoBoxes.find((b) => b.id === 'demo-box-large')!;
+
+    const shoes = SAMPLE_SCENARIOS.find((s) => s.id === 'shoes')!.product;
+    const bottle = SAMPLE_SCENARIOS.find((s) => s.id === 'water-bottle')!.product;
+    const phone = SAMPLE_SCENARIOS.find((s) => s.id === 'smartphone')!.product;
+
+    // Shoes (35x24x14 cm, needs 36x25x15 cm): Small=REJECT, Medium=REJECT, Large=FIT
+    expect(optimizePackaging(shoes, [small], DEFAULT_SETTINGS).recommended).toBeNull();
+    expect(optimizePackaging(shoes, [medium], DEFAULT_SETTINGS).recommended).toBeNull();
+    expect(optimizePackaging(shoes, [large], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-large');
+
+    // Water Bottle (22x8x8 cm, fragile -> needs 26x12x12 cm): Small(20x15x12)=REJECT, Medium=FIT, Large=FIT
+    const bottleSmall = optimizePackaging(bottle, [small], DEFAULT_SETTINGS);
+    expect(bottleSmall.recommended).toBeNull();
+    expect(bottleSmall.evaluations[0].rejectionReason).toContain('Box too small for product');
+    expect(optimizePackaging(bottle, [medium], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-medium');
+    expect(optimizePackaging(bottle, [large], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-large');
+
+    // Smartphone (16x8x3 cm, needs 17x9x4 cm): Small=FIT, Medium=FIT, Large=FIT
+    expect(optimizePackaging(phone, [small], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-small');
+    expect(optimizePackaging(phone, [medium], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-medium');
+    expect(optimizePackaging(phone, [large], DEFAULT_SETTINGS).recommended?.box.id).toBe('demo-box-large');
+
+    // Full 3-box ranking checks per demo product
+    const recShoes = optimizePackaging(shoes, demoBoxes, DEFAULT_SETTINGS, 'demo-box-large');
+    const recBottle = optimizePackaging(bottle, demoBoxes, DEFAULT_SETTINGS, 'demo-box-large');
+    const recPhone = optimizePackaging(phone, demoBoxes, DEFAULT_SETTINGS, 'demo-box-large');
+
+    expect(recShoes.recommended?.box.id).toBe('demo-box-large');
+    expect(recBottle.recommended?.box.id).toBe('demo-box-medium');
+    expect(recPhone.recommended?.box.id).toBe('demo-box-small');
+    expect(recBottle.comparison?.cardboardMassSavedPct).toBeGreaterThan(50);
+    expect(recPhone.comparison?.cardboardMassSavedPct).toBeGreaterThan(75);
   });
 });

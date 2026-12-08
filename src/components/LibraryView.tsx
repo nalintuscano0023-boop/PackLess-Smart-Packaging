@@ -197,6 +197,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         notes: cleanNotes || undefined,
         hasPhoto: editingBox?.hasPhoto,
         dimensionsConfirmed: true,
+        ...(editingBox?.isDemo ? { isDemo: true } : {}),
+        ...(editingBox?.photoAssetPath ? { photoAssetPath: editingBox.photoAssetPath } : {}),
       },
       undefined
     );

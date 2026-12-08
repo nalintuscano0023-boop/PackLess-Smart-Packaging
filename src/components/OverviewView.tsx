@@ -261,7 +261,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             2. Match Available Boxes
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Upload a box photo, pick from 5 demo boxes, or use your saved sizes.
+            Upload a box photo, pick from {DEMO_BOX_PRESETS.length} demo boxes, or use your saved sizes.
           </p>
         </div>
 
