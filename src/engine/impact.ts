@@ -83,6 +83,103 @@ export function calculateMultiOrderImpact(
   };
 }
 
+export interface ImpactPeriodBucket {
+  label: string;
+  entriesCount: number;
+  totalOrders: number;
+  areaSavedCm2: number;
+  massSavedG: number;
+  reductionPct: number;
+}
+
+export interface ImpactTrendsSummary {
+  totalSavedEntries: number;
+  totalSavedOrders: number;
+  totalAreaSavedCm2: number;
+  totalMassSavedG: number;
+  overallReductionPct: number;
+  daily: ImpactPeriodBucket;
+  weekly: ImpactPeriodBucket;
+  monthly: ImpactPeriodBucket;
+}
+
+/**
+ * Computes real Daily (today), Weekly (7 days), and Monthly (30 days) impact
+ * strictly from locally saved optimization records (no invented trends).
+ */
+export function calculateImpactTrends(
+  savedOptimizations: SavedOptimization[],
+  nowMs = Date.now()
+): ImpactTrendsSummary {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startOfToday = new Date(nowMs);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayCutoff = startOfToday.getTime();
+  const weekCutoff = nowMs - 7 * dayMs;
+  const monthCutoff = nowMs - 30 * dayMs;
+
+  const makeEmpty = (label: string): ImpactPeriodBucket & { baselineArea: number } => ({
+    label,
+    entriesCount: 0,
+    totalOrders: 0,
+    areaSavedCm2: 0,
+    massSavedG: 0,
+    reductionPct: 0,
+    baselineArea: 0,
+  });
+
+  const daily = makeEmpty('Today (Daily)');
+  const weekly = makeEmpty('Last 7 Days (Weekly)');
+  const monthly = makeEmpty('Last 30 Days (Monthly)');
+  const all = makeEmpty('All Time');
+
+  const addTo = (
+    bucket: ImpactPeriodBucket & { baselineArea: number },
+    opt: SavedOptimization,
+    qty: number
+  ) => {
+    bucket.entriesCount += 1;
+    bucket.totalOrders += qty;
+    bucket.areaSavedCm2 += opt.surfaceAreaSavedCm2 * qty;
+    bucket.massSavedG += opt.cardboardMassSavedG * qty;
+    bucket.baselineArea += opt.baselineSurfaceAreaCm2 * qty;
+  };
+
+  for (const opt of savedOptimizations) {
+    const qty = Math.floor(
+      finiteInRange(opt.orderQty ?? 1, 1, SECURITY_LIMITS.MAX_QUANTITY, 1)
+    );
+    const ts = Date.parse(opt.createdAt);
+    addTo(all, opt, qty);
+    if (!Number.isNaN(ts)) {
+      if (ts >= monthCutoff) addTo(monthly, opt, qty);
+      if (ts >= weekCutoff) addTo(weekly, opt, qty);
+      if (ts >= todayCutoff) addTo(daily, opt, qty);
+    }
+  }
+
+  const finalize = (b: ImpactPeriodBucket & { baselineArea: number }): ImpactPeriodBucket => ({
+    label: b.label,
+    entriesCount: b.entriesCount,
+    totalOrders: b.totalOrders,
+    areaSavedCm2: b.areaSavedCm2,
+    massSavedG: b.massSavedG,
+    reductionPct: b.baselineArea > 0 ? (b.areaSavedCm2 / b.baselineArea) * 100 : 0,
+  });
+
+  const allFinal = finalize(all);
+  return {
+    totalSavedEntries: allFinal.entriesCount,
+    totalSavedOrders: allFinal.totalOrders,
+    totalAreaSavedCm2: allFinal.areaSavedCm2,
+    totalMassSavedG: allFinal.massSavedG,
+    overallReductionPct: allFinal.reductionPct,
+    daily: finalize(daily),
+    weekly: finalize(weekly),
+    monthly: finalize(monthly),
+  };
+}
+
 export function generateImpactCsv(
   lines: MultiOrderLineInput[],
   summary: MultiOrderImpactSummary

@@ -3,6 +3,7 @@ import { BoxEvaluation, DimensionUnit, DimensionsMm } from '../types/packaging';
 import { formatArea, formatDim, formatDimsTriple, formatMass, formatVolume } from '../engine/units';
 import { Box, Cuboid, Layers } from 'lucide-react';
 import { isWebGLAvailable } from '../utils/webgl';
+import { useTheme } from '../theme/useTheme';
 import { WebGLErrorBoundary } from './WebGLErrorBoundary';
 
 const Packaging3DScene = lazy(() => import('./Packaging3DScene'));
@@ -166,10 +167,31 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
     scale
   );
 
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const isRec = accent === 'recommended';
-  const boxStroke = isRec ? '#15803D' : '#64748B';
-  const boxFill = isRec ? 'rgba(22, 163, 74, 0.06)' : 'rgba(148, 163, 184, 0.12)';
-  const floorFill = isRec ? 'rgba(22, 163, 74, 0.12)' : 'rgba(148, 163, 184, 0.18)';
+  const boxStroke = isDark
+    ? isRec
+      ? '#6ee7a0'
+      : '#9aa59d'
+    : isRec
+      ? '#15803D'
+      : '#64748B';
+  const boxFill = isDark
+    ? isRec
+      ? 'rgba(74, 222, 128, 0.08)'
+      : 'rgba(154, 165, 157, 0.12)'
+    : isRec
+      ? 'rgba(22, 163, 74, 0.06)'
+      : 'rgba(148, 163, 184, 0.12)';
+  const floorFill = isDark
+    ? isRec
+      ? 'rgba(74, 222, 128, 0.14)'
+      : 'rgba(154, 165, 157, 0.18)'
+    : isRec
+      ? 'rgba(22, 163, 74, 0.12)'
+      : 'rgba(148, 163, 184, 0.18)';
+  const labelColor = isDark ? '#9ba89f' : '#475569';
 
   return (
     <svg
@@ -257,7 +279,7 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
       />
 
       {/* Dimension callout footer inside SVG */}
-      <text x={12} y={svgH - 10} fontSize={10.5} fill="#475569" fontFamily="JetBrains Mono, monospace">
+      <text x={12} y={svgH - 10} fontSize={10.5} fill={labelColor} fontFamily="JetBrains Mono, monospace">
         Int: {formatDimsTriple(boxDims, unit)}
       </text>
     </svg>
@@ -284,9 +306,26 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
   const boxDims = evaluation.internalMm;
   const prodDims = evaluation.bestOrientation?.dimsMm ?? productDimsMm;
 
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const isRec = accent === 'recommended';
-  const boxStroke = isRec ? '#15803D' : '#64748B';
-  const prodFill = evaluation.status === 'rejected' ? '#E11D48' : '#0D9488';
+  const boxStroke = isDark
+    ? isRec
+      ? '#6ee7a0'
+      : '#9aa59d'
+    : isRec
+      ? '#15803D'
+      : '#64748B';
+  const boxRectFill = isDark
+    ? isRec
+      ? '#1c2c22'
+      : '#212924'
+    : isRec
+      ? '#ECFDF5'
+      : '#F1F5F9';
+  const prodFill = evaluation.status === 'rejected' ? '#E11D48' : isDark ? '#14b8a6' : '#0D9488';
+  const labelColor = isDark ? '#9ba89f' : '#475569';
+  const marginTextColor = isDark ? '#edf2ed' : '#334155';
 
   // Top-down view on left (L x W), Front view on right (L x H)
   const panelW = 132;
@@ -316,10 +355,10 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
       role="img"
       aria-label={`2D cross section of ${evaluation.box.name}`}
     >
-      <text x={leftCenterX} y={18} textAnchor="middle" fontSize={10.5} fontWeight={600} fill="#475569">
+      <text x={leftCenterX} y={18} textAnchor="middle" fontSize={10.5} fontWeight={600} fill={labelColor}>
         Top-Down (L × W)
       </text>
-      <text x={rightCenterX} y={18} textAnchor="middle" fontSize={10.5} fontWeight={600} fill="#475569">
+      <text x={rightCenterX} y={18} textAnchor="middle" fontSize={10.5} fontWeight={600} fill={labelColor}>
         Side Profile (L × H)
       </text>
 
@@ -329,7 +368,7 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
         y={centerY - topBoxH / 2}
         width={topBoxW}
         height={topBoxH}
-        fill={isRec ? '#ECFDF5' : '#F1F5F9'}
+        fill={boxRectFill}
         stroke={boxStroke}
         strokeWidth={1.6}
         rx={2}
@@ -350,7 +389,7 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
         y={centerY - frontBoxH / 2}
         width={frontBoxW}
         height={frontBoxH}
-        fill={isRec ? '#ECFDF5' : '#F1F5F9'}
+        fill={boxRectFill}
         stroke={boxStroke}
         strokeWidth={1.6}
         rx={2}
@@ -372,13 +411,13 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
           y={svgH - 12}
           textAnchor="middle"
           fontSize={10}
-          fill="#334155"
+          fill={marginTextColor}
           fontFamily="JetBrains Mono, monospace"
         >
           Side margins: {formatDim(side.length, unit)} × {formatDim(side.width, unit)} × {formatDim(side.height, unit)} {unit}
         </text>
       ) : (
-        <text x={svgW / 2} y={svgH - 12} textAnchor="middle" fontSize={10} fill="#BE123C">
+        <text x={svgW / 2} y={svgH - 12} textAnchor="middle" fontSize={10} fill="#fb7185">
           Does not meet protective clearance
         </text>
       )}
@@ -401,38 +440,38 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
 
   return (
     <div className="space-y-1.5">
-      <div className="flex justify-between text-xs text-slate-600">
+      <div className="flex justify-between text-xs text-[var(--text-secondary)]">
         <span>Internal Space Breakdown</span>
-        <span className="font-mono font-medium text-slate-800">
+        <span className="font-mono font-medium text-[var(--text-primary)]">
           {prodPct.toFixed(0)}% product fill
         </span>
       </div>
-      <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex border border-slate-200">
+      <div className="h-2.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden flex border border-[var(--border-default)]">
         <div
-          className="bg-teal-600 h-full transition-all"
+          className="bg-teal-600 dark:bg-teal-500 h-full transition-all"
           style={{ width: `${prodPct}%` }}
           title={`Product: ${prodPct.toFixed(1)}%`}
         />
         <div
-          className="bg-emerald-300 h-full transition-all"
+          className="bg-emerald-400/70 dark:bg-emerald-500/60 h-full transition-all"
           style={{ width: `${cushionPct}%` }}
           title={`Required protection zone: ${cushionPct.toFixed(1)}%`}
         />
         <div
-          className="bg-amber-200 h-full transition-all"
+          className="bg-amber-300/75 dark:bg-amber-500/45 h-full transition-all"
           style={{ width: `${voidPct}%` }}
           title={`Unused void space: ${voidPct.toFixed(1)}%`}
         />
       </div>
-      <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
+      <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-teal-600 inline-block" /> Product
+          <span className="w-2 h-2 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block" /> Product
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-emerald-300 inline-block" /> Protection Zone
+          <span className="w-2 h-2 rounded-xs bg-emerald-400/70 dark:bg-emerald-500/60 inline-block" /> Protection Zone
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-amber-200 inline-block" /> Unused Void
+          <span className="w-2 h-2 rounded-xs bg-amber-300/75 dark:bg-amber-500/45 inline-block" /> Unused Void
         </span>
       </div>
     </div>
@@ -478,26 +517,26 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
   const renderSvgComparison = () => (
     <div className={`grid gap-4 ${baseline && recommended ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
       {baseline && (
-        <div className="rounded-lg border border-[#e6e3dc] bg-[#f7f6f2]/70 p-4 space-y-3">
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#5c645e]">
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
                 Current / Baseline Box
               </span>
-              <h4 className="text-sm font-semibold text-[#181a18]">{baseline.box.name}</h4>
+              <h4 className="text-sm font-semibold text-[var(--text-primary)]">{baseline.box.name}</h4>
             </div>
             <span
               className={`text-xs font-medium px-2 py-0.5 rounded-full ${
                 baseline.status === 'rejected'
-                  ? 'bg-rose-100 text-rose-700'
-                  : 'bg-[#e6e3dc] text-[#181a18]'
+                  ? 'bg-[var(--rose-bg)] text-[var(--rose-text)]'
+                  : 'bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)]'
               }`}
             >
               {baseline.status === 'rejected' ? 'Insufficient Fit' : 'Current'}
             </span>
           </div>
 
-          <div className="bg-white rounded-md border border-[#e6e3dc] p-2">
+          <div className="bg-[var(--bg-surface)] rounded-md border border-[var(--border-default)] p-2">
             {mode === 'cross-section' ? (
               <SingleBox2DSvg
                 evaluation={baseline}
@@ -519,22 +558,22 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center bg-white rounded-md border border-[#e6e3dc] p-2.5">
+          <div className="grid grid-cols-3 gap-2 text-center bg-[var(--bg-surface)] rounded-md border border-[var(--border-default)] p-2.5">
             <div>
-              <div className="text-[11px] text-[#5c645e]">Surface Area</div>
-              <div className="text-xs font-semibold font-mono text-[#181a18]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
+              <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
                 {formatArea(baseline.externalSurfaceAreaCm2)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[#5c645e]">Est. Cardboard</div>
-              <div className="text-xs font-semibold font-mono text-[#181a18]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard</div>
+              <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
                 {formatMass(baseline.estimatedCardboardMassG)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[#5c645e]">Empty Void</div>
-              <div className="text-xs font-semibold font-mono text-[#181a18]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Empty Void</div>
+              <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
                 {formatVolume(baseline.emptyVoidVolumeCm3 ?? baseline.internalVolumeCm3)}
               </div>
             </div>
@@ -545,20 +584,20 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
       )}
 
       {recommended && (
-        <div className="rounded-lg border-2 border-[#14532d]/60 bg-[#eef3ef]/60 p-4 space-y-3">
+        <div className="rounded-lg border-2 border-[var(--border-sage)] bg-[var(--bg-sage)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#14532d]">
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--brand-text)]">
                 PackLess Recommended
               </span>
-              <h4 className="text-sm font-semibold text-[#181a18]">{recommended.box.name}</h4>
+              <h4 className="text-sm font-semibold text-[var(--text-primary)]">{recommended.box.name}</h4>
             </div>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[#dce8df] text-[#14532d]">
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)]">
               Best Match
             </span>
           </div>
 
-          <div className="bg-white rounded-md border border-[#cfe0d3] p-2">
+          <div className="bg-[var(--bg-surface)] rounded-md border border-[var(--border-sage)] p-2">
             {mode === 'cross-section' ? (
               <SingleBox2DSvg
                 evaluation={recommended}
@@ -580,22 +619,22 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center bg-white rounded-md border border-[#cfe0d3] p-2.5">
+          <div className="grid grid-cols-3 gap-2 text-center bg-[var(--bg-surface)] rounded-md border border-[var(--border-sage)] p-2.5">
             <div>
-              <div className="text-[11px] text-[#5c645e]">Surface Area</div>
-              <div className="text-xs font-semibold font-mono text-[#14532d]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
+              <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
                 {formatArea(recommended.externalSurfaceAreaCm2)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[#5c645e]">Est. Cardboard</div>
-              <div className="text-xs font-semibold font-mono text-[#14532d]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard</div>
+              <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
                 {formatMass(recommended.estimatedCardboardMassG)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[#5c645e]">Empty Void</div>
-              <div className="text-xs font-semibold font-mono text-[#14532d]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Empty Void</div>
+              <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
                 {formatVolume(recommended.emptyVoidVolumeCm3 ?? recommended.internalVolumeCm3)}
               </div>
             </div>
@@ -608,27 +647,27 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
   );
 
   return (
-    <div className="bg-white rounded-xl border border-[#e6e3dc] p-5 shadow-xs space-y-4">
+    <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-[#181a18]">
+          <h3 className="text-base font-semibold text-[var(--text-primary)]">
             Visual Packaging Comparison
           </h3>
-          <p className="text-xs text-[#5c645e]">
+          <p className="text-xs text-[var(--text-secondary)]">
             True-to-scale geometry for{' '}
-            <span className="font-medium text-[#181a18]">{productName || 'your product'}</span>
+            <span className="font-medium text-[var(--text-primary)]">{productName || 'your product'}</span>
             {!webglSupported && ' · 2D Fallback Active'}
           </p>
         </div>
-        <div className="inline-flex flex-wrap rounded-lg border border-[#e6e3dc] bg-[#f7f6f2] p-0.5 self-start">
+        <div className="inline-flex flex-wrap rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5 self-start">
           {webglSupported && (
             <button
               type="button"
               onClick={() => setMode('webgl-3d')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 mode === 'webgl-3d'
-                  ? 'bg-white text-[#14532d] shadow-xs font-semibold'
-                  : 'text-[#5c645e] hover:text-[#181a18]'
+                  ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs font-semibold'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               <Cuboid className="w-3.5 h-3.5" />
@@ -640,8 +679,8 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             onClick={() => setMode('isometric')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               mode === 'isometric'
-                ? 'bg-white text-[#181a18] shadow-xs font-semibold'
-                : 'text-[#5c645e] hover:text-[#181a18]'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Box className="w-3.5 h-3.5" />
@@ -652,8 +691,8 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             onClick={() => setMode('cross-section')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               mode === 'cross-section'
-                ? 'bg-white text-[#181a18] shadow-xs font-semibold'
-                : 'text-[#5c645e] hover:text-[#181a18]'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
@@ -667,7 +706,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
           <WebGLErrorBoundary fallback={renderSvgComparison()}>
             <Suspense
               fallback={
-                <div className="h-72 sm:h-88 rounded-xl border border-[#e6e3dc] bg-[#f7f6f2] flex items-center justify-center text-xs text-[#5c645e]">
+                <div className="h-72 sm:h-88 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] flex items-center justify-center text-xs text-[var(--text-secondary)]">
                   Loading interactive 3D packaging scene...
                 </div>
               }
@@ -687,10 +726,10 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
           {/* Compact Side-by-Side Metrics Strip underneath 3D scene */}
           <div className={`grid gap-3 ${baseline && recommended ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
             {baseline && (
-              <div className="rounded-lg border border-[#e6e3dc] bg-[#f7f6f2]/60 p-3 space-y-2">
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-2">
                 <div className="flex justify-between items-center text-xs">
-                  <span className="font-semibold text-[#181a18]">{baseline.box.name}</span>
-                  <span className="font-mono text-[#5c645e]">
+                  <span className="font-semibold text-[var(--text-primary)]">{baseline.box.name}</span>
+                  <span className="font-mono text-[var(--text-secondary)]">
                     {formatArea(baseline.externalSurfaceAreaCm2)} · {formatMass(baseline.estimatedCardboardMassG)}
                   </span>
                 </div>
@@ -698,10 +737,10 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
               </div>
             )}
             {recommended && (
-              <div className="rounded-lg border border-[#b7d3be] bg-[#eef3ef]/60 p-3 space-y-2">
+              <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-3 space-y-2">
                 <div className="flex justify-between items-center text-xs">
-                  <span className="font-semibold text-[#14532d]">{recommended.box.name}</span>
-                  <span className="font-mono text-[#14532d] font-semibold">
+                  <span className="font-semibold text-[var(--brand-text)]">{recommended.box.name}</span>
+                  <span className="font-mono text-[var(--brand-text)] font-semibold">
                     {formatArea(recommended.externalSurfaceAreaCm2)} · {formatMass(recommended.estimatedCardboardMassG)}
                   </span>
                 </div>

@@ -1,4 +1,6 @@
 import {
+  AllocationDeduction,
+  AllocationRecord,
   BoxOption,
   DecisionMode,
   DimensionUnit,
@@ -353,7 +355,59 @@ export function sanitizeSavedOptimization(raw: unknown): SavedOptimization | nul
     volumeReducedCm3,
     emptySpaceReducedCm3,
     explanationSummary: sanitizeText(raw.explanationSummary, SECURITY_LIMITS.MAX_NOTES_LENGTH),
+    orderQty:
+      typeof raw.orderQty === 'number' && Number.isFinite(raw.orderQty)
+        ? Math.floor(finiteInRange(raw.orderQty, 1, SECURITY_LIMITS.MAX_QUANTITY, 1))
+        : 1,
+    isDemo: Boolean(raw.isDemo),
   };
+}
+
+export function sanitizeAllocationRecord(raw: unknown): AllocationRecord | null {
+  if (!isPlainObject(raw)) return null;
+  if (!Array.isArray(raw.deductions)) return null;
+
+  const deductions: AllocationDeduction[] = raw.deductions
+    .slice(0, 50)
+    .map((d): AllocationDeduction | null => {
+      if (!isPlainObject(d)) return null;
+      const qty =
+        typeof d.qty === 'number' && Number.isFinite(d.qty) && d.qty >= 1
+          ? Math.floor(finiteInRange(d.qty, 1, SECURITY_LIMITS.MAX_QUANTITY, 0))
+          : 0;
+      if (qty <= 0) return null;
+      return {
+        boxId: sanitizeId(d.boxId, 'box'),
+        boxName: sanitizeText(d.boxName, SECURITY_LIMITS.MAX_NAME_LENGTH) || 'Box',
+        qty,
+      };
+    })
+    .filter((d): d is AllocationDeduction => d !== null);
+
+  if (deductions.length === 0) return null;
+
+  return {
+    id: sanitizeId(raw.id, 'alloc'),
+    createdAt:
+      typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt))
+        ? raw.createdAt
+        : new Date().toISOString(),
+    summary: sanitizeText(raw.summary, SECURITY_LIMITS.MAX_NOTES_LENGTH) || 'Simulated allocation',
+    orderCount: Math.floor(
+      finiteInRange(raw.orderCount, 1, SECURITY_LIMITS.MAX_QUANTITY, 1)
+    ),
+    deductions,
+  };
+}
+
+const VALID_THEMES: ReadonlySet<string> = new Set(['light', 'dark', 'system']);
+
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+export function sanitizeThemePreference(value: unknown): ThemePreference {
+  return typeof value === 'string' && VALID_THEMES.has(value)
+    ? (value as ThemePreference)
+    : 'system';
 }
 
 export function sanitizeSimulationCounts(raw: unknown): Record<string, number> {

@@ -5,12 +5,15 @@ import {
   Download,
   FileText,
   Layers,
+  PackageCheck,
   Play,
   Printer,
   Recycle,
+  Undo2,
   XCircle,
 } from 'lucide-react';
 import {
+  AllocationRecord,
   BatchItemInput,
   BoxOption,
   OptimizationSettings,
@@ -28,6 +31,9 @@ interface BatchOptimizePanelProps {
   savedProducts: SavedProduct[];
   boxes: BoxOption[];
   settings: OptimizationSettings;
+  allocations: AllocationRecord[];
+  onConfirmAllocation: (record: AllocationRecord) => void;
+  onUndoAllocation: (id: string) => void;
 }
 
 function triggerDownload(filename: string, content: string, mimeType: string) {
@@ -46,6 +52,9 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
   savedProducts,
   boxes,
   settings,
+  allocations,
+  onConfirmAllocation,
+  onUndoAllocation,
 }) => {
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>(() => {
     const init: Record<string, boolean> = {};
@@ -65,6 +74,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
 
   const [ungroupedIds, setUngroupedIds] = useState<Record<string, boolean>>({});
   const [hasOptimized, setHasOptimized] = useState(true);
+  const [batchAllocId, setBatchAllocId] = useState<string | null>(null);
 
   const batchInputs: BatchItemInput[] = useMemo(() => {
     return savedProducts
@@ -115,16 +125,47 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
     );
   };
 
+  const handleConfirmBatchAllocation = () => {
+    const deductions: AllocationRecord['deductions'] = [];
+    for (const item of batchResult.items) {
+      if (item.primaryBox && item.fulfilledByPrimaryQty > 0 && item.primaryBox.box.availableQty !== null) {
+        deductions.push({
+          boxId: item.primaryBox.box.id,
+          boxName: item.primaryBox.box.name,
+          qty: item.fulfilledByPrimaryQty,
+        });
+      }
+      if (item.fallbackBox && item.fallbackQty > 0 && item.fallbackBox.box.availableQty !== null) {
+        deductions.push({
+          boxId: item.fallbackBox.box.id,
+          boxName: item.fallbackBox.box.name,
+          qty: item.fallbackQty,
+        });
+      }
+    }
+    if (deductions.length === 0) return;
+
+    const id = `alloc-batch-${Date.now()}`;
+    onConfirmAllocation({
+      id,
+      createdAt: new Date().toISOString(),
+      summary: `Batch (${batchResult.items.length} SKUs, ${batchResult.totalOrders} orders)`,
+      orderCount: batchResult.totalOrders,
+      deductions,
+    });
+    setBatchAllocId(id);
+  };
+
   return (
     <div className="space-y-5">
       {/* Product Selection & Quantities */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+      <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Select Saved Products & Order Quantities
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              Select Saved Products &amp; Order Quantities
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[var(--text-secondary)]">
               PackLess loads saved dimensions, allocates shared box inventory, and groups compatible SKUs.
             </p>
           </div>
@@ -132,7 +173,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
             type="button"
             onClick={() => setHasOptimized(true)}
             disabled={batchInputs.length === 0}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer self-start"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer self-start"
           >
             <Play className="w-3.5 h-3.5" />
             Optimize Batch ({batchInputs.length})
@@ -140,8 +181,8 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
         </div>
 
         {savedProducts.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-xs text-slate-600">
-            No saved products yet. Save a product in Single Product mode first to run batch optimization.
+          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-8 text-center text-xs text-[var(--text-secondary)]">
+            No saved products yet. Save a product in Quick Optimize mode first to run batch optimization.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -153,8 +194,8 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                   key={p.id}
                   className={`rounded-lg border p-3.5 flex items-center justify-between gap-3 transition-colors ${
                     checked
-                      ? 'border-emerald-500 bg-emerald-50/30'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                      ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)]'
                   }`}
                 >
                   <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
@@ -162,26 +203,27 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleProduct(p.id)}
-                      className="mt-1 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                      className="mt-1 rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
                     />
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">{p.name}</div>
-                      <div className="text-xs text-slate-500 font-mono">
+                      <div className="text-sm font-semibold text-[var(--text-primary)] truncate">{p.name}</div>
+                      <div className="text-xs text-[var(--text-secondary)] font-mono">
                         {p.length}×{p.width}×{p.height} {p.dimensionUnit} ·{' '}
                         {p.fragile ? 'Fragile' : 'Standard'}
                       </div>
                     </div>
                   </label>
                   <div className="shrink-0 flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-500">Qty</span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">Qty</span>
                     <input
                       type="number"
                       min="1"
+                      max={SECURITY_LIMITS.MAX_QUANTITY}
                       step="1"
                       value={qty}
                       onChange={(e) => setQty(p.id, parseInt(e.target.value, 10))}
                       disabled={!checked}
-                      className="w-20 rounded-md border border-slate-300 px-2 py-1 text-xs font-mono bg-white disabled:bg-slate-100 focus:border-emerald-600 focus:outline-none"
+                      className="w-20 rounded-md border border-[var(--border-strong)] px-2 py-1 text-xs font-mono bg-[var(--bg-surface)] disabled:opacity-50 focus:border-[var(--brand-primary)] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -194,25 +236,47 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
       {hasOptimized && batchInputs.length > 0 && (
         <>
           {/* Combined Batch Impact Summary + One-Click Export */}
-          <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+          <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-semibold text-[var(--text-primary)]">
                   Batch Impact Summary ({batchResult.totalOrders.toLocaleString()} orders)
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-[var(--text-secondary)]">
                   Simulated estimates across {batchResult.items.length} products ·{' '}
-                  <span className="font-medium text-emerald-800">
+                  <span className="font-medium text-[var(--brand-text)]">
                     {batchResult.reusableUnitsUsed} reusable
                   </span>{' '}
                   &amp; {batchResult.newUnitsUsed} new packages planned
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 no-print">
+                {batchAllocId && allocations.some((a) => a.id === batchAllocId) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUndoAllocation(batchAllocId);
+                      setBatchAllocId(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    Undo Batch Allocation
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConfirmBatchAllocation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <PackageCheck className="w-3.5 h-3.5" />
+                    Allocate Simulated Stock
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Export CSV
@@ -220,7 +284,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                 <button
                   type="button"
                   onClick={handleExportText}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   Summary
@@ -228,7 +292,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Print / PDF
@@ -237,47 +301,47 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-3">
-                <div className="text-[11px] font-medium text-emerald-800">
+              <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
+                <div className="text-[11px] font-medium text-[var(--brand-text)]">
                   Est. Cardboard Area Saved
                 </div>
-                <div className="mt-1 text-lg font-bold font-mono text-emerald-900">
+                <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {formatArea(batchResult.areaSavedCm2)}
                 </div>
-                <div className="text-[11px] text-emerald-700">
+                <div className="text-[11px] text-[var(--brand-text)]">
                   {batchResult.areaSavedPct.toFixed(1)}% area reduction
                 </div>
               </div>
-              <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-3">
-                <div className="text-[11px] font-medium text-emerald-800">
+              <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
+                <div className="text-[11px] font-medium text-[var(--brand-text)]">
                   Est. Cardboard Waste Avoided
                 </div>
-                <div className="mt-1 text-lg font-bold font-mono text-emerald-900">
+                <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {formatMass(batchResult.massSavedG)}
                 </div>
-                <div className="text-[11px] text-emerald-700">
+                <div className="text-[11px] text-[var(--brand-text)]">
                   {batchResult.massSavedPct.toFixed(1)}% board mass saved
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                <div className="text-[11px] font-medium text-slate-600">
+              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                <div className="text-[11px] font-medium text-[var(--text-secondary)]">
                   Packaging Volume Reduced
                 </div>
-                <div className="mt-1 text-lg font-bold font-mono text-slate-900">
+                <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {formatVolume(batchResult.volumeReducedCm3)}
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-[var(--text-secondary)]">
                   {batchResult.volumeReducedPct.toFixed(1)}% smaller volume
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                <div className="text-[11px] font-medium text-slate-600">
+              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                <div className="text-[11px] font-medium text-[var(--text-secondary)]">
                   Reusable Packaging Used
                 </div>
-                <div className="mt-1 text-lg font-bold font-mono text-slate-900">
+                <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {batchResult.reusableUnitsUsed.toLocaleString()}
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-[var(--text-secondary)]">
                   of {batchResult.totalOrders.toLocaleString()} total orders
                 </div>
               </div>
@@ -286,32 +350,32 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
 
           {/* Inventory Shortage Alerts */}
           {batchResult.shortages.length > 0 && (
-            <section className="rounded-xl border border-amber-300 bg-amber-50/80 p-5 space-y-3">
-              <div className="flex items-center gap-2 text-amber-900 font-semibold text-sm">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <section className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-5 space-y-3">
+              <div className="flex items-center gap-2 text-[var(--amber-text)] font-semibold text-sm">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
                 Packaging Inventory Shortages Detected ({batchResult.shortages.length})
               </div>
               <div className="space-y-2">
                 {batchResult.shortages.map((sh) => (
                   <div
                     key={sh.boxId}
-                    className="rounded-lg bg-white border border-amber-200 p-3 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    className="rounded-lg bg-[var(--bg-surface)] border border-[var(--amber-border)] p-3 text-xs text-[var(--text-secondary)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
                   >
                     <div>
-                      <span className="font-semibold text-slate-900">{sh.boxName}</span>: short by{' '}
-                      <span className="font-mono font-bold text-rose-700">
+                      <span className="font-semibold text-[var(--text-primary)]">{sh.boxName}</span>: short by{' '}
+                      <span className="font-mono font-bold text-[var(--rose-text)]">
                         {sh.shortfallQty} units
                       </span>{' '}
                       (needed {sh.requiredQty}, {sh.availableQty} available).
                     </div>
                     {sh.alternativeBox ? (
-                      <div className="text-emerald-800 font-medium">
+                      <div className="text-[var(--brand-text)] font-medium">
                         Safe Fallback: <span className="font-semibold">{sh.alternativeBox.box.name}</span>{' '}
                         (+{formatArea(sh.additionalAreaPerUnitCm2)} / +
                         {formatMass(sh.additionalMassPerUnitG)} per unit)
                       </div>
                     ) : (
-                      <div className="text-rose-700 font-medium">
+                      <div className="text-[var(--rose-text)] font-medium">
                         No secondary box with remaining stock fits safely—restock required.
                       </div>
                     )}
@@ -323,14 +387,14 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
 
           {/* Smart Product Grouping */}
           {batchResult.groups.length > 0 && (
-            <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-3">
+            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-emerald-700" />
+                  <h3 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-[var(--brand-text)]" />
                     Smart Product Groups ({batchResult.groups.length})
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-[var(--text-secondary)]">
                     SKUs sharing the same validated box &amp; protection tier are grouped to streamline packing.
                   </p>
                 </div>
@@ -345,21 +409,21 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                   return (
                     <div
                       key={grp.groupId}
-                      className="rounded-lg border border-slate-200 bg-slate-50/50 p-4 space-y-2.5"
+                      className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-4 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-sm font-semibold text-slate-900">
+                            <span className="text-sm font-semibold text-[var(--text-primary)]">
                               {grp.boxName}
                             </span>
                             {grp.isReusable && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
                                 <Recycle className="w-2.5 h-2.5" /> Reusable
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-[var(--text-secondary)]">
                             {grp.fragile ? 'Fragile Protection Tier' : 'Standard Fit Tier'} ·{' '}
                             {grp.totalOrders} total orders
                           </div>
@@ -368,7 +432,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                           <button
                             type="button"
                             onClick={() => toggleGroupSplit(grp.groupId)}
-                            className="text-[11px] font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                            className="text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
                           >
                             {isSplit ? 'Collapse Group' : `Inspect ${memberItems.length} SKUs`}
                           </button>
@@ -379,7 +443,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                         {memberItems.map((m) => (
                           <span
                             key={m.input.id}
-                            className="text-[11px] bg-white border border-slate-200 rounded-md px-2 py-0.5 text-slate-700"
+                            className="text-[11px] bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-md px-2 py-0.5 text-[var(--text-primary)]"
                           >
                             {m.input.product.name} ({m.input.orderQty})
                           </span>
@@ -387,13 +451,13 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                       </div>
 
                       {isSplit && (
-                        <div className="pt-2 border-t border-slate-200 space-y-1 text-[11px] text-slate-600">
+                        <div className="pt-2 border-t border-[var(--border-default)] space-y-1 text-[11px] text-[var(--text-secondary)]">
                           {memberItems.map((m) => (
                             <div key={m.input.id} className="flex justify-between">
                               <span>
                                 {m.input.product.name} ({m.primaryBox?.bestOrientation?.orientationLabel})
                               </span>
-                              <span className="font-mono text-emerald-700">
+                              <span className="font-mono text-[var(--brand-text)]">
                                 Saved {formatArea(m.baselineAreaTotalCm2 - m.optimizedAreaTotalCm2)}
                               </span>
                             </div>
@@ -401,7 +465,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                         </div>
                       )}
 
-                      <div className="text-xs font-mono text-emerald-700 font-semibold pt-1">
+                      <div className="text-xs font-mono text-[var(--brand-text)] font-semibold pt-1">
                         Group Est. Saved: {formatArea(grp.combinedAreaSavedCm2)} (
                         {formatMass(grp.combinedMassSavedG)})
                       </div>
@@ -413,14 +477,14 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
           )}
 
           {/* Per-Product Results Table */}
-          <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-3">
-            <h3 className="text-base font-semibold text-slate-900">
+          <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3">
+            <h3 className="text-base font-semibold text-[var(--text-primary)]">
               Individual Product Recommendations
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider">
+                  <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)] uppercase tracking-wider">
                     <th className="py-2 pr-3 font-semibold">Product (Qty)</th>
                     <th className="py-2 pr-3 font-semibold">Recommended Box</th>
                     <th className="py-2 pr-3 font-semibold">Inventory Status</th>
@@ -428,43 +492,43 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                     <th className="py-2 pr-3 font-semibold">Reason</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--border-default)]">
                   {batchResult.items.map((item) => (
                     <tr key={item.input.id}>
                       <td className="py-2.5 pr-3">
-                        <div className="font-semibold text-slate-900">{item.input.product.name}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
+                        <div className="font-semibold text-[var(--text-primary)]">{item.input.product.name}</div>
+                        <div className="text-[11px] text-[var(--text-secondary)] font-mono">
                           {item.input.orderQty} orders · {item.input.product.fragile ? 'Fragile' : 'Standard'}
                         </div>
                       </td>
                       <td className="py-2.5 pr-3">
                         {item.primaryBox ? (
                           <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--brand-text)]">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               {item.primaryBox.box.name}
                             </span>
                             {item.primaryBox.box.isReusable && (
-                              <span className="block text-[11px] text-emerald-700">
+                              <span className="block text-[11px] text-[var(--brand-text)]">
                                 Reusable ({item.primaryBox.box.condition ?? 'good'})
                               </span>
                             )}
                           </div>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-rose-700 font-semibold">
+                          <span className="inline-flex items-center gap-1 text-[var(--rose-text)] font-semibold">
                             <XCircle className="w-3.5 h-3.5" /> No suitable box
                           </span>
                         )}
                       </td>
                       <td className="py-2.5 pr-3">
                         {!item.primaryBox ? (
-                          <span className="text-rose-700">Cannot pack safely</span>
+                          <span className="text-[var(--rose-text)]">Cannot pack safely</span>
                         ) : item.shortfallQty === 0 ? (
-                          <span className="text-emerald-700 font-medium">
+                          <span className="text-[var(--brand-text)] font-medium">
                             {item.fulfilledByPrimaryQty} in stock
                           </span>
                         ) : (
-                          <div className="text-amber-800">
+                          <div className="text-[var(--amber-text)]">
                             {item.fulfilledByPrimaryQty} primary
                             {item.fallbackBox
                               ? ` + ${item.fallbackQty} in ${item.fallbackBox.box.name}`
@@ -472,12 +536,12 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono font-semibold text-emerald-700">
+                      <td className="py-2.5 pr-3 font-mono font-semibold text-[var(--brand-text)]">
                         {item.primaryBox
                           ? `${formatArea(item.baselineAreaTotalCm2 - item.optimizedAreaTotalCm2)}`
                           : '—'}
                       </td>
-                      <td className="py-2.5 pr-3 text-slate-600 max-w-xs">
+                      <td className="py-2.5 pr-3 text-[var(--text-secondary)] max-w-xs">
                         {item.optimization.explanation[0]}
                       </td>
                     </tr>

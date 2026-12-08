@@ -9,7 +9,9 @@ import {
   OptimizationSettings,
   OrientedProduct,
   ProductSpec,
+  SmartAlert,
   SmartAlternative,
+  StructuredExplanation,
 } from '../types/packaging';
 import { MATERIAL_PRESETS, formatArea, formatDim, formatDimsTriple, formatMass, toGrams, toMm } from './units';
 import { SECURITY_LIMITS, sanitizeText } from '../security/sanitize';
@@ -698,6 +700,221 @@ export function buildSmartAlternatives(
 }
 
 /**
+ * Generates proactive, actionable Smart Packaging Alerts with problem & suggested fix.
+ */
+function buildSmartAlerts(
+  product: ProductSpec,
+  productDimsMm: DimensionsMm,
+  productWeightG: number,
+  productVolumeCm3: number,
+  clearancePerSideMm: number,
+  recommended: BoxEvaluation | null,
+  suitable: BoxEvaluation[],
+  rejected: BoxEvaluation[],
+  baseline: BoxEvaluation | null,
+  minimumNeededInternalMm: DimensionsMm,
+  orderQty: number,
+  settings: OptimizationSettings
+): SmartAlert[] {
+  const alerts: SmartAlert[] = [];
+  const unit = product.dimensionUnit;
+
+  // 1. Unreasonable product dimensions / extreme density check
+  const maxAxisMm = Math.max(productDimsMm.length, productDimsMm.width, productDimsMm.height);
+  const minAxisMm = Math.max(1, Math.min(productDimsMm.length, productDimsMm.width, productDimsMm.height));
+  const densityGPerCm3 = productVolumeCm3 > 0 ? productWeightG / productVolumeCm3 : 0;
+
+  if (maxAxisMm > 1500) {
+    alerts.push({
+      id: 'alert-unreasonable-dims',
+      severity: 'warning',
+      category: 'unreasonable-dims',
+      title: 'Large Product Dimensions Detected',
+      problem: `Longest product side is ${formatDim(maxAxisMm, unit)} ${unit} (${(maxAxisMm / 10).toFixed(0)} cm).`,
+      correction: 'Double-check your unit selector (cm vs. mm vs. in) if this item is smaller.',
+    });
+  } else if (maxAxisMm / minAxisMm > 20 || densityGPerCm3 > 12) {
+    alerts.push({
+      id: 'alert-unreasonable-ratio',
+      severity: 'info',
+      category: 'unreasonable-dims',
+      title: 'Unusual Product Proportions or Weight',
+      problem:
+        densityGPerCm3 > 12
+          ? `Estimated density (${densityGPerCm3.toFixed(1)} g/cm³) is unusually high for the entered size.`
+          : `Aspect ratio exceeds 20:1 across product axes.`,
+      correction: 'Verify product length, width, height, and weight units before finalizing.',
+    });
+  }
+
+  // 2. Inconsistent / missing packaging data check
+  const invalidBoxes = rejected.filter((r) =>
+    r.rejectionReason?.includes('Invalid or out-of-range')
+  );
+  if (invalidBoxes.length > 0) {
+    alerts.push({
+      id: 'alert-inconsistent-box',
+      severity: 'warning',
+      category: 'inconsistent-data',
+      title: 'Inconsistent Packaging Library Data',
+      problem: `${invalidBoxes.length} box option(s) had invalid dimensions or board thickness exceeding outer size.`,
+      correction: 'Review and correct those dimensions in Packaging Library.',
+    });
+  }
+
+  // 3. Low configured protection clearance
+  if (
+    (product.fragile && clearancePerSideMm < 15) ||
+    (!product.fragile && clearancePerSideMm === 0)
+  ) {
+    alerts.push({
+      id: 'alert-low-clearance',
+      severity: 'warning',
+      category: 'low-clearance',
+      title: 'Minimal Protection Clearance Configured',
+      problem: `Current clearance is ${formatDim(clearancePerSideMm, unit)} ${unit}/side for a ${product.fragile ? 'fragile' : 'standard'} item.`,
+      correction: product.fragile
+        ? 'Increase fragile clearance to at least 15–20 mm per side for cushioning.'
+        : 'Consider keeping 3–5 mm side clearance so items slide cleanly without wall stress.',
+    });
+  }
+
+  // 4. No suitable box found
+  if (!recommended) {
+    alerts.push({
+      id: 'alert-no-fit',
+      severity: 'error',
+      category: 'no-fit',
+      title: 'No Available Box Fits Safely',
+      problem: `All ${rejected.length} evaluated boxes failed fit, protection clearance, condition, or stock checks.`,
+      correction: `Add a box with at least ${formatDimsTriple(minimumNeededInternalMm, unit)} internal space${!product.allowRotation ? ', or enable product rotation' : ''}.`,
+    });
+    return alerts;
+  }
+
+  // 5. Box too large / oversized alert
+  const fillPct = recommended.spaceUtilizationPct ?? 0;
+  if (fillPct < 25) {
+    alerts.push({
+      id: 'alert-oversized-rec',
+      severity: 'warning',
+      category: 'oversized',
+      title: 'Recommended Box Still Has High Empty Space',
+      problem: `"${recommended.box.name}" is the tightest available match, yet ${(100 - fillPct).toFixed(0)}% of its internal volume remains empty.`,
+      correction: `Add a custom box near ${formatDimsTriple(minimumNeededInternalMm, unit)} to cut cardboard and void fill further.`,
+    });
+  } else if (baseline && baseline.box.id !== recommended.box.id && (baseline.spaceUtilizationPct ?? 100) < 25) {
+    alerts.push({
+      id: 'alert-oversized-base',
+      severity: 'info',
+      category: 'oversized',
+      title: 'Current Baseline Box Is Significantly Oversized',
+      problem: `Your current box ("${baseline.box.name}") leaves ${(100 - (baseline.spaceUtilizationPct ?? 0)).toFixed(0)}% unused internal space.`,
+      correction: `Switching to "${recommended.box.name}" eliminates excess void while keeping safe clearance.`,
+    });
+  }
+
+  // 6. Insufficient or low inventory alerts
+  const recStock = recommended.box.availableQty;
+  if (recStock !== null && recStock < orderQty) {
+    const fallback = suitable.find(
+      (s) => s.box.id !== recommended.box.id && (s.box.availableQty === null || s.box.availableQty >= orderQty)
+    );
+    alerts.push({
+      id: 'alert-insufficient-stock',
+      severity: 'warning',
+      category: 'insufficient-stock',
+      title: 'Inventory Shortage for Requested Order Quantity',
+      problem: `"${recommended.box.name}" only has ${recStock} units in stock (short by ${orderQty - recStock} for ${orderQty} orders).`,
+      correction: fallback
+        ? `Split fulfillment with "${fallback.box.name}" or restock ${orderQty - recStock} units before shipping.`
+        : 'Restock packaging inventory or add another suitable box size.',
+    });
+  } else if (recStock !== null && (recStock <= 20 || recStock - orderQty <= 15)) {
+    alerts.push({
+      id: 'alert-low-stock',
+      severity: 'warning',
+      category: 'low-stock',
+      title: 'Low Packaging Stock Warning',
+      problem: `"${recommended.box.name}" has ${recStock} units available (${Math.max(0, recStock - orderQty)} left after ${orderQty} order${orderQty === 1 ? '' : 's'}).`,
+      correction: 'Plan a restock soon or review the Best Available Inventory alternative.',
+    });
+  }
+
+  // 7. Advisory if baseline failed protection
+  if (baseline && baseline.status === 'rejected' && settings.decisionMode !== 'material-savings') {
+    alerts.push({
+      id: 'alert-baseline-unsafe',
+      severity: 'warning',
+      category: 'low-clearance',
+      title: 'Current Baseline Box Fails Protection Check',
+      problem: `"${baseline.box.name}" was rejected: ${baseline.rejectionReason}`,
+      correction: `Use "${recommended.box.name}" to restore required protective clearance.`,
+    });
+  }
+
+  return alerts;
+}
+
+/**
+ * Generates a concise 7-point structured explanation answering every decision question.
+ */
+function buildStructuredExplanation(
+  product: ProductSpec,
+  clearancePerSideMm: number,
+  recommended: BoxEvaluation | null,
+  alternatives: SmartAlternative[],
+  suitableCount: number,
+  rejectedCount: number,
+  orderQty: number,
+  settings: OptimizationSettings
+): StructuredExplanation | null {
+  if (!recommended) return null;
+
+  const unit = product.dimensionUnit;
+  const orient = recommended.bestOrientation!;
+  const side = recommended.sideClearanceMm!;
+  const minMargin = Math.min(side.length, side.width, side.height);
+  const modeLabel =
+    settings.decisionMode === 'max-protection'
+      ? 'Best Protection'
+      : settings.decisionMode === 'material-savings'
+        ? 'Best Material Efficiency'
+        : 'Best Balanced Option';
+
+  const stock = recommended.box.availableQty;
+  const inventorySufficient =
+    stock === null
+      ? `Yes — stock is untracked/unlimited for ${orderQty} order${orderQty === 1 ? '' : 's'}.`
+      : stock >= orderQty
+        ? `Yes — ${stock} units in stock covers ${orderQty} order${orderQty === 1 ? '' : 's'} (${stock - orderQty} remaining).`
+        : `Partial — ${stock} units in stock is ${orderQty - stock} short of ${orderQty} orders.`;
+
+  const otherAlt = alternatives.find((a) => a.evaluation.box.id !== recommended.box.id);
+  const materialComparison = otherAlt
+    ? `Uses ${formatArea(recommended.externalSurfaceAreaCm2)} (${formatMass(recommended.estimatedCardboardMassG)}) vs. "${otherAlt.evaluation.box.name}" at ${formatArea(otherAlt.evaluation.externalSurfaceAreaCm2)} (${formatMass(otherAlt.evaluation.estimatedCardboardMassG)}).`
+    : `Uses ${formatArea(recommended.externalSurfaceAreaCm2)} (${formatMass(recommended.estimatedCardboardMassG)}); it is the sole suitable box among ${suitableCount + rejectedCount} tested.`;
+
+  const tradeOffs = otherAlt
+    ? otherAlt.tradeOff
+    : recommended.box.isReusable
+      ? 'Clean reusable box saves new cardboard production; inspect condition before each dispatch.'
+      : 'Balances low cardboard surface area with required protective clearance.';
+
+  return {
+    whySelected: `Selected under "${modeLabel}" mode out of ${suitableCount} suitable boxes (${rejectedCount} rejected)${recommended.box.isReusable ? ' with reusable packaging prioritized' : ''}.`,
+    productFits: `Yes — internal size ${formatDimsTriple(recommended.internalMm, unit)} fits ${formatDimsTriple(orient.dimsMm, unit)} with ${recommended.spaceUtilizationPct?.toFixed(0)}% product fill.`,
+    rotationRequired: orient.wasRotated
+      ? `Yes — rotated to "${orient.orientationLabel}" for a tighter fit.`
+      : 'No — fits cleanly in standard orientation.',
+    clearanceSufficient: `Yes — ${formatDim(minMargin, unit)} ${unit} minimum side cushion meets the ${formatDim(clearancePerSideMm, unit)} ${unit}/side target.`,
+    inventorySufficient,
+    materialComparison,
+    tradeOffs,
+  };
+}
+
+/**
  * Main PackLess optimization engine entry point.
  */
 export function optimizePackaging(
@@ -707,6 +924,7 @@ export function optimizePackaging(
   baselineBoxId?: string | null,
   orderQty = 1
 ): OptimizationResult {
+  const safeOrderQty = Math.max(1, Math.floor(orderQty || 1));
   const validationErrors = validateProduct(product);
   const productDimsMm: DimensionsMm = {
     length: Math.max(0, toMm(product.length || 0, product.dimensionUnit)),
@@ -727,7 +945,6 @@ export function optimizePackaging(
     height: productDimsMm.height + clearancePerSideMm * 2,
   };
 
-  // Minimum ideal bounding box if sorted in descending order (for user guidance when none fit)
   const sortedProductAxes = [
     productDimsMm.length,
     productDimsMm.width,
@@ -751,6 +968,8 @@ export function optimizePackaging(
       evaluations: [],
       recommended: null,
       alternatives: [],
+      alerts: [],
+      structuredExplanation: null,
       baseline: null,
       comparison: null,
       explanation: ['Fix product dimensions and weight inputs to run optimization.'],
@@ -771,8 +990,15 @@ export function optimizePackaging(
   const suitable = evaluations.filter((e) => e.status === 'suitable');
   const rejected = evaluations.filter((e) => e.status === 'rejected');
 
-  // Rank suitable candidates according to Decision Mode and objective
+  // Rank suitable candidates according to Decision Mode, inventory coverage, and objective
   suitable.sort((a, b) => {
+    // Prevent recommending a box that exceeds available stock when a full-stock box exists
+    const aHasStock = a.box.availableQty === null || a.box.availableQty >= safeOrderQty;
+    const bHasStock = b.box.availableQty === null || b.box.availableQty >= safeOrderQty;
+    if (aHasStock !== bHasStock) {
+      return aHasStock ? -1 : 1;
+    }
+
     if (settings.decisionMode === 'max-protection') {
       const tierA = Math.min(3, MATERIAL_STRENGTH_RANK[a.box.materialType]);
       const tierB = Math.min(3, MATERIAL_STRENGTH_RANK[b.box.materialType]);
@@ -797,12 +1023,16 @@ export function optimizePackaging(
   });
 
   // Reuse-first check: if preferReusable is enabled and a clean reusable option fits
-  // within reasonable material overhead (<= 1.45x of smallest suitable option), promote it first.
+  // within reasonable material overhead (<= 1.45x of smallest suitable full-stock option), promote it first.
   if (settings.preferReusable && suitable.length > 1) {
-    const minArea = Math.min(...suitable.map((s) => s.externalSurfaceAreaCm2));
+    const pool = suitable.some((s) => s.box.availableQty === null || s.box.availableQty >= safeOrderQty)
+      ? suitable.filter((s) => s.box.availableQty === null || s.box.availableQty >= safeOrderQty)
+      : suitable;
+    const minArea = Math.min(...pool.map((s) => s.externalSurfaceAreaCm2));
     const reusableIdx = suitable.findIndex(
       (s) =>
         s.box.isReusable &&
+        (s.box.availableQty === null || s.box.availableQty >= safeOrderQty || pool === suitable) &&
         (s.box.condition ?? 'good') !== 'damaged' &&
         (s.box.condition ?? 'good') !== 'contaminated' &&
         s.externalSurfaceAreaCm2 <= minArea * 1.45
@@ -813,7 +1043,6 @@ export function optimizePackaging(
     }
   }
 
-  // Sort rejected boxes by smallest internal volume first for tidy presentation
   rejected.sort((a, b) => a.internalVolumeCm3 - b.internalVolumeCm3);
 
   let recommended: BoxEvaluation | null = null;
@@ -823,7 +1052,7 @@ export function optimizePackaging(
   }
 
   const orderedEvaluations = [...suitable, ...rejected];
-  const alternatives = buildSmartAlternatives(suitable, recommended, product, orderQty);
+  const alternatives = buildSmartAlternatives(suitable, recommended, product, safeOrderQty);
 
   let baseline: BoxEvaluation | null = null;
   if (baselineBoxId) {
@@ -843,6 +1072,32 @@ export function optimizePackaging(
     settings
   );
 
+  const alerts = buildSmartAlerts(
+    product,
+    productDimsMm,
+    productWeightG,
+    productVolumeCm3,
+    clearancePerSideMm,
+    recommended,
+    suitable,
+    rejected,
+    baseline,
+    minimumNeededInternalMm,
+    safeOrderQty,
+    settings
+  );
+
+  const structuredExplanation = buildStructuredExplanation(
+    product,
+    clearancePerSideMm,
+    recommended,
+    alternatives,
+    suitable.length,
+    rejected.length,
+    safeOrderQty,
+    settings
+  );
+
   return {
     valid: true,
     validationErrors: [],
@@ -854,9 +1109,52 @@ export function optimizePackaging(
     evaluations: orderedEvaluations,
     recommended,
     alternatives,
+    alerts,
+    structuredExplanation,
     baseline,
     comparison,
     explanation,
     minimumNeededInternalMm,
+  };
+}
+
+export interface WhatIfSimulationResult {
+  simulatedResult: OptimizationResult;
+  whatIfEval: BoxEvaluation | null;
+  whatIfRank: number | null;
+  suitableCount: number;
+}
+
+/**
+ * Evaluates a hypothetical What-If box alongside the existing packaging library.
+ */
+export function runWhatIfSimulation(
+  product: ProductSpec,
+  boxes: BoxOption[],
+  settings: OptimizationSettings,
+  whatIfBox: BoxOption,
+  baselineBoxId?: string | null,
+  orderQty = 1
+): WhatIfSimulationResult {
+  const combined = [whatIfBox, ...boxes.filter((b) => b.id !== whatIfBox.id)];
+  const simulatedResult = optimizePackaging(
+    product,
+    combined,
+    settings,
+    baselineBoxId,
+    orderQty
+  );
+  const whatIfEval =
+    simulatedResult.evaluations.find((e) => e.box.id === whatIfBox.id) ?? null;
+  const suitableList = simulatedResult.evaluations.filter(
+    (e) => e.status === 'recommended' || e.status === 'suitable'
+  );
+  const rankIdx = suitableList.findIndex((e) => e.box.id === whatIfBox.id);
+
+  return {
+    simulatedResult,
+    whatIfEval,
+    whatIfRank: rankIdx >= 0 ? rankIdx + 1 : null,
+    suitableCount: suitableList.length,
   };
 }

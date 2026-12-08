@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RotateCcw } from 'lucide-react';
 import { isWebGLAvailable, prefersReducedMotion } from '../utils/webgl';
+import { useTheme } from '../theme/useTheme';
 
 interface HeroPackaging3DProps {
   onWebGLUnavailable: () => void;
@@ -21,6 +22,8 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
   const controlsRef = useRef<OrbitControls | null>(null);
   const defaultCamPos = new THREE.Vector3(4.9, 3.6, 5.4);
   const defaultTarget = new THREE.Vector3(0, 1.0, 0);
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
 
   useEffect(() => {
     if (!isWebGLAvailable()) {
@@ -67,7 +70,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eef3ef');
+    scene.background = new THREE.Color(isDark ? '#18241d' : '#eef3ef');
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
     camera.position.copy(defaultCamPos);
@@ -82,12 +85,17 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    const ambient = new THREE.AmbientLight('#ffffff', 0.9);
-    const key = new THREE.DirectionalLight('#fffdf8', 0.9);
+    const ambient = new THREE.AmbientLight('#ffffff', isDark ? 1.1 : 0.9);
+    const key = new THREE.DirectionalLight('#fffdf8', isDark ? 1.15 : 0.9);
     key.position.set(5, 8, 6);
     scene.add(ambient, key);
 
-    const grid = new THREE.GridHelper(10, 14, '#c3d3c7', '#dce6de');
+    const grid = new THREE.GridHelper(
+      10,
+      14,
+      isDark ? '#32483a' : '#c3d3c7',
+      isDark ? '#233128' : '#dce6de'
+    );
     scene.add(grid);
 
     // 1 unit = 10 cm (100 mm)
@@ -98,9 +106,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyEdges,
       trackMat(
         new THREE.LineBasicMaterial({
-          color: '#848f87',
+          color: isDark ? '#9aa89f' : '#848f87',
           transparent: true,
-          opacity: 0.45,
+          opacity: isDark ? 0.55 : 0.45,
         })
       )
     );
@@ -111,9 +119,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyGeo,
       trackMat(
         new THREE.MeshBasicMaterial({
-          color: '#9aa59d',
+          color: isDark ? '#6f7d73' : '#9aa59d',
           transparent: true,
-          opacity: 0.06,
+          opacity: isDark ? 0.08 : 0.06,
           depthWrite: false,
         })
       )
@@ -127,9 +135,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       recGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: '#cfe2d4',
+          color: isDark ? '#3c7651' : '#cfe2d4',
           transparent: true,
-          opacity: 0.42,
+          opacity: isDark ? 0.34 : 0.42,
           roughness: 0.75,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -143,7 +151,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(recGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: '#14532d',
+          color: isDark ? '#6ee7a0' : '#14532d',
         })
       )
     );
@@ -156,9 +164,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(cushGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: '#16a34a',
+          color: isDark ? '#4ade80' : '#16a34a',
           transparent: true,
-          opacity: 0.6,
+          opacity: 0.65,
         })
       )
     );
@@ -171,7 +179,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       prodGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: '#0f766e',
+          color: isDark ? '#14b8a6' : '#0f766e',
           roughness: 0.4,
           metalness: 0.1,
         })
@@ -211,7 +219,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [onWebGLUnavailable]);
+  }, [isDark, onWebGLUnavailable]);
 
   const handleReset = () => {
     const cam = cameraRef.current;
@@ -223,31 +231,31 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
   };
 
   return (
-    <div className="relative rounded-xl border border-[#d6e2d9] bg-[#eef3ef] overflow-hidden">
+    <div className="relative rounded-xl border border-[var(--border-sage)] bg-[var(--bg-sage)] overflow-hidden">
       <div
         ref={containerRef}
         className="w-full h-64 sm:h-76 cursor-grab active:cursor-grabbing"
         role="img"
         aria-label="Interactive 3D packaging illustration comparing oversized and right-sized cartons"
       />
-      <div className="pointer-events-none absolute top-3 left-3 bg-white/92 border border-[#e6e3dc] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs">
-        <span className="font-semibold text-[#14532d] block">Sample Right-Sizing</span>
-        <span className="text-[#5c645e] font-mono">44×34×24 → 36×18×9 cm</span>
+      <div className="pointer-events-none absolute top-3 left-3 bg-[var(--bg-surface)]/92 border border-[var(--border-default)] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs">
+        <span className="font-semibold text-[var(--brand-text)] block">Sample Right-Sizing</span>
+        <span className="text-[var(--text-secondary)] font-mono">44×34×24 → 36×18×9 cm</span>
       </div>
       <button
         type="button"
         onClick={handleReset}
         aria-label="Reset 3D hero view"
-        className="absolute top-3 right-3 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/92 border border-[#e6e3dc] hover:bg-white text-[11px] font-medium text-[#181a18] cursor-pointer"
+        className="absolute top-3 right-3 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--bg-surface)]/92 border border-[var(--border-default)] hover:bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
       >
         <RotateCcw className="w-3 h-3" />
         Reset
       </button>
-      <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-[#5c645e]">
-        <span className="bg-white/90 border border-[#e6e3dc] rounded-md px-2 py-0.5">
+      <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+        <span className="bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2 py-0.5">
           Ghosted: oversized box · Green: PackLess fit
         </span>
-        <span className="hidden sm:inline bg-white/90 border border-[#e6e3dc] rounded-md px-2 py-0.5">
+        <span className="hidden sm:inline bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2 py-0.5">
           Drag to rotate
         </span>
       </div>

@@ -133,6 +133,48 @@ export interface SmartAlternative {
   isReusableMatch: boolean;
 }
 
+export type SmartAlertCategory =
+  | 'oversized'
+  | 'no-fit'
+  | 'low-clearance'
+  | 'insufficient-stock'
+  | 'low-stock'
+  | 'unreasonable-dims'
+  | 'inconsistent-data';
+
+export interface SmartAlert {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  category: SmartAlertCategory;
+  title: string;
+  problem: string;
+  correction: string;
+}
+
+export interface StructuredExplanation {
+  whySelected: string;
+  productFits: string;
+  rotationRequired: string;
+  clearanceSufficient: string;
+  inventorySufficient: string;
+  materialComparison: string;
+  tradeOffs: string;
+}
+
+export interface AllocationDeduction {
+  boxId: string;
+  boxName: string;
+  qty: number;
+}
+
+export interface AllocationRecord {
+  id: string;
+  createdAt: string;
+  summary: string;
+  orderCount: number;
+  deductions: AllocationDeduction[];
+}
+
 export interface OptimizationResult {
   valid: boolean;
   validationErrors: string[];
@@ -144,6 +186,8 @@ export interface OptimizationResult {
   evaluations: BoxEvaluation[];
   recommended: BoxEvaluation | null;
   alternatives: SmartAlternative[];
+  alerts: SmartAlert[];
+  structuredExplanation: StructuredExplanation | null;
   baseline: BoxEvaluation | null;
   comparison: OptimizationComparison | null;
   explanation: string[];
@@ -244,6 +288,8 @@ export interface SavedOptimization {
   volumeReducedCm3: number;
   emptySpaceReducedCm3: number;
   explanationSummary: string;
+  orderQty?: number;
+  isDemo?: boolean;
 }
 
 export type AppTab = 'overview' | 'optimize' | 'impact' | 'about';

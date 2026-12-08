@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BarChart3, Home, Info, Leaf, Sliders } from 'lucide-react';
 import {
+  AllocationRecord,
   AppTab,
   BoxOption,
   OptimizationSettings,
@@ -16,12 +17,14 @@ import {
   SampleProductScenario,
 } from './data/presets';
 import {
+  loadAllocations,
   loadBoxes,
   loadSavedOptimizations,
   loadSavedProducts,
   loadSettings,
   loadSimulationCounts,
   loadUserPreferences,
+  saveAllocations,
   saveBoxes,
   saveOptimizations,
   saveSavedProducts,
@@ -33,6 +36,8 @@ import { OverviewView } from './components/OverviewView';
 import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
 import { ImpactReportView } from './components/ImpactReportView';
 import { AboutView } from './components/AboutView';
+import { ThemeProvider } from './theme/useTheme';
+import { ThemeToggle } from './components/ThemeToggle';
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', icon: Home },
@@ -64,6 +69,7 @@ export function App() {
   const [simulationCounts, setSimulationCounts] = useState<Record<string, number>>(() =>
     loadSimulationCounts()
   );
+  const [allocations, setAllocations] = useState<AllocationRecord[]>(() => loadAllocations());
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => loadSavedProducts()[0]?.id ?? ''
@@ -112,6 +118,46 @@ export function App() {
   useEffect(() => {
     saveSimulationCounts(simulationCounts);
   }, [simulationCounts]);
+
+  useEffect(() => {
+    saveAllocations(allocations);
+  }, [allocations]);
+
+  const handleConfirmAllocation = (record: AllocationRecord) => {
+    const deductionMap = new Map<string, number>();
+    for (const d of record.deductions) {
+      deductionMap.set(d.boxId, (deductionMap.get(d.boxId) ?? 0) + d.qty);
+    }
+    const basePool = isDemoMode ? STARTER_BOXES : boxes;
+    setBoxes(
+      basePool.map((b) => {
+        const deduct = deductionMap.get(b.id);
+        if (!deduct || b.availableQty === null) return b;
+        return { ...b, availableQty: Math.max(0, b.availableQty - deduct) };
+      })
+    );
+    if (isDemoMode) {
+      setIsDemoMode(false);
+    }
+    setAllocations((prev) => [record, ...prev]);
+  };
+
+  const handleUndoAllocation = (allocationId: string) => {
+    const target = allocations.find((a) => a.id === allocationId);
+    if (!target) return;
+    const restoreMap = new Map<string, number>();
+    for (const d of target.deductions) {
+      restoreMap.set(d.boxId, (restoreMap.get(d.boxId) ?? 0) + d.qty);
+    }
+    setBoxes((prev) =>
+      prev.map((b) => {
+        const restore = restoreMap.get(b.id);
+        if (!restore || b.availableQty === null) return b;
+        return { ...b, availableQty: b.availableQty + restore };
+      })
+    );
+    setAllocations((prev) => prev.filter((a) => a.id !== allocationId));
+  };
 
   const handleSaveBox = (box: BoxOption) => {
     setBoxes((prev) => {
@@ -252,55 +298,60 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f7f6f2] text-[#181a18]">
-      {/* Top Navigation */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-[#e6e3dc] no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => setActiveTab('overview')}
-            className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
-          >
-            <div className="w-8 h-8 rounded-lg bg-[#14532d] text-white flex items-center justify-center shadow-xs">
-              <Leaf className="w-4 h-4" />
-            </div>
-            <div>
-              <span className="text-base font-bold tracking-tight text-[#181a18] block leading-none">
-                PackLess
-              </span>
-              <span className="text-[11px] text-[#5c645e] font-medium">
-                Smart Packaging Optimizer
-              </span>
-            </div>
-          </button>
+    <ThemeProvider>
+      <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        {/* Top Navigation */}
+        <header className="sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-xs border-b border-[var(--border-default)] no-print">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('overview')}
+              className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
+            >
+              <div className="w-8 h-8 rounded-lg bg-[var(--brand-primary)] text-white flex items-center justify-center shadow-xs">
+                <Leaf className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="text-base font-bold tracking-tight text-[var(--text-primary)] block leading-none">
+                  PackLess
+                </span>
+                <span className="text-[11px] text-[var(--text-secondary)] font-medium hidden sm:block">
+                  Smart Packaging Optimizer
+                </span>
+              </div>
+            </button>
 
-          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary navigation">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
-              const active = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#eef3ef] text-[#14532d] border border-[#cfe0d3] font-semibold'
-                      : 'text-[#5c645e] hover:text-[#181a18] hover:bg-[#f7f6f2] border border-transparent'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{label}</span>
-                  {id === 'impact' && savedOptimizations.length > 0 && (
-                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#14532d] text-white text-[10px] font-mono">
-                      {savedOptimizations.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
+            <div className="flex items-center gap-2 min-w-0">
+              <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary navigation">
+                {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+                  const active = activeTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setActiveTab(id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] font-semibold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] border border-transparent'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
+                      {id === 'impact' && savedOptimizations.length > 0 && (
+                        <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[var(--brand-primary)] text-white text-[10px] font-mono">
+                          {savedOptimizations.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <ThemeToggle />
+            </div>
+          </div>
+        </header>
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
@@ -363,6 +414,9 @@ export function App() {
             baselineBoxId={baselineBoxId}
             onChangeBaselineBoxId={setBaselineBoxId}
             onSaveOptimization={handleSaveOptimization}
+            allocations={allocations}
+            onConfirmAllocation={handleConfirmAllocation}
+            onUndoAllocation={handleUndoAllocation}
           />
         )}
 
@@ -374,6 +428,8 @@ export function App() {
             onDeleteSaved={handleDeleteSaved}
             onLoadSaved={handleLoadSaved}
             onNavigate={setActiveTab}
+            allocations={allocations}
+            onUndoAllocation={handleUndoAllocation}
           />
         )}
 
@@ -383,8 +439,8 @@ export function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 bg-white py-4 px-4 sm:px-6 no-print">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <footer className="border-t border-[var(--border-default)] bg-[var(--bg-surface)] py-4 px-4 sm:px-6 no-print">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
           <span>PackLess · Built for Green Shift Hacks 2026 · 100% Client-Side Local Storage</span>
           <span>
             Savings & material metrics are simulated estimates based on user-entered box dimensions and board GSM.
@@ -392,6 +448,7 @@ export function App() {
         </div>
       </footer>
     </div>
+    </ThemeProvider>
   );
 }
 

@@ -224,10 +224,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Add / Edit Box Form */}
-      <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+      <div className="lg:col-span-4 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-            <PackagePlus className="w-4 h-4 text-emerald-700" />
+          <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
+            <PackagePlus className="w-4 h-4 text-[var(--brand-text)]" />
             {form.id ? 'Edit Packaging Option' : 'Add Packaging Option'}
           </h2>
           {form.id && (
@@ -237,7 +237,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setForm(EMPTY_FORM);
                 setFormError(null);
               }}
-              className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               Cancel Edit
             </button>
@@ -246,26 +246,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Box Name</label>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Box Name</label>
             <input
               type="text"
               maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder="e.g., Medium E-Commerce Carton"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Unit</label>
               <select
                 value={form.dimensionUnit}
                 onChange={(e) =>
                   setForm({ ...form, dimensionUnit: e.target.value as DimensionUnit })
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
               >
                 <option value="cm">Centimeters (cm)</option>
                 <option value="mm">Millimeters (mm)</option>
@@ -273,7 +273,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Dimensions Are
               </label>
               <select
@@ -284,7 +284,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     dimensionBasis: e.target.value as 'internal' | 'external',
                   })
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
               >
                 <option value="internal">Internal (Usable)</option>
                 <option value="external">External (Outer)</option>
@@ -294,7 +294,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Length ({form.dimensionUnit})
               </label>
               <input
@@ -303,11 +303,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 min="0"
                 value={form.length}
                 onChange={(e) => setForm({ ...form, length: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Width ({form.dimensionUnit})
               </label>
               <input
@@ -316,11 +316,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 min="0"
                 value={form.width}
                 onChange={(e) => setForm({ ...form, width: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Height ({form.dimensionUnit})
               </label>
               <input
@@ -329,17 +329,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 min="0"
                 value={form.height}
                 onChange={(e) => setForm({ ...form, height: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Material Type</label>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Material Type</label>
             <select
               value={form.materialType}
               onChange={(e) => handleMaterialChange(e.target.value as MaterialType)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
             >
               {Object.values(MATERIAL_PRESETS).map((preset) => (
                 <option key={preset.type} value={preset.type}>
@@ -351,7 +351,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Wall (mm)
               </label>
               <input
@@ -360,11 +360,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 min="0"
                 value={form.wallThicknessMm}
                 onChange={(e) => setForm({ ...form, wallThicknessMm: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Board (gsm)
               </label>
               <input
@@ -373,11 +373,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 min="50"
                 value={form.boardGsm}
                 onChange={(e) => setForm({ ...form, boardGsm: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Stock Qty
               </label>
               <input
@@ -387,29 +387,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 value={form.availableQty}
                 onChange={(e) => setForm({ ...form, availableQty: e.target.value })}
                 placeholder="Any"
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-1">
-            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-5">
+            <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer pt-5">
               <input
                 type="checkbox"
                 checked={form.isReusable}
                 onChange={(e) => setForm({ ...form, isReusable: e.target.checked })}
-                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
               />
               <span className="font-medium">Reusable Packaging</span>
             </label>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Condition</label>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Condition</label>
               <select
                 value={form.condition}
                 onChange={(e) =>
                   setForm({ ...form, condition: e.target.value as PackagingCondition })
                 }
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] px-2.5 py-2 text-xs bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
               >
                 <option value="good">Good (Safe)</option>
                 <option value="fair">Fair (Usable)</option>
@@ -420,7 +420,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
               Notes (optional)
             </label>
             <input
@@ -429,30 +429,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
               placeholder="e.g., Supplier SKU or best use case"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
             />
           </div>
 
           {previewMetrics && (
-            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
-              <div className="font-semibold text-slate-700">Live Material Estimate</div>
-              <div className="flex justify-between text-slate-600">
+            <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3 text-xs space-y-1">
+              <div className="font-semibold text-[var(--text-primary)]">Live Material Estimate</div>
+              <div className="flex justify-between text-[var(--text-secondary)]">
                 <span>Usable Internal:</span>
-                <span className="font-mono text-slate-900">
+                <span className="font-mono text-[var(--text-primary)]">
                   {previewMetrics.internalValid
                     ? formatDimsTriple(previewMetrics.internalMm, form.dimensionUnit)
                     : 'Invalid'}
                 </span>
               </div>
-              <div className="flex justify-between text-slate-600">
+              <div className="flex justify-between text-[var(--text-secondary)]">
                 <span>Est. Surface Area:</span>
-                <span className="font-mono text-slate-900">
+                <span className="font-mono text-[var(--text-primary)]">
                   {formatArea(previewMetrics.surfaceCm2)}
                 </span>
               </div>
-              <div className="flex justify-between text-slate-600">
+              <div className="flex justify-between text-[var(--text-secondary)]">
                 <span>Est. Cardboard Mass:</span>
-                <span className="font-mono text-slate-900">
+                <span className="font-mono text-[var(--text-primary)]">
                   {formatMass(previewMetrics.massG)}
                 </span>
               </div>
@@ -460,14 +460,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
 
           {formError && (
-            <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+            <div className="rounded-lg bg-[var(--rose-bg)] border border-[var(--rose-border)] px-3 py-2 text-xs text-[var(--rose-text)]">
               {formError}
             </div>
           )}
 
           <button
             type="submit"
-            className="w-full rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white py-2.5 text-sm font-semibold transition-colors cursor-pointer"
+            className="w-full rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white py-2.5 text-sm font-semibold transition-colors cursor-pointer"
           >
             {form.id ? 'Update Box in Library' : 'Add Box to Library'}
           </button>
@@ -475,20 +475,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </div>
 
       {/* Saved Packaging Library List */}
-      <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+      <div className="lg:col-span-8 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
               Reusable Packaging Library ({boxes.length})
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[var(--text-secondary)]">
               Saved locally in your browser. All options here are automatically tested during optimization.
             </p>
           </div>
           <button
             type="button"
             onClick={onResetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 cursor-pointer self-start"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer self-start"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Restore Starter Boxes
@@ -496,9 +496,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
 
         {boxes.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-10 text-center space-y-2">
-            <div className="text-sm font-medium text-slate-800">Your packaging library is empty</div>
-            <p className="text-xs text-slate-500">
+          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-10 text-center space-y-2">
+            <div className="text-sm font-medium text-[var(--text-primary)]">Your packaging library is empty</div>
+            <p className="text-xs text-[var(--text-secondary)]">
               Add a box on the left or restore starter boxes to start optimizing.
             </p>
           </div>
@@ -515,32 +515,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               return (
                 <div
                   key={box.id}
-                  className="rounded-lg border border-slate-200 p-4 hover:border-slate-300 transition-colors flex flex-col justify-between gap-3"
+                  className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 hover:border-[var(--border-strong)] transition-colors flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <h3 className="text-sm font-semibold text-slate-900">{box.name}</h3>
+                          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{box.name}</h3>
                           {box.isReusable && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
                               <Recycle className="w-2.5 h-2.5" /> Reusable
                             </span>
                           )}
                           {(box.condition === 'damaged' || box.condition === 'contaminated') && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)]">
                               <ShieldAlert className="w-2.5 h-2.5" /> {box.condition}
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] text-slate-500">{preset.label}</span>
+                        <span className="text-[11px] text-[var(--text-secondary)]">{preset.label}</span>
                       </div>
                       {box.availableQty !== null && (
                         <span
                           className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
                             box.availableQty === 0
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-slate-100 text-slate-700'
+                              ? 'bg-[var(--rose-bg)] text-[var(--rose-text)]'
+                              : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
                           }`}
                         >
                           {box.availableQty === 0 ? 'Out of stock' : `${box.availableQty} in stock`}
@@ -548,45 +548,45 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-md p-2.5 border border-slate-100">
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-[var(--bg-surface-subtle)] rounded-md p-2.5 border border-[var(--border-default)]">
                       <div>
-                        <div className="text-[11px] text-slate-500">Usable Internal</div>
-                        <div className="font-mono font-medium text-slate-800">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Usable Internal</div>
+                        <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatDimsTriple(internalMm, box.dimensionUnit)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500">Internal Volume</div>
-                        <div className="font-mono font-medium text-slate-800">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Internal Volume</div>
+                        <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatVolume(vol)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500">Est. Cardboard Area</div>
-                        <div className="font-mono font-medium text-slate-800">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard Area</div>
+                        <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatArea(area)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-[var(--text-secondary)]">
                           Est. Mass ({box.boardGsm} gsm)
                         </div>
-                        <div className="font-mono font-medium text-slate-800">
+                        <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatMass(mass)}
                         </div>
                       </div>
                     </div>
 
                     {box.notes && (
-                      <p className="text-xs text-slate-500 leading-snug">{box.notes}</p>
+                      <p className="text-xs text-[var(--text-secondary)] leading-snug">{box.notes}</p>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-[var(--border-default)]">
                     <button
                       type="button"
                       onClick={() => startEdit(box)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                       Edit
@@ -594,7 +594,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => duplicateBox(box)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       Duplicate
@@ -602,7 +602,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteBox(box.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-[var(--rose-text)] hover:bg-[var(--rose-bg)] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Delete

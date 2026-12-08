@@ -1,4 +1,5 @@
 import {
+  AllocationRecord,
   BoxOption,
   OptimizationSettings,
   SavedOptimization,
@@ -13,6 +14,7 @@ import {
 } from '../data/presets';
 import {
   SECURITY_LIMITS,
+  sanitizeAllocationRecord,
   sanitizeBoxOption,
   sanitizeSavedOptimization,
   sanitizeSavedProduct,
@@ -33,6 +35,7 @@ const KEYS = {
   simCounts: 'packless_simulation_counts_v1',
   products: 'packless_saved_products_v1',
   preferences: 'packless_user_preferences_v1',
+  allocations: 'packless_allocations_v1',
 };
 
 function safeReadJson(key: string): unknown {
@@ -135,4 +138,21 @@ export function loadSimulationCounts(): Record<string, number> {
 
 export function saveSimulationCounts(counts: Record<string, number>): void {
   safeWrite(KEYS.simCounts, sanitizeSimulationCounts(counts));
+}
+
+export function loadAllocations(): AllocationRecord[] {
+  const parsed = safeReadJson(KEYS.allocations);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .slice(0, SECURITY_LIMITS.MAX_STORED_ITEMS)
+    .map(sanitizeAllocationRecord)
+    .filter((item): item is AllocationRecord => item !== null);
+}
+
+export function saveAllocations(records: AllocationRecord[]): void {
+  const sanitized = records
+    .slice(0, SECURITY_LIMITS.MAX_STORED_ITEMS)
+    .map(sanitizeAllocationRecord)
+    .filter((item): item is AllocationRecord => item !== null);
+  safeWrite(KEYS.allocations, sanitized);
 }

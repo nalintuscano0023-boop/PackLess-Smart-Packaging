@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { optimizePackaging } from './optimizer';
+import { optimizePackaging, runWhatIfSimulation } from './optimizer';
 import { runBatchOptimization } from './batchOptimizer';
-import { calculateMultiOrderImpact } from './impact';
+import { calculateImpactTrends, calculateMultiOrderImpact } from './impact';
 import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
 import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
 
@@ -432,5 +432,225 @@ describe('PackLess Optimization Engine', () => {
     expect(batch.shortages[0].alternativeBox).not.toBeNull();
     expect(batch.groups.length).toBe(1); // Both compatible SKUs grouped onto the same box & tier
     expect(batch.areaSavedCm2).toBeGreaterThan(0);
+  });
+
+  it('prioritizes full-stock boxes over partial-stock boxes and emits SmartAlerts and 7-point structuredExplanation', () => {
+    const item: ProductSpec = {
+      name: 'Smart Coffee Mug',
+      length: 12,
+      width: 10,
+      height: 11,
+      dimensionUnit: 'cm',
+      weight: 450,
+      weightUnit: 'g',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const limitedSmallBox: BoxOption = {
+      id: 'box-limited',
+      name: 'Limited Compact Box',
+      length: 15,
+      width: 13,
+      height: 14,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 440,
+      availableQty: 40,
+      isReusable: false,
+      condition: 'good',
+    };
+
+    const stockedBox: BoxOption = {
+      id: 'box-stocked',
+      name: 'Well-Stocked Medium Box',
+      length: 20,
+      width: 16,
+      height: 16,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 440,
+      availableQty: 250,
+      isReusable: false,
+      condition: 'good',
+    };
+
+    const oversizedBaseline: BoxOption = {
+      id: 'box-oversized-base',
+      name: 'Oversized Master Box',
+      length: 50,
+      width: 40,
+      height: 35,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'double-wall',
+      wallThicknessMm: 6,
+      boardGsm: 720,
+      availableQty: 500,
+      isReusable: false,
+      condition: 'good',
+    };
+
+    const res = optimizePackaging(
+      item,
+      [limitedSmallBox, stockedBox, oversizedBaseline],
+      DEFAULT_SETTINGS,
+      oversizedBaseline.id,
+      100
+    );
+
+    expect(res.valid).toBe(true);
+    expect(res.recommended?.box.id).toBe('box-stocked');
+    expect(res.alerts.some((a) => a.category === 'oversized')).toBe(true);
+    expect(res.structuredExplanation).not.toBeNull();
+    expect(res.structuredExplanation?.whySelected.length).toBeGreaterThan(10);
+    expect(res.structuredExplanation?.productFits.length).toBeGreaterThan(10);
+    expect(res.structuredExplanation?.rotationRequired.length).toBeGreaterThan(5);
+    expect(res.structuredExplanation?.clearanceSufficient.length).toBeGreaterThan(10);
+    expect(res.structuredExplanation?.inventorySufficient.length).toBeGreaterThan(10);
+    expect(res.structuredExplanation?.materialComparison.length).toBeGreaterThan(10);
+    expect(res.structuredExplanation?.tradeOffs.length).toBeGreaterThan(5);
+
+    // When only partial stock fits an order, surface insufficient-stock SmartAlert
+    const partialRes = optimizePackaging(
+      item,
+      [limitedSmallBox],
+      DEFAULT_SETTINGS,
+      null,
+      100
+    );
+    expect(partialRes.alerts.some((a) => a.category === 'insufficient-stock')).toBe(true);
+
+    // When remaining stock after fulfillment is <= 15, surface low-stock SmartAlert
+    const lowStockRes = optimizePackaging(
+      item,
+      [stockedBox],
+      DEFAULT_SETTINGS,
+      null,
+      240
+    );
+    expect(lowStockRes.alerts.some((a) => a.category === 'low-stock')).toBe(true);
+  });
+
+  it('evaluates hypothetical boxes in runWhatIfSimulation including rank and rejection checks', () => {
+    const product: ProductSpec = {
+      name: 'Desk Lamp',
+      length: 18,
+      width: 14,
+      height: 22,
+      dimensionUnit: 'cm',
+      weight: 900,
+      weightUnit: 'g',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: true,
+    };
+
+    const tightWhatIf: BoxOption = {
+      id: 'whatif-snug',
+      name: 'Custom Snug Box',
+      length: 23,
+      width: 19,
+      height: 27,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 440,
+      availableQty: null,
+      isReusable: false,
+      condition: 'good',
+    };
+
+    const sim = runWhatIfSimulation(
+      product,
+      STARTER_BOXES,
+      DEFAULT_SETTINGS,
+      tightWhatIf,
+      null,
+      1
+    );
+
+    expect(sim.whatIfEval).not.toBeNull();
+    expect(sim.whatIfEval?.status).not.toBe('rejected');
+    expect(sim.whatIfRank).not.toBeNull();
+    expect(sim.suitableCount).toBeGreaterThan(0);
+
+    const tooSmallWhatIf: BoxOption = {
+      ...tightWhatIf,
+      length: 15,
+      width: 10,
+      height: 15,
+    };
+    const rejectedSim = runWhatIfSimulation(
+      product,
+      STARTER_BOXES,
+      DEFAULT_SETTINGS,
+      tooSmallWhatIf,
+      null,
+      1
+    );
+    expect(rejectedSim.whatIfEval?.status).toBe('rejected');
+    expect(rejectedSim.whatIfRank).toBeNull();
+  });
+
+  it('aggregates daily, weekly, and monthly impact trends strictly from saved optimizations', () => {
+    const now = Date.parse('2026-12-08T12:00:00.000Z');
+    const makeSaved = (id: string, createdAt: string, orderQty: number): SavedOptimization => ({
+      id,
+      createdAt,
+      product: {
+        name: 'Item',
+        length: 10,
+        width: 10,
+        height: 10,
+        dimensionUnit: 'cm',
+        weight: 200,
+        weightUnit: 'g',
+        fragile: false,
+        allowRotation: true,
+        keepUpright: false,
+      },
+      settings: DEFAULT_SETTINGS,
+      baselineBoxId: 'b1',
+      recommendedBoxId: 'r1',
+      baselineBoxName: 'Base',
+      recommendedBoxName: 'Rec',
+      productVolumeCm3: 1000,
+      baselineSurfaceAreaCm2: 2000,
+      recommendedSurfaceAreaCm2: 1000,
+      baselineCardboardMassG: 120,
+      recommendedCardboardMassG: 60,
+      baselineInternalVolumeCm3: 5000,
+      recommendedInternalVolumeCm3: 2000,
+      surfaceAreaSavedCm2: 1000,
+      cardboardMassSavedG: 60,
+      volumeReducedCm3: 3000,
+      emptySpaceReducedCm3: 3000,
+      explanationSummary: 'Compact fit',
+      orderQty,
+    });
+
+    const records: SavedOptimization[] = [
+      makeSaved('today', '2026-12-08T08:00:00.000Z', 2),
+      makeSaved('week', '2026-12-04T10:00:00.000Z', 3),
+      makeSaved('month', '2026-11-20T10:00:00.000Z', 5),
+      makeSaved('older', '2026-10-01T10:00:00.000Z', 10),
+    ];
+
+    const trends = calculateImpactTrends(records, now);
+    expect(trends.totalSavedEntries).toBe(4);
+    expect(trends.totalSavedOrders).toBe(20);
+    expect(trends.daily.totalOrders).toBe(2);
+    expect(trends.weekly.totalOrders).toBe(5);
+    expect(trends.monthly.totalOrders).toBe(10);
+    expect(trends.daily.areaSavedCm2).toBe(2000);
+    expect(trends.weekly.areaSavedCm2).toBe(5000);
+    expect(trends.monthly.areaSavedCm2).toBe(10000);
   });
 });

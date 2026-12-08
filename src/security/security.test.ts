@@ -5,6 +5,7 @@ import { calculateMultiOrderImpact, generateImpactCsv } from '../engine/impact';
 import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
 import {
   SECURITY_LIMITS,
+  sanitizeAllocationRecord,
   sanitizeBoxOption,
   sanitizeCsvCell,
   sanitizeExportFilename,
@@ -12,12 +13,15 @@ import {
   sanitizeSettings,
   sanitizeSimulationCounts,
   sanitizeText,
+  sanitizeThemePreference,
 } from './sanitize';
 import {
+  loadAllocations,
   loadBoxes,
   loadSavedOptimizations,
   loadSettings,
   loadSimulationCounts,
+  saveAllocations,
 } from '../storage/localStore';
 import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
 
@@ -261,11 +265,70 @@ describe('PackLess Security & Input Hardening', () => {
       store.set('packless_saved_optimizations_v1', '{"unexpected": true}');
       store.set('packless_settings_v1', 'null');
       store.set('packless_simulation_counts_v1', '[1,2,3]');
+      store.set('packless_allocations_v1', '{corrupted json');
 
       expect(loadBoxes().length).toBe(STARTER_BOXES.length);
       expect(loadSavedOptimizations()).toEqual([]);
       expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
       expect(loadSimulationCounts()).toEqual({});
+      expect(loadAllocations()).toEqual([]);
     });
+
+    it('persists and retrieves valid allocation records safely', () => {
+      const valid = sanitizeAllocationRecord({
+        id: 'alloc-1',
+        createdAt: '2026-12-08T10:00:00.000Z',
+        summary: 'Test\u0000\nAllocation',
+        orderCount: 15,
+        deductions: [
+          { boxId: 'box-1', boxName: 'Small Carton', qty: 15 },
+          { boxId: 'bad', boxName: 'Bad', qty: 0 },
+        ],
+      });
+
+      expect(valid).not.toBeNull();
+      saveAllocations(valid ? [valid] : []);
+      expect(loadAllocations()).toHaveLength(1);
+    });
+  });
+
+  it('validates theme preferences and rejects tampered values', () => {
+    expect(sanitizeThemePreference('light')).toBe('light');
+    expect(sanitizeThemePreference('dark')).toBe('dark');
+    expect(sanitizeThemePreference('system')).toBe('system');
+    expect(sanitizeThemePreference('<script>')).toBe('system');
+    expect(sanitizeThemePreference(null)).toBe('system');
+    expect(sanitizeThemePreference(123)).toBe('system');
+  });
+
+  it('validates allocation records and recovers safely from malformed allocation storage', () => {
+    expect(sanitizeAllocationRecord(null)).toBeNull();
+    expect(sanitizeAllocationRecord({ deductions: [] })).toBeNull();
+    expect(
+      sanitizeAllocationRecord({
+        deductions: [{ boxId: 'box-1', boxName: 'Box 1', qty: -5 }],
+      })
+    ).toBeNull();
+    expect(
+      sanitizeAllocationRecord({
+        deductions: [{ boxId: 'box-1', boxName: 'Box 1', qty: Number.NaN }],
+      })
+    ).toBeNull();
+
+    const valid = sanitizeAllocationRecord({
+      id: 'alloc-1',
+      createdAt: '2026-12-08T10:00:00.000Z',
+      summary: 'Test\u0000\nAllocation',
+      orderCount: 15,
+      deductions: [
+        { boxId: 'box-1', boxName: 'Small Carton', qty: 15 },
+        { boxId: 'bad', boxName: 'Bad', qty: 0 },
+      ],
+    });
+
+    expect(valid).not.toBeNull();
+    expect(valid?.deductions).toHaveLength(1);
+    expect(valid?.deductions[0].qty).toBe(15);
+    expect(valid?.summary).not.toContain('\u0000');
   });
 });

@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { BoxEvaluation, DimensionUnit, DimensionsMm } from '../types/packaging';
 import { formatDim, formatDimsTriple } from '../engine/units';
 import { isWebGLAvailable, prefersReducedMotion } from '../utils/webgl';
+import { useTheme } from '../theme/useTheme';
 import { Eye, EyeOff, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 
 export interface Packaging3DSceneProps {
@@ -39,6 +40,8 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     baseline && recommended ? 'both' : recommended ? 'recommended' : 'baseline'
   );
   const [showClearance, setShowClearance] = useState(true);
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
 
   // Sync focusMode if baseline/recommended availability changes
   useEffect(() => {
@@ -101,7 +104,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#F7F6F2');
+    scene.background = new THREE.Color(isDark ? '#141916' : '#F7F6F2');
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     cameraRef.current = camera;
@@ -114,16 +117,21 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     controls.maxPolarAngle = Math.PI / 2 - 0.04; // Prevent going beneath floor
     controlsRef.current = controls;
 
-    // Soft studio lighting
-    const ambient = new THREE.AmbientLight('#ffffff', 0.85);
-    const keyLight = new THREE.DirectionalLight('#fffdf8', 0.95);
+    // Soft studio lighting tuned for current theme
+    const ambient = new THREE.AmbientLight('#ffffff', isDark ? 1.05 : 0.85);
+    const keyLight = new THREE.DirectionalLight('#fffdf8', isDark ? 1.15 : 0.95);
     keyLight.position.set(6, 10, 7);
-    const fillLight = new THREE.DirectionalLight('#e6f0ea', 0.45);
+    const fillLight = new THREE.DirectionalLight(isDark ? '#b7d9c3' : '#e6f0ea', isDark ? 0.6 : 0.45);
     fillLight.position.set(-6, 4, -5);
     scene.add(ambient, keyLight, fillLight);
 
     // Subtle studio floor grid
-    const grid = new THREE.GridHelper(16, 24, '#d6d3cb', '#eae7e0');
+    const grid = new THREE.GridHelper(
+      16,
+      24,
+      isDark ? '#324137' : '#d6d3cb',
+      isDark ? '#222b25' : '#eae7e0'
+    );
     grid.position.y = 0;
     scene.add(grid);
 
@@ -146,7 +154,13 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const floorGeo = trackGeo(new THREE.BoxGeometry(boxL, 0.02, boxW));
       const floorMat = trackMat(
         new THREE.MeshStandardMaterial({
-          color: isRec ? '#dbe9df' : '#e6e2d8',
+          color: isDark
+            ? isRec
+              ? '#243a2c'
+              : '#282d2a'
+            : isRec
+              ? '#dbe9df'
+              : '#e6e2d8',
           roughness: 0.9,
           metalness: 0.02,
         })
@@ -159,9 +173,15 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const boxGeo = trackGeo(new THREE.BoxGeometry(boxL, boxH, boxW));
       const boxMat = trackMat(
         new THREE.MeshStandardMaterial({
-          color: isRec ? '#c6decb' : '#d5cfc2',
+          color: isDark
+            ? isRec
+              ? '#3c7651'
+              : '#5b635e'
+            : isRec
+              ? '#c6decb'
+              : '#d5cfc2',
           transparent: true,
-          opacity: isRec ? 0.24 : 0.22,
+          opacity: isDark ? (isRec ? 0.24 : 0.18) : isRec ? 0.24 : 0.22,
           roughness: 0.8,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -175,9 +195,19 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const edgesGeo = trackGeo(new THREE.EdgesGeometry(boxGeo));
       const edgesMat = trackMat(
         new THREE.LineBasicMaterial({
-          color: isRec ? '#14532d' : isRejected ? '#b91c1c' : '#646b65',
+          color: isDark
+            ? isRec
+              ? '#6ee7a0'
+              : isRejected
+                ? '#f87171'
+                : '#9aa59d'
+            : isRec
+              ? '#14532d'
+              : isRejected
+                ? '#b91c1c'
+                : '#646b65',
           transparent: true,
-          opacity: isRec ? 0.95 : 0.75,
+          opacity: isRec ? 0.95 : 0.78,
         })
       );
       const edgesLine = new THREE.LineSegments(edgesGeo, edgesMat);
@@ -193,7 +223,13 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const prodGeo = trackGeo(new THREE.BoxGeometry(pL, pH, pW));
       const prodMat = trackMat(
         new THREE.MeshStandardMaterial({
-          color: isRejected ? '#dc2626' : '#0f766e',
+          color: isRejected
+            ? isDark
+              ? '#ef4444'
+              : '#dc2626'
+            : isDark
+              ? '#14b8a6'
+              : '#0f766e',
           roughness: 0.45,
           metalness: 0.08,
         })
@@ -205,9 +241,9 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const prodEdgeGeo = trackGeo(new THREE.EdgesGeometry(prodGeo));
       const prodEdgeMat = trackMat(
         new THREE.LineBasicMaterial({
-          color: '#0f172a',
+          color: isDark ? '#e2e8f0' : '#0f172a',
           transparent: true,
-          opacity: 0.35,
+          opacity: isDark ? 0.35 : 0.35,
         })
       );
       const prodEdgeLine = new THREE.LineSegments(prodEdgeGeo, prodEdgeMat);
@@ -223,9 +259,9 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         const envGeo = trackGeo(new THREE.BoxGeometry(cL, cH, cW));
         const envMat = trackMat(
           new THREE.MeshBasicMaterial({
-            color: '#22c55e',
+            color: isDark ? '#4ade80' : '#22c55e',
             transparent: true,
-            opacity: 0.14,
+            opacity: isDark ? 0.16 : 0.14,
             depthWrite: false,
           })
         );
@@ -236,9 +272,9 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         const envEdgeGeo = trackGeo(new THREE.EdgesGeometry(envGeo));
         const envEdgeMat = trackMat(
           new THREE.LineBasicMaterial({
-            color: '#15803d',
+            color: isDark ? '#4ade80' : '#15803d',
             transparent: true,
-            opacity: 0.55,
+            opacity: isDark ? 0.65 : 0.55,
           })
         );
         const envEdge = new THREE.LineSegments(envEdgeGeo, envEdgeMat);
@@ -340,6 +376,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     clearancePerSideMm,
     focusMode,
     showClearance,
+    isDark,
     onWebGLUnavailable,
   ]);
 
@@ -371,14 +408,14 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {baseline && recommended && (
-            <div className="inline-flex rounded-lg border border-[#e6e3dc] bg-[#f7f6f2] p-0.5">
+            <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5">
               <button
                 type="button"
                 onClick={() => setFocusMode('both')}
                 className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
                   focusMode === 'both'
-                    ? 'bg-white text-[#181a18] shadow-xs'
-                    : 'text-[#5c645e] hover:text-[#181a18]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Side-by-Side
@@ -388,8 +425,8 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
                 onClick={() => setFocusMode('recommended')}
                 className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
                   focusMode === 'recommended'
-                    ? 'bg-white text-[#14532d] shadow-xs'
-                    : 'text-[#5c645e] hover:text-[#181a18]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Recommended
@@ -399,8 +436,8 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
                 onClick={() => setFocusMode('baseline')}
                 className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
                   focusMode === 'baseline'
-                    ? 'bg-white text-[#181a18] shadow-xs'
-                    : 'text-[#5c645e] hover:text-[#181a18]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Current
@@ -414,8 +451,8 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
               onClick={() => setShowClearance((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium cursor-pointer transition-colors ${
                 showClearance
-                  ? 'bg-[#eef3ef] border-[#b7d3be] text-[#14532d]'
-                  : 'bg-white border-[#e6e3dc] text-[#5c645e]'
+                  ? 'bg-[var(--bg-sage)] border-[var(--border-sage)] text-[var(--brand-text)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)]'
               }`}
             >
               {showClearance ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -429,7 +466,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
             type="button"
             onClick={() => handleZoom(0.82)}
             aria-label="Zoom in 3D view"
-            className="p-1.5 rounded-lg border border-[#e6e3dc] bg-white hover:bg-[#f7f6f2] text-[#181a18] cursor-pointer"
+            className="p-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] cursor-pointer"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -437,14 +474,14 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
             type="button"
             onClick={() => handleZoom(1.22)}
             aria-label="Zoom out 3D view"
-            className="p-1.5 rounded-lg border border-[#e6e3dc] bg-white hover:bg-[#f7f6f2] text-[#181a18] cursor-pointer"
+            className="p-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] cursor-pointer"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={handleResetView}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#e6e3dc] bg-white hover:bg-[#f7f6f2] text-[#181a18] font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] font-medium cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset
@@ -453,7 +490,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       </div>
 
       {/* Interactive WebGL Viewport */}
-      <div className="relative rounded-xl border border-[#e6e3dc] bg-[#f7f6f2] overflow-hidden">
+      <div className="relative rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] overflow-hidden">
         <div
           ref={containerRef}
           className="w-full h-72 sm:h-88 cursor-grab active:cursor-grabbing"
@@ -464,45 +501,45 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         {/* Subtle Non-Obstructive Overlay Legend & Dimensions */}
         <div className="pointer-events-none absolute top-3 left-3 right-3 flex flex-wrap justify-between gap-2">
           {baseline && (focusMode === 'both' || focusMode === 'baseline') && (
-            <div className="bg-white/90 border border-[#e6e3dc] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs">
-              <span className="font-semibold text-[#5c645e] uppercase tracking-wider block text-[10px]">
+            <div className="bg-[var(--bg-surface)]/92 border border-[var(--border-default)] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs">
+              <span className="font-semibold text-[var(--text-secondary)] uppercase tracking-wider block text-[10px]">
                 Original Box {focusMode === 'both' ? '(Left)' : ''}
               </span>
-              <span className="font-semibold text-[#181a18]">{baseline.box.name}</span>
-              <span className="block font-mono text-[#5c645e]">
+              <span className="font-semibold text-[var(--text-primary)]">{baseline.box.name}</span>
+              <span className="block font-mono text-[var(--text-secondary)]">
                 {formatDimsTriple(baseline.internalMm, unit)}
               </span>
             </div>
           )}
 
           {recommended && (focusMode === 'both' || focusMode === 'recommended') && (
-            <div className="bg-white/92 border border-[#b7d3be] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs ml-auto">
-              <span className="font-semibold text-[#14532d] uppercase tracking-wider block text-[10px]">
+            <div className="bg-[var(--bg-surface)]/92 border border-[var(--border-sage)] rounded-lg px-2.5 py-1.5 text-[11px] shadow-2xs ml-auto">
+              <span className="font-semibold text-[var(--brand-text)] uppercase tracking-wider block text-[10px]">
                 Recommended {focusMode === 'both' ? '(Right)' : ''}
               </span>
-              <span className="font-semibold text-[#181a18]">{recommended.box.name}</span>
-              <span className="block font-mono text-[#14532d]">
+              <span className="font-semibold text-[var(--text-primary)]">{recommended.box.name}</span>
+              <span className="block font-mono text-[var(--brand-text)]">
                 {formatDimsTriple(recommended.internalMm, unit)}
               </span>
             </div>
           )}
         </div>
 
-        <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5c645e]">
-          <div className="flex flex-wrap items-center gap-3 bg-white/88 border border-[#e6e3dc] rounded-md px-2.5 py-1">
+        <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-3 bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2.5 py-1">
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#0f766e] inline-block" /> Product
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#0f766e] dark:bg-[#14b8a6] inline-block" /> Product
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#22c55e]/40 border border-[#15803d] inline-block" />{' '}
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#22c55e]/40 border border-[#15803d] dark:border-[#4ade80] inline-block" />{' '}
               Protection Gap
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#c6decb] border border-[#14532d] inline-block" />{' '}
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#c6decb] dark:bg-[#3c7651] border border-[#14532d] dark:border-[#6ee7a0] inline-block" />{' '}
               Box Boundary
             </span>
           </div>
-          <span className="hidden sm:inline bg-white/88 border border-[#e6e3dc] rounded-md px-2 py-1">
+          <span className="hidden sm:inline bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2 py-1">
             Drag to rotate · Scroll to zoom
           </span>
         </div>

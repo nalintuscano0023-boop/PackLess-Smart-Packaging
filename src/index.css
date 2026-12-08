@@ -1,38 +1,83 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --color-canvas: #f7f6f2;
-  --color-surface: #ffffff;
-  --color-sage: #eef3ef;
-  --color-sage-strong: #dce8df;
-  --color-forest: #14532d;
-  --color-forest-hover: #114224;
-  --color-charcoal: #181a18;
-  --color-muted: #5c645e;
-  --color-stone-border: #e6e3dc;
+:root {
+  --bg-canvas: #f7f6f2;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f2f1ec;
+  --bg-sage: #eef3ef;
+  --bg-sage-strong: #dce8df;
+  --border-default: #e6e3dc;
+  --border-strong: #d4d0c7;
+  --border-sage: #c3d8c9;
+  --text-primary: #181a18;
+  --text-secondary: #5c645e;
+  --brand-primary: #14532d;
+  --brand-primary-hover: #114224;
+  --brand-text: #14532d;
+  --amber-bg: #fef3c7;
+  --amber-border: #fcd34d;
+  --amber-text: #92400e;
+  --rose-bg: #ffe4e6;
+  --rose-border: #fecdd3;
+  --rose-text: #9f1239;
+}
+
+:root.dark {
+  --bg-canvas: #111512;
+  --bg-surface: #191f1b;
+  --bg-surface-subtle: #212924;
+  --bg-sage: #1c2c22;
+  --bg-sage-strong: #253d2e;
+  --border-default: #2c3630;
+  --border-strong: #3a473f;
+  --border-sage: #35543f;
+  --text-primary: #edf2ed;
+  --text-secondary: #9ba89f;
+  --brand-primary: #246c43;
+  --brand-primary-hover: #2c7f4f;
+  --brand-text: #73c794;
+  --amber-bg: #2a2212;
+  --amber-border: #604819;
+  --amber-text: #fbbf24;
+  --rose-bg: #2d171c;
+  --rose-border: #642834;
+  --rose-text: #fda4af;
 }
 
 @layer base {
   html {
-    background-color: #f7f6f2;
-    color: #181a18;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
   }
 
   body {
     font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #f7f6f2;
-    color: #181a18;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    transition: background-color 150ms ease, color 150ms ease;
   }
 
   .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
+  input,
+  select,
+  textarea {
+    color: var(--text-primary);
+  }
+
+  select option {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
   select:focus-visible {
-    outline: 2px solid #14532d;
+    outline: 2px solid var(--brand-primary);
     outline-offset: 2px;
   }
 }
@@ -68,7 +113,16 @@
   .no-print {
     display: none !important;
   }
+  :root,
+  :root.dark {
+    --bg-canvas: #ffffff;
+    --bg-surface: #ffffff;
+    --text-primary: #181a18;
+    --text-secondary: #5c645e;
+    --border-default: #e2e8f0;
+  }
   body {
     background: #ffffff !important;
+    color: #181a18 !important;
   }
 }
