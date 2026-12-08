@@ -141,7 +141,8 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    loadAllBoxPhotos(boxes.map((b) => b.id)).then((loaded) => {
+    const allIds = [...boxes.map((b) => b.id), ...savedProducts.map((p) => p.id)];
+    loadAllBoxPhotos(allIds).then((loaded) => {
       if (active && Object.keys(loaded).length > 0) {
         setBoxPhotos((prev) => ({ ...loaded, ...prev }));
       }
@@ -297,7 +298,11 @@ export function App() {
   };
 
   const handleSelectSavedProduct = (item: SavedProduct) => {
+    const now = new Date().toISOString();
     setSelectedProductId(item.id);
+    setSavedProducts((prev) =>
+      prev.map((p) => (p.id === item.id ? { ...p, updatedAt: now } : p))
+    );
     setProduct({
       name: item.name,
       length: item.length,
@@ -309,6 +314,8 @@ export function App() {
       fragile: item.fragile,
       allowRotation: item.allowRotation,
       keepUpright: item.keepUpright,
+      ...(item.category ? { category: item.category } : {}),
+      ...(item.hasPhoto ? { hasPhoto: item.hasPhoto } : {}),
     });
     setBaselineBoxId(
       boxes.some((b) => b.id === item.preferredBaselineBoxId)
@@ -317,12 +324,38 @@ export function App() {
     );
   };
 
-  const handleSaveProduct = (item: SavedProduct) => {
+  const handleSaveProduct = (item: SavedProduct, photoDataUrl?: string | null) => {
     setSelectedProductId(item.id);
     setSavedProducts((prev) => {
-      const exists = prev.some((p) => p.id === item.id);
-      return exists ? prev.map((p) => (p.id === item.id ? item : p)) : [item, ...prev];
+      const rest = prev.filter((p) => p.id !== item.id);
+      return [item, ...rest];
     });
+    if (photoDataUrl !== undefined) {
+      if (photoDataUrl) {
+        setBoxPhotos((prev) => ({ ...prev, [item.id]: photoDataUrl }));
+        void saveBoxPhoto(item.id, photoDataUrl);
+      } else {
+        setBoxPhotos((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        void deleteBoxPhoto(item.id);
+      }
+    }
+  };
+
+  const handleDeleteSavedProduct = (id: string) => {
+    setSavedProducts((prev) => prev.filter((p) => p.id !== id));
+    setBoxPhotos((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void deleteBoxPhoto(id);
+    if (selectedProductId === id) {
+      setSelectedProductId('');
+    }
   };
 
   const handleDuplicateProduct = (item: SavedProduct) => {
@@ -443,6 +476,7 @@ export function App() {
             }}
             savedProducts={savedProducts}
             onSaveProduct={handleSaveProduct}
+            onDeleteSavedProduct={handleDeleteSavedProduct}
             onDuplicateProduct={handleDuplicateProduct}
             onNewBlankProduct={() => {
               setIsDemoMode(false);

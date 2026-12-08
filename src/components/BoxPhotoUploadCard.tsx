@@ -21,7 +21,7 @@ import {
 } from '../types/packaging';
 import { DEMO_BOX_PRESETS } from '../data/presets';
 import { MATERIAL_PRESETS, toMm } from '../engine/units';
-import { analyzeBoxPhoto, parsePrintedBoxText } from '../engine/boxPhotoAnalyzer';
+import { analyzeBoxPhoto, buildAnalysisMessages, parsePrintedBoxText } from '../engine/boxPhotoAnalyzer';
 import { SECURITY_LIMITS, sanitizeText } from '../security/sanitize';
 
 interface BoxPhotoUploadCardProps {
@@ -167,6 +167,20 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
     setErrorMsg(null);
     applyParsedStamp(parsed, false);
+    setAnalysis((prev) =>
+      prev
+        ? {
+            ...prev,
+            parsed,
+            ...buildAnalysisMessages(
+              parsed,
+              prev.cardboardToneDetected,
+              prev.boxShapeDetected,
+              prev.ocrSupported
+            ),
+          }
+        : prev
+    );
   };
 
   const handleSelectDemoBox = (preset: DemoBoxPreset) => {
@@ -425,6 +439,19 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                         <Sparkles className="w-3 h-3" /> {analysis.parsed.matchedText}
                       </span>
                     )}
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        analysis.parsed.confidence === 'high'
+                          ? 'bg-[var(--bg-sage)] text-[var(--brand-text)]'
+                          : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
+                      }`}
+                    >
+                      {analysis.parsed.confidence === 'high'
+                        ? 'Auto-filled from label'
+                        : analysis.parsed.confidence === 'partial'
+                          ? 'Confirm missing sizes below'
+                          : 'Confirm sizes manually'}
+                    </span>
                   </div>
                   <p className="text-[var(--text-primary)] font-medium leading-snug">
                     {analysis.summaryMessage}

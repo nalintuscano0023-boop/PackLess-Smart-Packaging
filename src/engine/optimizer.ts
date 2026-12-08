@@ -391,6 +391,10 @@ export function evaluateBox(
   const unfilledVoidVolumeCm3 = Math.max(0, internalVolumeCm3 - requiredEnvelopeVolumeCm3);
   const spaceUtilizationPct =
     internalVolumeCm3 > 0 ? Math.min(100, (productVolumeCm3 / internalVolumeCm3) * 100) : 0;
+  const packedUtilizationPct =
+    internalVolumeCm3 > 0
+      ? Math.min(100, (requiredEnvelopeVolumeCm3 / internalVolumeCm3) * 100)
+      : 0;
 
   if (product.fragile && box.materialType === 'kraft-mailer') {
     warnings.push('Thin corrugated mailer may offer less crush resistance for fragile items.');
@@ -417,6 +421,7 @@ export function evaluateBox(
     cushioningVolumeCm3,
     unfilledVoidVolumeCm3,
     spaceUtilizationPct,
+    packedUtilizationPct,
     warnings,
   };
 }
@@ -538,9 +543,11 @@ function buildExplanation(
   const metricLabel =
     settings.decisionMode === 'max-protection'
       ? `strongest protection profile (${MATERIAL_PRESETS[recommended.box.materialType].shortLabel} board, ${formatDim(minMargin, unit)} ${unit} min cushion)`
-      : effectiveObjective === 'cardboard-mass'
-        ? `lowest estimated cardboard weight (${formatMass(recommended.estimatedCardboardMassG)})`
-        : `lowest estimated cardboard surface area (${Math.round(recommended.externalSurfaceAreaCm2).toLocaleString()} cm²)`;
+      : settings.decisionMode === 'balanced'
+        ? `best balance of snug fit (${Math.round(recommended.spaceUtilizationPct ?? 0)}% filled), safe ${formatDim(minMargin, unit)} ${unit} protection space, and low material (${effectiveObjective === 'cardboard-mass' ? formatMass(recommended.estimatedCardboardMassG) : `${Math.round(recommended.externalSurfaceAreaCm2).toLocaleString()} cm²`})`
+        : effectiveObjective === 'cardboard-mass'
+          ? `lowest estimated cardboard weight (${formatMass(recommended.estimatedCardboardMassG)})`
+          : `lowest estimated cardboard surface area (${Math.round(recommended.externalSurfaceAreaCm2).toLocaleString()} cm²)`;
 
   const reuseNote = recommended.box.isReusable
     ? ` Uses clean reusable packaging (${recommended.box.condition ?? 'good'} condition), avoiding new box consumption.`
@@ -990,6 +997,37 @@ export function optimizePackaging(
   const suitable = evaluations.filter((e) => e.status === 'suitable');
   const rejected = evaluations.filter((e) => e.status === 'rejected');
 
+  // Precompute bounds across suitable options for balanced multi-factor scoring
+  const materialMetricValues = suitable.map((s) =>
+    effectiveObjective === 'cardboard-mass' ? s.estimatedCardboardMassG : s.externalSurfaceAreaCm2
+  );
+  const minMat = suitable.length > 0 ? Math.min(...materialMetricValues) : 0;
+  const maxMat = suitable.length > 0 ? Math.max(...materialMetricValues) : 0;
+  const matSpan = Math.max(1e-6, maxMat - minMat);
+
+  const balancedScore = (ev: BoxEvaluation): number => {
+    const rawMat =
+      effectiveObjective === 'cardboard-mass'
+        ? ev.estimatedCardboardMassG
+        : ev.externalSurfaceAreaCm2;
+    // Material savings efficiency (higher is lower cardboard usage, weight 0.55)
+    const materialEfficiency = maxMat > minMat ? 1 - (rawMat - minMat) / matSpan : 1;
+    // Snugness / low wasted void (weight 0.28)
+    const fitEfficiency = Math.min(1, Math.max(0, (ev.spaceUtilizationPct ?? 0) / 100));
+    // Structural protection suitability (weight 0.17)
+    const strengthRank = MATERIAL_STRENGTH_RANK[ev.box.materialType];
+    const protectionScore = product.fragile || productWeightG >= 2000
+      ? strengthRank >= 3
+        ? 1
+        : strengthRank === 2
+          ? 0.65
+          : 0.25
+      : strengthRank >= 2
+        ? 1
+        : 0.85;
+    return materialEfficiency * 0.55 + fitEfficiency * 0.28 + protectionScore * 0.17;
+  };
+
   // Rank suitable candidates according to Decision Mode, inventory coverage, and objective
   suitable.sort((a, b) => {
     // Prevent recommending a box that exceeds available stock when a full-stock box exists
@@ -1003,6 +1041,13 @@ export function optimizePackaging(
       const tierA = Math.min(3, MATERIAL_STRENGTH_RANK[a.box.materialType]);
       const tierB = Math.min(3, MATERIAL_STRENGTH_RANK[b.box.materialType]);
       if (tierB !== tierA) return tierB - tierA;
+    }
+
+    if (settings.decisionMode === 'balanced' && suitable.length > 1) {
+      const scoreDiff = balancedScore(b) - balancedScore(a);
+      if (Math.abs(scoreDiff) > 0.015) {
+        return scoreDiff;
+      }
     }
 
     const primaryA =

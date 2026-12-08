@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { optimizePackaging, runWhatIfSimulation } from './optimizer';
 import { runBatchOptimization } from './batchOptimizer';
 import { calculateImpactTrends, calculateMultiOrderImpact } from './impact';
-import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
+import { CATEGORY_DIMENSION_ESTIMATES, DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
 import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
 
 describe('PackLess Optimization Engine', () => {
@@ -652,5 +652,94 @@ describe('PackLess Optimization Engine', () => {
     expect(trends.daily.areaSavedCm2).toBe(2000);
     expect(trends.weekly.areaSavedCm2).toBe(5000);
     expect(trends.monthly.areaSavedCm2).toBe(10000);
+  });
+
+  it('never selects an unsuitable smaller box and ranks balanced fit, protection, and material usage', () => {
+    const fragileBowl: ProductSpec = {
+      name: 'Fragile Ceramic Bowl',
+      length: 18,
+      width: 18,
+      height: 12,
+      dimensionUnit: 'cm',
+      weight: 900,
+      weightUnit: 'g',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const customPool: BoxOption[] = [
+      {
+        id: 'too-tight-mailer',
+        name: 'Too Tight Small Box',
+        length: 20,
+        width: 20,
+        height: 14, // Fits raw 18x18x12, fails fragile 2cm/side clearance (needs 22x22x16)!
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'kraft-mailer',
+        wallThicknessMm: 2,
+        boardGsm: 350,
+        availableQty: 100,
+      },
+      {
+        id: 'double-wall-balanced',
+        name: 'Sturdy Balanced M',
+        length: 23,
+        width: 23,
+        height: 17,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'double-wall',
+        wallThicknessMm: 6,
+        boardGsm: 780,
+        availableQty: 50,
+      },
+      {
+        id: 'oversized-single',
+        name: 'Oversized Single-Wall XL',
+        length: 40,
+        width: 35,
+        height: 25,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 450,
+        availableQty: 100,
+      },
+    ];
+
+    const res = optimizePackaging(fragileBowl, customPool, DEFAULT_SETTINGS, 'oversized-single');
+    expect(res.evaluations.find((e) => e.box.id === 'too-tight-mailer')?.status).toBe('rejected');
+    expect(res.recommended?.box.id).toBe('double-wall-balanced');
+    expect(res.comparison?.surfaceAreaSavedCm2).toBeGreaterThan(0);
+    expect(res.recommended?.packedUtilizationPct).toBeGreaterThan(res.recommended?.spaceUtilizationPct ?? 0);
+    expect(res.structuredExplanation?.clearanceSufficient).toContain('Yes');
+  });
+
+  it('returns closest rejected alternatives and exact minimum internal dimensions when no box fits', () => {
+    const hugeFragileItem: ProductSpec = {
+      name: 'Oversized Sculpture',
+      length: 60,
+      width: 45,
+      height: 35,
+      dimensionUnit: 'cm',
+      weight: 4,
+      weightUnit: 'kg',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const res = optimizePackaging(hugeFragileItem, STARTER_BOXES, DEFAULT_SETTINGS);
+    expect(res.valid).toBe(true);
+    expect(res.recommended).toBeNull();
+    expect(res.evaluations.every((e) => e.status === 'rejected')).toBe(true);
+    // 60x45x35 + 4cm (2cm per side * 2) -> 64x49x39 cm = 640x490x390 mm
+    expect(res.minimumNeededInternalMm.length).toBe(640);
+    expect(res.minimumNeededInternalMm.width).toBe(490);
+    expect(res.minimumNeededInternalMm.height).toBe(390);
+    expect(CATEGORY_DIMENSION_ESTIMATES.length).toBeGreaterThanOrEqual(7);
   });
 });

@@ -27,6 +27,8 @@ export interface ProductSpec {
   fragile: boolean;
   allowRotation: boolean;
   keepUpright: boolean;
+  category?: ProductCategoryId;
+  hasPhoto?: boolean;
 }
 
 export type DecisionMode = 'balanced' | 'material-savings' | 'max-protection';
@@ -77,6 +79,33 @@ export interface ParsedBoxStamp {
   fragileHint: boolean;
   matchedText: string | null;
   missingFields: Array<'length' | 'width' | 'height' | 'unit'>;
+  confidence: 'high' | 'partial' | 'manual-needed';
+  detectedFieldsCount: number;
+}
+
+export type ProductCategoryId =
+  | 'footwear'
+  | 'drinkware'
+  | 'glassware-ceramics'
+  | 'electronics'
+  | 'apparel'
+  | 'books-media'
+  | 'cosmetics'
+  | 'general';
+
+export interface ProductPhotoSuggestion {
+  category: ProductCategoryId;
+  categoryLabel: string;
+  suggestedName: string;
+  suggestedFragile: boolean;
+  suggestedKeepUpright: boolean;
+  confidenceNote: string;
+  dimensionsWarning: string;
+  previewDataUrl: string;
+  ocrRawText: string;
+  printedDims: ParsedBoxStamp | null;
+  matchedSavedProduct: SavedProduct | null;
+  aspectHint: string | null;
 }
 
 export interface BoxPhotoAnalysisResult {
@@ -149,6 +178,7 @@ export interface BoxEvaluation {
   cushioningVolumeCm3?: number;
   unfilledVoidVolumeCm3?: number;
   spaceUtilizationPct?: number;
+  packedUtilizationPct?: number;
   warnings: string[];
 }
 

@@ -9,8 +9,10 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Edit2,
   FileText,
   FlaskConical,
+  ImagePlus,
   Info,
   Layers,
   Loader2,
@@ -19,6 +21,7 @@ import {
   PackagePlus,
   Printer,
   Recycle,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Shield,
@@ -37,13 +40,19 @@ import {
   OptimizationObjective,
   OptimizationResult,
   OptimizationSettings,
+  ProductPhotoSuggestion,
   ProductSpec,
   SavedOptimization,
   SavedProduct,
   UserPreferences,
   WeightUnit,
 } from '../types/packaging';
-import { SAMPLE_SCENARIOS, SampleProductScenario } from '../data/presets';
+import {
+  CATEGORY_DIMENSION_ESTIMATES,
+  SAMPLE_SCENARIOS,
+  SampleProductScenario,
+} from '../data/presets';
+import { analyzeProductPhoto } from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
 import {
   generateBatchCsv,
@@ -52,6 +61,7 @@ import {
 } from '../engine/batchOptimizer';
 import {
   formatArea,
+  formatDim,
   formatDimsTriple,
   formatMass,
   formatVolume,
@@ -77,7 +87,8 @@ interface OptimizeViewProps {
   selectedProductId: string;
   onSelectSavedProduct: (item: SavedProduct) => void;
   savedProducts: SavedProduct[];
-  onSaveProduct: (item: SavedProduct) => void;
+  onSaveProduct: (item: SavedProduct, photoDataUrl?: string | null) => void;
+  onDeleteSavedProduct?: (id: string) => void;
   onDuplicateProduct: (item: SavedProduct) => void;
   onNewBlankProduct: () => void;
   boxes: BoxOption[];
@@ -144,6 +155,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onSelectSavedProduct,
   savedProducts,
   onSaveProduct,
+  onDeleteSavedProduct,
   onDuplicateProduct,
   onNewBlankProduct,
   boxes,
@@ -165,7 +177,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
   const [showQuickAddBox, setShowQuickAddBox] = useState(false);
+  const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
+  const [productPhotoSuggestion, setProductPhotoSuggestion] =
+    useState<ProductPhotoSuggestion | null>(null);
+  const [productPhotoError, setProductPhotoError] = useState<string | null>(null);
+  const [isAnalyzingProductPhoto, setIsAnalyzingProductPhoto] = useState(false);
+  const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
+  const productFileRef = useRef<HTMLInputElement | null>(null);
+  const productCameraRef = useRef<HTMLInputElement | null>(null);
 
   const activeDemoScenario = useMemo(
     () => SAMPLE_SCENARIOS.find((s) => s.product.name === product.name) ?? null,
@@ -187,6 +208,80 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   } | null>(null);
   const calcTimerRef = useRef<number | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (selectedProductId) {
+      setProductPhotoUrl(boxPhotos[selectedProductId] ?? null);
+    }
+  }, [selectedProductId, boxPhotos]);
+
+  const sortedSavedProducts = useMemo(
+    () =>
+      [...savedProducts].sort(
+        (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+      ),
+    [savedProducts]
+  );
+
+  const nameMatchSavedProduct = useMemo(() => {
+    const query = product.name.trim().toLowerCase();
+    if (query.length < 3 || selectedProductId) return null;
+    return (
+      sortedSavedProducts.find(
+        (p) =>
+          p.name.toLowerCase().includes(query) ||
+          (query.length >= 4 && query.includes(p.name.toLowerCase()))
+      ) ?? null
+    );
+  }, [product.name, selectedProductId, sortedSavedProducts]);
+
+  const handleSelectedProductPhoto = async (file: File | undefined | null) => {
+    if (!file) return;
+    setProductPhotoError(null);
+    setIsAnalyzingProductPhoto(true);
+    try {
+      const suggestion = await analyzeProductPhoto(file, savedProducts);
+      setProductPhotoUrl(suggestion.previewDataUrl);
+      setProductPhotoSuggestion(suggestion);
+      setJustSavedOpt(false);
+      setJustSavedProduct(false);
+
+      const nextName =
+        !product.name.trim() && suggestion.suggestedName
+          ? suggestion.suggestedName
+          : product.name;
+
+      onChangeProduct({
+        ...product,
+        name: nextName,
+        category: suggestion.category,
+        hasPhoto: true,
+        ...(!product.name.trim()
+          ? {
+              fragile: suggestion.suggestedFragile,
+              keepUpright: suggestion.suggestedKeepUpright,
+            }
+          : {}),
+      });
+    } catch (err) {
+      setProductPhotoError(
+        err instanceof Error ? err.message : 'Could not inspect this product photo.'
+      );
+    } finally {
+      setIsAnalyzingProductPhoto(false);
+    }
+  };
+
+  const handleClearProductPhoto = () => {
+    setProductPhotoUrl(null);
+    setProductPhotoSuggestion(null);
+    setProductPhotoError(null);
+    if (productFileRef.current) productFileRef.current.value = '';
+    if (productCameraRef.current) productCameraRef.current.value = '';
+    if (product.hasPhoto) {
+      onChangeProduct({ ...product, hasPhoto: false });
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -288,6 +383,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const updateField = <K extends keyof ProductSpec>(key: K, value: ProductSpec[K]) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
+    if (key === 'length' || key === 'width' || key === 'height' || key === 'dimensionUnit') {
+      setHasEstimatedDims(false);
+    }
     onChangeProduct({ ...product, [key]: value });
   };
 
@@ -296,6 +394,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     if (!found) return;
     setJustSavedOpt(false);
     setJustSavedProduct(false);
+    setHasEstimatedDims(false);
+    setProductPhotoSuggestion(null);
+    setProductPhotoError(null);
+    setProductPhotoUrl(boxPhotos[found.id] ?? null);
     setOrderQty(found.defaultOrderQty || 1);
     onSelectSavedProduct(found);
   };
@@ -304,13 +406,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     if (liveValidationErrors.length > 0) return;
     const now = new Date().toISOString();
     const id = selectedProductId || `prod-${Date.now()}`;
-    onSaveProduct({
-      ...product,
-      id,
-      preferredBaselineBoxId: baselineBoxId,
-      defaultOrderQty: Math.max(1, orderQty),
-      updatedAt: now,
-    });
+    onSaveProduct(
+      {
+        ...product,
+        id,
+        hasPhoto: Boolean(productPhotoUrl),
+        preferredBaselineBoxId: baselineBoxId,
+        defaultOrderQty: Math.max(1, orderQty),
+        updatedAt: now,
+      },
+      productPhotoUrl
+    );
     setJustSavedProduct(true);
   };
 
@@ -545,6 +651,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     setJustSavedOpt(false);
                     setJustSavedProduct(false);
                     setOrderQty(1);
+                    handleClearProductPhoto();
                     onNewBlankProduct();
                   }}
                   className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
@@ -552,6 +659,25 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   Clear fields
                 </button>
               </div>
+
+              {/* Hidden Inputs for Smart Product Photo Upload */}
+              <input
+                ref={productFileRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                className="hidden"
+                aria-label="Upload product photo file"
+                onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
+              />
+              <input
+                ref={productCameraRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="hidden"
+                aria-label="Take product photo with camera"
+                onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
+              />
 
               {/* Quick Demo Product Collection (3 sample items with photos) */}
               <div className="space-y-1.5">
@@ -617,24 +743,211 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </div>
               )}
 
-              {savedProducts.length > 0 && !isDemoMode && (
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                    Or pick a saved example
-                  </label>
+              {sortedSavedProducts.length > 0 && !isDemoMode && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">
+                      Recently used / saved
+                    </span>
+                    {selectedProductId && onDeleteSavedProduct && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSavedProduct(selectedProductId)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" /> Remove saved
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {sortedSavedProducts.slice(0, 3).map((item) => {
+                      const activeSaved = selectedProductId === item.id;
+                      const thumb = boxPhotos[item.id];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleSelectSaved(item.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer max-w-full ${
+                            activeSaved
+                              ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:border-[var(--border-sage)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt=""
+                              className="w-4 h-4 rounded object-cover shrink-0"
+                            />
+                          ) : (
+                            <Package className="w-3 h-3 text-[var(--brand-text)] shrink-0" />
+                          )}
+                          <span className="truncate max-w-[115px]">{item.name}</span>
+                          <span className="font-mono text-[10px] text-[var(--text-secondary)] shrink-0">
+                            {item.length}×{item.width}×{item.height}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                   <select
                     value={selectedProductId}
                     onChange={(e) => handleSelectSaved(e.target.value)}
                     aria-label="Pick a saved product"
                     className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
                   >
-                    <option value="">Enter my own product below</option>
-                    {savedProducts.map((p) => (
+                    <option value="">All saved products ({sortedSavedProducts.length}) — or enter new below</option>
+                    {sortedSavedProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.length}×{p.width}×{p.height} {p.dimensionUnit})
                       </option>
                     ))}
                   </select>
+                </div>
+              )}
+
+              {/* Smart Product Photo Upload (Category & Saved Match without guessing exact physical LxWxH) */}
+              {!activeDemoScenario && (
+                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2.5 space-y-2">
+                  {!productPhotoUrl ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        <span className="font-semibold text-[var(--text-primary)]">Product photo</span>{' '}
+                        <span className="hidden sm:inline">(optional · suggests category &amp; matches saved items)</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isAnalyzingProductPhoto}
+                          onClick={() => productFileRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-sage)] hover:bg-[var(--bg-sage)] text-[11px] font-semibold text-[var(--brand-text)] cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus className="w-3 h-3" />
+                          {isAnalyzingProductPhoto ? 'Checking...' : 'Upload Photo'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnalyzingProductPhoto}
+                          onClick={() => productCameraRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                        >
+                          <Camera className="w-3 h-3" />
+                          Camera
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-start gap-2.5">
+                        <img
+                          src={productPhotoUrl}
+                          alt={product.name || 'Uploaded product preview'}
+                          className="w-12 h-12 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface)]"
+                        />
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {productPhotoSuggestion && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[10px] font-semibold">
+                                <Sparkles className="w-2.5 h-2.5" />
+                                {productPhotoSuggestion.categoryLabel}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-[var(--text-secondary)]">
+                              Photo attached
+                            </span>
+                          </div>
+                          {productPhotoSuggestion && (
+                            <p className="text-[11px] text-[var(--text-primary)] leading-snug">
+                              {productPhotoSuggestion.confidenceNote}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => productFileRef.current?.click()}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                            >
+                              <RefreshCw className="w-3 h-3" /> Replace
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleClearProductPhoto}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" /> Remove
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {productPhotoSuggestion && (
+                        <div className="space-y-1.5 pt-1 border-t border-[var(--border-default)] text-[11px]">
+                          <p className="text-[var(--text-secondary)] flex items-start gap-1">
+                            <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
+                            <span>{productPhotoSuggestion.dimensionsWarning}</span>
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {productPhotoSuggestion.matchedSavedProduct && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSelectSaved(productPhotoSuggestion.matchedSavedProduct!.id)
+                                }
+                                className="px-2.5 py-1 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white font-semibold cursor-pointer"
+                              >
+                                Reuse Saved: {productPhotoSuggestion.matchedSavedProduct.name}
+                              </button>
+                            )}
+                            {productPhotoSuggestion.suggestedFragile !== product.fragile && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onChangeProduct({
+                                    ...product,
+                                    fragile: productPhotoSuggestion.suggestedFragile,
+                                    keepUpright: productPhotoSuggestion.suggestedKeepUpright,
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)] font-semibold cursor-pointer"
+                              >
+                                {productPhotoSuggestion.suggestedFragile
+                                  ? 'Set Fragile Protection'
+                                  : 'Set Standard Protection'}
+                              </button>
+                            )}
+                            {productPhotoSuggestion.printedDims?.length !== null &&
+                              productPhotoSuggestion.printedDims?.width !== null &&
+                              productPhotoSuggestion.printedDims?.height !== null &&
+                              productPhotoSuggestion.printedDims && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const pd = productPhotoSuggestion.printedDims!;
+                                    onChangeProduct({
+                                      ...product,
+                                      length: pd.length ?? product.length,
+                                      width: pd.width ?? product.width,
+                                      height: pd.height ?? product.height,
+                                      dimensionUnit: pd.unit ?? product.dimensionUnit,
+                                    });
+                                  }}
+                                  className="px-2.5 py-1 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer"
+                                >
+                                  Apply Printed Sizes
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {productPhotoError && (
+                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
+                      {productPhotoError}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -650,6 +963,79 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   placeholder="e.g., Ceramic Mug Set"
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
                 />
+                {nameMatchSavedProduct && !activeDemoScenario && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] px-2.5 py-1 text-[11px]">
+                    <span className="text-[var(--text-primary)] truncate">
+                      Found saved <strong>{nameMatchSavedProduct.name}</strong> ({nameMatchSavedProduct.length}×{nameMatchSavedProduct.width}×{nameMatchSavedProduct.height} {nameMatchSavedProduct.dimensionUnit})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSaved(nameMatchSavedProduct.id)}
+                      className="font-semibold text-[var(--brand-text)] hover:underline shrink-0 cursor-pointer"
+                    >
+                      Reuse
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Product category &amp; size estimate (optional)
+                  </label>
+                </div>
+                <select
+                  aria-label="Product category"
+                  value={product.category ?? ''}
+                  onChange={(e) => {
+                    const cat = (e.target.value || undefined) as ProductSpec['category'];
+                    updateField('category', cat);
+                  }}
+                  className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
+                >
+                  <option value="">General / Custom Dimensions</option>
+                  {CATEGORY_DIMENSION_ESTIMATES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label} — typical {cat.rangeLabelCm}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const selectedEstimate = CATEGORY_DIMENSION_ESTIMATES.find(
+                    (c) => c.id === product.category
+                  );
+                  if (!selectedEstimate || activeDemoScenario) return null;
+                  return (
+                    <div className="mt-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[var(--text-secondary)]">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          Estimate range:
+                        </span>{' '}
+                        {selectedEstimate.rangeLabelCm} · Confirm exact product sizes before finalizing.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJustSavedOpt(false);
+                          setHasEstimatedDims(true);
+                          onChangeProduct({
+                            ...product,
+                            length: selectedEstimate.sampleCm.length,
+                            width: selectedEstimate.sampleCm.width,
+                            height: selectedEstimate.sampleCm.height,
+                            dimensionUnit: 'cm',
+                            fragile: selectedEstimate.suggestedFragile,
+                            keepUpright: selectedEstimate.suggestedKeepUpright,
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded border border-[var(--border-sage)] bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer shrink-0"
+                      >
+                        Fill Estimate to Edit
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -661,6 +1047,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     Example: 20 × 15 × 13 cm
                   </span>
                 </div>
+                {hasEstimatedDims && (
+                  <div className="mb-1.5 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] px-2.5 py-1.5 text-[11px] text-[var(--amber-text)] flex flex-wrap items-center justify-between gap-2">
+                    <span>Using category estimate — measure and confirm your actual sizes below.</span>
+                    <button
+                      type="button"
+                      onClick={() => setHasEstimatedDims(false)}
+                      className="font-semibold underline cursor-pointer"
+                    >
+                      Mark Confirmed
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-4 gap-2">
                   <div>
                     <input
@@ -775,7 +1173,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowQuickAddBox((v) => !v)}
+                  onClick={() => {
+                    setEditingQuickBox(null);
+                    setShowQuickAddBox((v) => !v);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] text-xs font-semibold text-[var(--brand-text)] hover:bg-[var(--bg-sage-strong)] transition-colors cursor-pointer shrink-0"
                 >
                   <Camera className="w-3.5 h-3.5" />
@@ -787,13 +1188,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-surface-subtle)] p-3.5">
                   <BoxPhotoUploadCard
                     compact
+                    initialBox={editingQuickBox}
+                    initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
                     defaultUnit={product.dimensionUnit}
                     onSaveBoxWithPhoto={(newBox, photoUrl) => {
                       onSaveBox(newBox, photoUrl);
                       setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+                      setEditingQuickBox(null);
                       setShowQuickAddBox(false);
                     }}
-                    onCancel={() => setShowQuickAddBox(false)}
+                    onCancel={() => {
+                      setEditingQuickBox(null);
+                      setShowQuickAddBox(false);
+                    }}
                   />
                 </div>
               )}
@@ -838,6 +1245,20 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                           {box.length}×{box.width}×{box.height} {box.dimensionUnit}
                         </span>
+                        {!isDemoMode && !box.isDemo && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQuickBox(box);
+                              setShowQuickAddBox(true);
+                            }}
+                            aria-label={`Edit ${box.name}`}
+                            title="Edit saved box"
+                            className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--brand-text)] cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {box.isDemo && (
                           <button
                             type="button"
@@ -1111,47 +1532,87 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </button>
                 </div>
 
-                {/* Simple Fit & Protection Status */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] px-3.5 py-2.5 flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
+                {/* Simple Fit, Orientation, Protection & Utilization Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] px-3 py-2.5 flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-[var(--brand-text)] shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-semibold text-[var(--text-primary)]">Fits safely</div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {result.recommended.bestOrientation?.wasRotated ? 'Fits (Rotated)' : 'Fits Upright'}
+                      </div>
                       <div className="text-[11px] text-[var(--text-secondary)]">
-                        {result.recommended.bestOrientation?.wasRotated
-                          ? 'Turned gently inside the box for a snug fit'
-                          : 'Product fits upright inside this box'}
+                        {result.recommended.bestOrientation?.orientationLabel ?? 'Fits cleanly inside'}
                       </div>
                     </div>
                   </div>
 
-                  <div
-                    className={`rounded-lg border px-3.5 py-2.5 flex items-center gap-2.5 ${
-                      hasLowClearanceAlert
-                        ? 'border-[var(--amber-border)] bg-[var(--amber-bg)]'
-                        : 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
-                    }`}
-                  >
-                    {hasLowClearanceAlert ? (
-                      <AlertTriangle className="w-4 h-4 text-[var(--amber-text)] shrink-0" />
-                    ) : (
-                      <Shield className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
-                    )}
-                    <div>
-                      <div className="font-semibold text-[var(--text-primary)]">
-                        {hasLowClearanceAlert ? 'Protection space is tight' : 'Enough protection space'}
+                  {(() => {
+                    const hasBoardWarnings = result.recommended!.warnings.length > 0;
+                    const protectionCaution = hasLowClearanceAlert || hasBoardWarnings;
+                    const minCushion = result.recommended!.sideClearanceMm
+                      ? Math.min(
+                          result.recommended!.sideClearanceMm.length,
+                          result.recommended!.sideClearanceMm.width,
+                          result.recommended!.sideClearanceMm.height
+                        )
+                      : 0;
+                    return (
+                      <div
+                        className={`rounded-lg border px-3 py-2.5 flex items-start gap-2 ${
+                          protectionCaution
+                            ? 'border-[var(--amber-border)] bg-[var(--amber-bg)]'
+                            : 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
+                        }`}
+                      >
+                        {protectionCaution ? (
+                          <AlertTriangle className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-0.5" />
+                        ) : (
+                          <Shield className="w-4 h-4 text-[var(--brand-text)] shrink-0 mt-0.5" />
+                        )}
+                        <div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {hasLowClearanceAlert
+                              ? 'Protection space is tight'
+                              : hasBoardWarnings
+                                ? 'Protection advisory'
+                                : 'Protection verified'}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            Min {formatDim(minCushion, product.dimensionUnit)} {product.dimensionUnit}/side (target{' '}
+                            {formatDim(result.requiredClearancePerSideMm, product.dimensionUnit)} {product.dimensionUnit})
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
-                        {product.fragile
-                          ? 'Includes extra room for fragile padding'
-                          : 'Includes room for safe packing'}
-                      </div>
+                    );
+                  })()}
+
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] px-3 py-2.5">
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      Utilization Score
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Product fill{' '}
+                      <span className="font-mono font-semibold text-[var(--text-primary)]">
+                        {Math.round(result.recommended.spaceUtilizationPct ?? 0)}%
+                      </span>{' '}
+                      · With cushion{' '}
+                      <span className="font-mono font-semibold text-[var(--brand-text)]">
+                        {Math.round(result.recommended.packedUtilizationPct ?? 0)}%
+                      </span>
                     </div>
                   </div>
                 </div>
 
                 {/* Before-and-After Estimated Material Comparison */}
-                {result.comparison && repeatBatch && result.baseline ? (
+                {result.comparison && repeatBatch && result.baseline ? (() => {
+                  const maxCompareMass = Math.max(
+                    repeatBatch.totalBaselineMassG,
+                    repeatBatch.totalOptimizedMassG,
+                    1
+                  );
+                  const baseBarPct = Math.round((repeatBatch.totalBaselineMassG / maxCompareMass) * 100);
+                  const recBarPct = Math.round((repeatBatch.totalOptimizedMassG / maxCompareMass) * 100);
+                  return (
                   <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-4 space-y-3">
                     <div className="text-sm font-semibold text-[var(--text-primary)]">
                       {pctSaved > 0
@@ -1159,6 +1620,38 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         : pctSaved < 0
                           ? `Uses approximately ${Math.abs(pctSaved)}% more estimated material for safer protection.`
                           : 'Uses about the same estimated material as your original box.'}
+                    </div>
+
+                    {/* Visual Before-and-After Bar Comparison */}
+                    <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] p-3 space-y-2 text-[11px]">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[var(--text-secondary)]">
+                          <span>Before · {result.baseline.box.name}</span>
+                          <span className="font-mono font-medium">
+                            Est. {formatMass(repeatBatch.totalBaselineMassG)} ({formatArea(repeatBatch.totalBaselineAreaCm2)})
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-slate-400 dark:bg-slate-500 transition-all"
+                            style={{ width: `${baseBarPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[var(--brand-text)] font-medium">
+                          <span>After · {result.recommended.box.name}</span>
+                          <span className="font-mono font-semibold">
+                            Est. {formatMass(repeatBatch.totalOptimizedMassG)} ({formatArea(repeatBatch.totalOptimizedAreaCm2)})
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--brand-primary)] transition-all"
+                            style={{ width: `${recBarPct}%` }}
+                          />
+                        </div>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
@@ -1192,7 +1685,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       </div>
                     </div>
                   </div>
-                ) : (
+                  );
+                })() : (
                   <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3.5 text-xs text-[var(--text-secondary)]">
                     Estimated packaging material used:{' '}
                     <span className="font-mono font-semibold text-[var(--text-primary)]">
@@ -1202,18 +1696,48 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </div>
                 )}
 
-                {/* One or Two Simple Sentences Explaining Why Selected */}
-                <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                  <strong className="text-[var(--text-primary)]">Why this box: </strong>
-                  {result.recommended.bestOrientation?.wasRotated
-                    ? 'By gently rotating your product, this smaller box fits cleanly with the required protection space.'
-                    : 'This is the smallest available box that safely fits your product with the required protection space.'}{' '}
-                  {pctSaved > 0 && result.baseline && result.baseline.box.id !== result.recommended.box.id
-                    ? 'Replacing your larger box cuts empty air and reduces estimated cardboard waste.'
-                    : result.recommended.box.isReusable
-                      ? 'Choosing a clean reusable box avoids extra packaging material.'
-                      : ''}
-                </p>
+                {/* Structured Explanation: Why Selected, Fit, Orientation, Clearance & Rejections */}
+                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-4 space-y-2 text-xs">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    Why {result.recommended.box.name} was selected
+                  </div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    {result.explanation[0]}
+                  </p>
+                  {result.structuredExplanation && (
+                    <ul className="space-y-1 text-[var(--text-secondary)] pt-1 border-t border-[var(--border-default)]">
+                      <li>
+                        <strong className="text-[var(--text-primary)]">Fit &amp; Orientation:</strong>{' '}
+                        {result.structuredExplanation.productFits} ({result.recommended.bestOrientation?.orientationLabel})
+                      </li>
+                      <li>
+                        <strong className="text-[var(--text-primary)]">Protection Clearance:</strong>{' '}
+                        {result.structuredExplanation.clearanceSufficient}
+                      </li>
+                      <li>
+                        <strong className="text-[var(--text-primary)]">Box Comparison:</strong>{' '}
+                        {result.structuredExplanation.materialComparison}
+                      </li>
+                    </ul>
+                  )}
+                  {result.evaluations.some((ev) => ev.status === 'rejected') && (
+                    <div className="pt-1.5 border-t border-[var(--border-default)] space-y-1">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        Why unsuitable options were rejected:
+                      </div>
+                      <ul className="space-y-0.5 text-[11px] text-[var(--rose-text)]">
+                        {result.evaluations
+                          .filter((ev) => ev.status === 'rejected')
+                          .slice(0, 3)
+                          .map((ev) => (
+                            <li key={ev.box.id}>
+                              <strong>{ev.box.name}:</strong> {ev.rejectionReason}
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
 
                 {result.recommended.warnings.length > 0 && (
                   <div className="space-y-1">
@@ -1242,10 +1766,30 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <p className="text-sm text-[var(--amber-text)]">
                   {result.explanation[0]}
                 </p>
+                {result.evaluations.length > 0 && (
+                  <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--amber-border)] p-3 space-y-1.5 text-xs">
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      Closest boxes tested (not suitable — cannot safely protect product):
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-[var(--text-secondary)]">
+                      {[...result.evaluations]
+                        .reverse()
+                        .slice(0, 3)
+                        .map((ev) => (
+                          <li key={ev.box.id} className="flex flex-col sm:flex-row sm:justify-between gap-0.5">
+                            <span className="font-medium text-[var(--text-primary)]">
+                              {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
+                            </span>
+                            <span className="text-[var(--rose-text)]">{ev.rejectionReason}</span>
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
                 <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--amber-border)] p-3 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <span className="font-semibold text-[var(--text-primary)]">
-                      Smallest inside size needed:{' '}
+                      Minimum internal box size needed:{' '}
                     </span>
                     <span className="font-mono font-bold text-[var(--brand-text)]">
                       {formatDimsTriple(result.minimumNeededInternalMm, product.dimensionUnit)}

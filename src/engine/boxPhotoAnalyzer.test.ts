@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAnalysisMessages,
   hasValidImageMagicBytes,
+  inferProductSuggestions,
   parsePrintedBoxText,
   validatePhotoFile,
 } from './boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, optimizePackaging } from './optimizer';
-import { DEFAULT_SETTINGS, DEMO_BOX_PRESETS, SAMPLE_SCENARIOS } from '../data/presets';
+import {
+  DEFAULT_SETTINGS,
+  DEMO_BOX_PRESETS,
+  SAMPLE_SCENARIOS,
+  STARTER_SAVED_PRODUCTS,
+} from '../data/presets';
 import {
   deleteBoxPhoto,
   loadAllBoxPhotos,
@@ -256,5 +262,35 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     );
     expect(shoesRun.ready).toBe(true);
     expect(shoesRun.optimization.recommended?.box.id).toBe('demo-box-large');
+  });
+
+  it('infers product category, fragile defaults, and saved matches without guessing physical dimensions from ordinary photos', () => {
+    // Photo of ceramic mug with no printed dimensions -> Glassware & Ceramics, fragile=true, printedDims=null
+    const mugHint = inferProductSuggestions('', 'handmade_ceramic_mug_01.jpg', STARTER_SAVED_PRODUCTS);
+    expect(mugHint.category).toBe('glassware-ceramics');
+    expect(mugHint.suggestedFragile).toBe(true);
+    expect(mugHint.printedDims).toBeNull();
+    expect(mugHint.dimensionsWarning).toContain('cannot be measured');
+    expect(mugHint.matchedSavedProduct).toBeNull();
+
+    // Photo matching a previously saved product (Shoes) allows instant reuse
+    const shoeHint = inferProductSuggestions('', 'running-shoes-pair.png', STARTER_SAVED_PRODUCTS);
+    expect(shoeHint.category).toBe('footwear');
+    expect(shoeHint.matchedSavedProduct?.id).toBe('prod-shoes');
+    expect(shoeHint.confidenceNote).toContain('reuse in 1 click');
+
+    // Photo with explicit printed box text populates printedDims and reports high confidence
+    const printedBox = parsePrintedBoxText('Inside 28 x 20 x 14 cm Double Wall');
+    expect(printedBox.confidence).toBe('high');
+    expect(printedBox.detectedFieldsCount).toBe(4);
+    expect(printedBox.materialHint).toBe('double-wall');
+
+    const partialStamp = parsePrintedBoxText('24 x 18 cm');
+    expect(partialStamp.confidence).toBe('partial');
+
+    const retailBoxHint = inferProductSuggestions('16 x 8 x 3 cm Smartphone', 'IMG_1022.jpg', []);
+    expect(retailBoxHint.category).toBe('electronics');
+    expect(retailBoxHint.printedDims?.length).toBe(16);
+    expect(retailBoxHint.printedDims?.unit).toBe('cm');
   });
 });

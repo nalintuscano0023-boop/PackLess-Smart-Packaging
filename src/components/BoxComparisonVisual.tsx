@@ -289,6 +289,7 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
 interface SingleBox2DSvgProps {
   evaluation: BoxEvaluation;
   productDimsMm: DimensionsMm;
+  clearancePerSideMm: number;
   maxDimMm: number;
   accent: 'baseline' | 'recommended';
   unit: DimensionUnit;
@@ -297,6 +298,7 @@ interface SingleBox2DSvgProps {
 const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
   evaluation,
   productDimsMm,
+  clearancePerSideMm,
   maxDimMm,
   accent,
   unit,
@@ -336,11 +338,15 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
   const topBoxH = boxDims.width * scale;
   const topProdW = Math.min(topBoxW, prodDims.length * scale);
   const topProdH = Math.min(topBoxH, prodDims.width * scale);
+  const topEnvW = Math.min(topBoxW, (prodDims.length + clearancePerSideMm * 2) * scale);
+  const topEnvH = Math.min(topBoxH, (prodDims.width + clearancePerSideMm * 2) * scale);
 
   const frontBoxW = boxDims.length * scale;
   const frontBoxH = boxDims.height * scale;
   const frontProdW = Math.min(frontBoxW, prodDims.length * scale);
   const frontProdH = Math.min(frontBoxH, prodDims.height * scale);
+  const frontEnvW = Math.min(frontBoxW, (prodDims.length + clearancePerSideMm * 2) * scale);
+  const frontEnvH = Math.min(frontBoxH, (prodDims.height + clearancePerSideMm * 2) * scale);
 
   const leftCenterX = 82;
   const rightCenterX = 238;
@@ -373,6 +379,19 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
         strokeWidth={1.6}
         rx={2}
       />
+      {evaluation.status !== 'rejected' && (
+        <rect
+          x={leftCenterX - topEnvW / 2}
+          y={centerY - topEnvH / 2}
+          width={topEnvW}
+          height={topEnvH}
+          fill="rgba(34, 197, 94, 0.14)"
+          stroke="#16A34A"
+          strokeWidth={1}
+          strokeDasharray="3 2"
+          rx={2}
+        />
+      )}
       <rect
         x={leftCenterX - topProdW / 2}
         y={centerY - topProdH / 2}
@@ -394,6 +413,19 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
         strokeWidth={1.6}
         rx={2}
       />
+      {evaluation.status !== 'rejected' && (
+        <rect
+          x={rightCenterX - frontEnvW / 2}
+          y={centerY - frontEnvH / 2}
+          width={frontEnvW}
+          height={frontEnvH}
+          fill="rgba(34, 197, 94, 0.14)"
+          stroke="#16A34A"
+          strokeWidth={1}
+          strokeDasharray="3 2"
+          rx={2}
+        />
+      )}
       <rect
         x={rightCenterX - frontProdW / 2}
         y={centerY - frontProdH / 2}
@@ -432,6 +464,9 @@ interface VolumeBreakdownBarProps {
 const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) => {
   const total = evaluation.internalVolumeCm3 || 1;
   const prodPct = evaluation.spaceUtilizationPct ?? 0;
+  const packedPct =
+    evaluation.packedUtilizationPct ??
+    Math.min(100, ((evaluation.internalVolumeCm3 - (evaluation.unfilledVoidVolumeCm3 ?? 0)) / total) * 100);
   const cushionPct = Math.min(
     100 - prodPct,
     ((evaluation.cushioningVolumeCm3 ?? 0) / total) * 100
@@ -440,10 +475,10 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
 
   return (
     <div className="space-y-1.5">
-      <div className="flex justify-between text-xs text-[var(--text-secondary)]">
-        <span>Space Used</span>
+      <div className="flex flex-wrap justify-between gap-1 text-xs text-[var(--text-secondary)]">
+        <span>Box Utilization</span>
         <span className="font-mono font-medium text-[var(--text-primary)]">
-          {prodPct.toFixed(0)}% filled
+          Product {prodPct.toFixed(0)}% · Packed fit {packedPct.toFixed(0)}%
         </span>
       </div>
       <div className="h-2.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden flex border border-[var(--border-default)]">
@@ -541,6 +576,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
               <SingleBox2DSvg
                 evaluation={baseline}
                 productDimsMm={productDimsMm}
+                clearancePerSideMm={clearancePerSideMm}
                 maxDimMm={maxSingleDimMm}
                 accent="baseline"
                 unit={unit}
@@ -591,8 +627,13 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
                 Recommended Box
               </span>
               <h4 className="text-sm font-semibold text-[var(--text-primary)]">{recommended.box.name}</h4>
+              {recommended.bestOrientation && (
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Orientation: <span className="font-medium text-[var(--text-primary)]">{recommended.bestOrientation.orientationLabel}</span>
+                </div>
+              )}
             </div>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)]">
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)] shrink-0">
               Best Match
             </span>
           </div>
@@ -602,6 +643,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
               <SingleBox2DSvg
                 evaluation={recommended}
                 productDimsMm={productDimsMm}
+                clearancePerSideMm={clearancePerSideMm}
                 maxDimMm={maxSingleDimMm}
                 accent="recommended"
                 unit={unit}
@@ -723,25 +765,49 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             </Suspense>
           </WebGLErrorBoundary>
 
-          {/* Compact Side-by-Side Metrics Strip underneath 3D scene */}
+          {/* Compact Side-by-Side Metrics & Confirmed Dimensions Strip underneath 3D scene */}
           <div className={`grid gap-3 ${baseline && recommended ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
             {baseline && (
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-semibold text-[var(--text-primary)]">{baseline.box.name}</span>
-                  <span className="font-mono text-[var(--text-secondary)]">
-                    Est. {formatMass(baseline.estimatedCardboardMassG)}
+                <div className="flex justify-between items-center gap-2 text-xs">
+                  <span className="font-semibold text-[var(--text-primary)] truncate">{baseline.box.name}</span>
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                      baseline.status === 'rejected'
+                        ? 'bg-[var(--rose-bg)] text-[var(--rose-text)]'
+                        : 'bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {baseline.status === 'rejected' ? 'Does Not Fit' : 'Fits Safely'}
                   </span>
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-secondary)] flex flex-wrap justify-between gap-1">
+                  <span>Box inside: {formatDimsTriple(baseline.internalMm, unit)}</span>
+                  <span>Empty: {Math.max(0, 100 - Math.round(baseline.spaceUtilizationPct ?? 0))}%</span>
                 </div>
                 <VolumeBreakdownBar evaluation={baseline} />
               </div>
             )}
             {recommended && (
               <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-3 space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-semibold text-[var(--brand-text)]">{recommended.box.name}</span>
-                  <span className="font-mono text-[var(--brand-text)] font-semibold">
-                    Est. {formatMass(recommended.estimatedCardboardMassG)}
+                <div className="flex justify-between items-center gap-2 text-xs">
+                  <span className="font-semibold text-[var(--brand-text)] truncate">{recommended.box.name}</span>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] shrink-0">
+                    {recommended.bestOrientation?.wasRotated ? 'Fits (Rotated)' : 'Fits Upright'}
+                  </span>
+                </div>
+                {recommended.bestOrientation && (
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Orientation:{' '}
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {recommended.bestOrientation.orientationLabel}
+                    </span>
+                  </div>
+                )}
+                <div className="text-[11px] font-mono text-[var(--text-secondary)] flex flex-wrap justify-between gap-1">
+                  <span>Box inside: {formatDimsTriple(recommended.internalMm, unit)}</span>
+                  <span>
+                    Product: {formatDimsTriple(recommended.bestOrientation?.dimsMm ?? productDimsMm, unit)} · Empty: {Math.max(0, 100 - Math.round(recommended.spaceUtilizationPct ?? 0))}%
                   </span>
                 </div>
                 <VolumeBreakdownBar evaluation={recommended} />

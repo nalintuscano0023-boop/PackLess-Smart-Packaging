@@ -56,6 +56,16 @@ const VALID_MODES: ReadonlySet<string> = new Set([
   'max-protection',
 ]);
 const VALID_OBJECTIVES: ReadonlySet<string> = new Set(['surface-area', 'cardboard-mass']);
+const VALID_PRODUCT_CATEGORIES: ReadonlySet<string> = new Set([
+  'footwear',
+  'drinkware',
+  'glassware-ceramics',
+  'electronics',
+  'apparel',
+  'books-media',
+  'cosmetics',
+  'general',
+]);
 
 /**
  * Strips ASCII control characters (except standard space) and caps length.
@@ -144,6 +154,11 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
     return null;
   }
 
+  const category =
+    typeof raw.category === 'string' && VALID_PRODUCT_CATEGORIES.has(raw.category)
+      ? (raw.category as ProductSpec['category'])
+      : undefined;
+
   return {
     name,
     length: Math.min(length, SECURITY_LIMITS.MAX_DIM_MM),
@@ -155,6 +170,8 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
     fragile: Boolean(raw.fragile),
     allowRotation: raw.allowRotation !== false,
     keepUpright: Boolean(raw.keepUpright),
+    ...(category ? { category } : {}),
+    ...(raw.hasPhoto ? { hasPhoto: true } : {}),
   };
 }
 

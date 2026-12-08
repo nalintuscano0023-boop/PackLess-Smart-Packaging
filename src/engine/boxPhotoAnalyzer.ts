@@ -4,6 +4,9 @@ import {
   MaterialType,
   ParsedBoxStamp,
   PhotoAnalysisStatus,
+  ProductCategoryId,
+  ProductPhotoSuggestion,
+  SavedProduct,
 } from '../types/packaging';
 import { SECURITY_LIMITS, sanitizePhotoDataUrl, sanitizeText } from '../security/sanitize';
 import { toMm } from './units';
@@ -235,6 +238,14 @@ export function parsePrintedBoxText(rawText: string): ParsedBoxStamp {
   if (height === null) missingFields.push('height');
   if (unit === null) missingFields.push('unit');
 
+  const detectedFieldsCount = 4 - missingFields.length;
+  const confidence: ParsedBoxStamp['confidence'] =
+    length !== null && width !== null && height !== null && unit !== null
+      ? 'high'
+      : length !== null || width !== null || height !== null
+        ? 'partial'
+        : 'manual-needed';
+
   return {
     length,
     width,
@@ -246,6 +257,8 @@ export function parsePrintedBoxText(rawText: string): ParsedBoxStamp {
     fragileHint,
     matchedText,
     missingFields,
+    confidence,
+    detectedFieldsCount,
   };
 }
 
@@ -513,5 +526,228 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     parsed,
     summaryMessage,
     cautionMessage,
+  };
+}
+
+interface CategoryRule {
+  id: ProductCategoryId;
+  label: string;
+  keywords: RegExp;
+  fragile: boolean;
+  keepUpright: boolean;
+}
+
+const PRODUCT_CATEGORY_RULES: CategoryRule[] = [
+  {
+    id: 'glassware-ceramics',
+    label: 'Glassware & Ceramics',
+    keywords: /\b(?:mug|ceramic|glass|jar|vase|decanter|plate|bowl|porcelain|fragile|candle)\b/i,
+    fragile: true,
+    keepUpright: true,
+  },
+  {
+    id: 'drinkware',
+    label: 'Bottle / Drinkware',
+    keywords: /\b(?:bottle|flask|thermos|tumbler|hydro|insulated|water[\s_-]*bottle|beverage|wine)\b/i,
+    fragile: true,
+    keepUpright: false,
+  },
+  {
+    id: 'electronics',
+    label: 'Electronics / Device',
+    keywords: /\b(?:phone|smartphone|iphone|android|laptop|tablet|keyboard|mouse|camera|monitor|headphone|speaker|charger|gadget|device|router)\b/i,
+    fragile: true,
+    keepUpright: false,
+  },
+  {
+    id: 'footwear',
+    label: 'Footwear',
+    keywords: /\b(?:shoe|shoes|sneaker|sneakers|boot|boots|trainer|trainers|sandal|heel|loafers)\b/i,
+    fragile: false,
+    keepUpright: false,
+  },
+  {
+    id: 'cosmetics',
+    label: 'Cosmetics & Skincare',
+    keywords: /\b(?:serum|lotion|perfume|cosmetic|skincare|cream|shampoo|dropper|oil)\b/i,
+    fragile: true,
+    keepUpright: true,
+  },
+  {
+    id: 'apparel',
+    label: 'Apparel & Textiles',
+    keywords: /\b(?:shirt|tshirt|t-shirt|hoodie|jacket|sweater|jeans|dress|apparel|clothing|towel|fabric)\b/i,
+    fragile: false,
+    keepUpright: false,
+  },
+  {
+    id: 'books-media',
+    label: 'Books & Print Media',
+    keywords: /\b(?:book|books|notebook|journal|planner|magazine|vinyl|album|manual)\b/i,
+    fragile: false,
+    keepUpright: false,
+  },
+];
+
+function cleanFilenameToName(fileName: string): string {
+  const base = fileName.replace(/\.[a-z0-9]{1,6}$/i, '');
+  const spaced = sanitizeText(base.replace(/[_-]+/g, ' '), 80)
+    .replace(/\b(?:img|dsc|pxl|photo|image|screenshot|wa)\b/gi, '')
+    .replace(/\b\d{4,}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaced || spaced.length < 2) return '';
+  return spaced.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Pure deterministic product-suggestion helper from local OCR text, filename tokens,
+ * and existing saved products. Never invents exact physical dimensions from an ordinary photo.
+ */
+export function inferProductSuggestions(
+  rawText: string,
+  fileName: string,
+  savedProducts: SavedProduct[],
+  aspectHint: string | null = null
+): Omit<ProductPhotoSuggestion, 'previewDataUrl' | 'ocrRawText'> {
+  const normalizedFileName = fileName.replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[_-]+/g, ' ');
+  const combinedText = sanitizeText(`${normalizedFileName} ${rawText}`, 600);
+  const cleanedNameFromFile = cleanFilenameToName(fileName);
+
+  // 1. Detect category from filename & optional OCR label text
+  let matchedRule: CategoryRule | null = null;
+  for (const rule of PRODUCT_CATEGORY_RULES) {
+    if (rule.keywords.test(combinedText)) {
+      matchedRule = rule;
+      break;
+    }
+  }
+
+  // 2. Match against existing saved products using token overlap or name containment
+  const queryTokens = combinedText
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !['jpg', 'jpeg', 'png', 'webp', 'demo', 'photo', 'image'].includes(t));
+
+  let bestSavedMatch: SavedProduct | null = null;
+  let bestScore = 0;
+  for (const saved of savedProducts) {
+    const savedLower = saved.name.toLowerCase();
+    let score = 0;
+    for (const token of queryTokens) {
+      if (savedLower.includes(token)) score += 2;
+    }
+    if (matchedRule && matchedRule.keywords.test(savedLower)) {
+      score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestSavedMatch = saved;
+    }
+  }
+  const matchedSavedProduct = bestScore >= 2 ? bestSavedMatch : null;
+
+  // 3. Check if an actual printed packaging label has dimensions on it
+  const parsed = parsePrintedBoxText(rawText);
+  const hasPrintedDims =
+    parsed.length !== null && parsed.width !== null && parsed.height !== null;
+
+  const category: ProductCategoryId = matchedRule?.id ?? 'general';
+  const categoryLabel = matchedRule?.label ?? 'Packaged Product';
+  const suggestedName =
+    matchedSavedProduct?.name ??
+    (cleanedNameFromFile || (matchedRule ? matchedRule.label.split(' / ')[0] : ''));
+  const suggestedFragile =
+    matchedSavedProduct?.fragile ??
+    (parsed.fragileHint || matchedRule?.fragile || false);
+  const suggestedKeepUpright =
+    matchedSavedProduct?.keepUpright ?? (matchedRule?.keepUpright ?? false);
+
+  const confidenceNote = matchedSavedProduct
+    ? `Matched your saved "${matchedSavedProduct.name}" (${matchedSavedProduct.length}×${matchedSavedProduct.width}×${matchedSavedProduct.height} ${matchedSavedProduct.dimensionUnit}) — reuse in 1 click without re-entering.`
+    : matchedRule
+      ? `Suggested category "${categoryLabel}" from photo/label cues (${suggestedFragile ? 'fragile protection recommended' : 'standard handling'}). Confirm or adjust below.`
+      : 'Photo ready. Confirm product name and category details below.';
+
+  const dimensionsWarning = hasPrintedDims
+    ? `Printed dimensions (${parsed.length} × ${parsed.width} × ${parsed.height}${parsed.unit ? ` ${parsed.unit}` : ''}) detected on packaging label — please verify before optimizing.`
+    : 'Exact physical dimensions cannot be measured from an ordinary photo. Enter L × W × H below or reuse a matching saved product.';
+
+  return {
+    category,
+    categoryLabel,
+    suggestedName,
+    suggestedFragile,
+    suggestedKeepUpright,
+    confidenceNote,
+    dimensionsWarning,
+    printedDims: hasPrintedDims || parsed.matchedText ? parsed : null,
+    matchedSavedProduct,
+    aspectHint,
+  };
+}
+
+/**
+ * Validates, compresses, scans for printed labels / category cues locally, and
+ * suggests matching saved product details for an uploaded product photo.
+ */
+export async function analyzeProductPhoto(
+  file: File,
+  savedProducts: SavedProduct[] = []
+): Promise<ProductPhotoSuggestion> {
+  const validation = validatePhotoFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error ?? 'Invalid photo file.');
+  }
+
+  const headerBuf = await file.slice(0, 16).arrayBuffer();
+  if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
+    throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
+  }
+
+  const img = await decodeImageFile(file);
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (srcW < 10 || srcH < 10) {
+    throw new Error('Photo resolution is too small to use.');
+  }
+
+  const maxEdge = 640;
+  const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    throw new Error('Canvas image processing is unavailable in this browser.');
+  }
+
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+  const previewDataUrl = encodeCompressedPhoto(canvas);
+  const { aspectHint } = analyzeCanvasVisualCues(ctx, targetW, targetH);
+
+  let ocrRawText = '';
+  const TextDetectorCtor = getTextDetectorConstructor();
+  if (TextDetectorCtor) {
+    try {
+      const detector = new TextDetectorCtor();
+      const blocks = await detector.detect(canvas);
+      ocrRawText = blocks
+        .map((b) => sanitizeText(b.rawValue ?? '', 120))
+        .filter(Boolean)
+        .join(' ');
+    } catch {
+      ocrRawText = '';
+    }
+  }
+
+  const suggestions = inferProductSuggestions(ocrRawText, file.name || '', savedProducts, aspectHint);
+  return {
+    ...suggestions,
+    previewDataUrl,
+    ocrRawText,
   };
 }
