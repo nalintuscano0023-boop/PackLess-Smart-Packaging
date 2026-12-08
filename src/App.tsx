@@ -603,19 +603,30 @@ export function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-[var(--border-default)] bg-[var(--bg-surface)] py-4 px-4 sm:px-6 no-print">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <div className="flex items-center gap-3">
-            <span>PackLess · Saved locally in your browser</span>
-            <button
-              type="button"
-              onClick={() => setActiveTab('about')}
-              className="text-[var(--brand-text)] hover:underline cursor-pointer"
-            >
-              About PackLess
-            </button>
+      <footer className="border-t border-[var(--border-default)] bg-[var(--bg-surface)] py-5 px-4 sm:px-6 no-print">
+        <div className="max-w-7xl mx-auto space-y-4">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center gap-3">
+              <span>PackLess · Saved locally in your browser</span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('about')}
+                className="text-[var(--brand-text)] hover:underline cursor-pointer"
+              >
+                About PackLess
+              </button>
+            </div>
+            <span>Material and savings figures are simulated estimates.</span>
           </div>
-          <span>Material and savings figures are simulated estimates.</span>
+
+          <div className="border-t border-[var(--border-default)] pt-4 text-center">
+            <p className="text-sm font-semibold text-[var(--text-primary)] tracking-tight">
+              Developed by Nalin Tuscano
+            </p>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              For Shift Hack
+            </p>
+          </div>
         </div>
       </footer>
     </div>
