@@ -1,16 +1,26 @@
 import {
+  BatchBoxInventorySummary,
+  BatchFallbackAllocation,
   BatchItemInput,
   BatchItemResult,
   BatchOptimizationResult,
   BoxEvaluation,
   BoxOption,
   InventoryShortageInfo,
+  MaterialType,
   OptimizationSettings,
   ProductGroup,
 } from '../types/packaging';
-import { optimizePackaging } from './optimizer';
+import { optimizePackaging, resolveDecisionModeParams } from './optimizer';
 import { formatArea, formatMass, formatVolume } from './units';
 import { SECURITY_LIMITS, finiteInRange, sanitizeCsvCell, sanitizeText } from '../security/sanitize';
+
+const MATERIAL_STRENGTH_RANK: Record<MaterialType, number> = {
+  'kraft-mailer': 1,
+  'single-wall': 2,
+  'double-wall': 3,
+  'heavy-duty': 4,
+};
 
 function getRemainingStock(stockMap: Map<string, number | null>, boxId: string): number {
   const val = stockMap.get(boxId);
@@ -18,47 +28,160 @@ function getRemainingStock(stockMap: Map<string, number | null>, boxId: string):
   return Math.max(0, val);
 }
 
-function consumeStock(stockMap: Map<string, number | null>, boxId: string, qty: number): void {
+function consumeStock(stockMap: Map<string, number | null>, boxId: string, qty: number): number {
+  if (qty <= 0) return 0;
   const val = stockMap.get(boxId);
-  if (val === undefined || val === null) return;
-  stockMap.set(boxId, Math.max(0, val - qty));
+  if (val === undefined) return 0;
+  if (val === null) return qty;
+  const taken = Math.min(Math.max(0, val), qty);
+  stockMap.set(boxId, Math.max(0, val - taken));
+  return taken;
+}
+
+function compareFallbackCandidates(
+  a: BoxEvaluation,
+  b: BoxEvaluation,
+  settings: OptimizationSettings,
+  effectiveObjective: 'surface-area' | 'cardboard-mass'
+): number {
+  if (settings.preferReusable) {
+    const aReus = Boolean(a.box.isReusable) && (a.box.condition ?? 'good') !== 'damaged' && (a.box.condition ?? 'good') !== 'contaminated';
+    const bReus = Boolean(b.box.isReusable) && (b.box.condition ?? 'good') !== 'damaged' && (b.box.condition ?? 'good') !== 'contaminated';
+    if (aReus !== bReus) {
+      const aMat = effectiveObjective === 'cardboard-mass' ? a.estimatedCardboardMassG : a.externalSurfaceAreaCm2;
+      const bMat = effectiveObjective === 'cardboard-mass' ? b.estimatedCardboardMassG : b.externalSurfaceAreaCm2;
+      if (aReus && aMat <= bMat * 1.45) return -1;
+      if (bReus && bMat <= aMat * 1.45) return 1;
+    }
+  }
+
+  if (settings.decisionMode === 'max-protection') {
+    const tierA = Math.min(3, MATERIAL_STRENGTH_RANK[a.box.materialType]);
+    const tierB = Math.min(3, MATERIAL_STRENGTH_RANK[b.box.materialType]);
+    if (tierB !== tierA) return tierB - tierA;
+  }
+
+  const metricA =
+    effectiveObjective === 'cardboard-mass'
+      ? a.estimatedCardboardMassG
+      : a.externalSurfaceAreaCm2;
+  const metricB =
+    effectiveObjective === 'cardboard-mass'
+      ? b.estimatedCardboardMassG
+      : b.externalSurfaceAreaCm2;
+
+  if (Math.abs(metricA - metricB) > 0.5) {
+    return metricA - metricB;
+  }
+  return a.internalVolumeCm3 - b.internalVolumeCm3;
 }
 
 /**
- * Finds the best safe alternative box from remaining inventory when the primary box runs short.
+ * Allocates remaining shortfall across suitable fallback boxes:
+ * 1. Prefers a single suitable box with enough stock to fulfill the entire remaining quantity.
+ * 2. Otherwise allocates safely across multiple suitable boxes up to their remaining stock.
  */
-function findInventoryFallback(
+function allocateFallbackBoxes(
   suitableEvaluations: BoxEvaluation[],
   excludeBoxId: string,
-  stockMap: Map<string, number | null>
-): BoxEvaluation | null {
+  shortfallQty: number,
+  stockMap: Map<string, number | null>,
+  settings: OptimizationSettings,
+  effectiveObjective: 'surface-area' | 'cardboard-mass'
+): {
+  allocations: BatchFallbackAllocation[];
+  totalFallbackQty: number;
+  unfulfilledQty: number;
+} {
+  if (shortfallQty <= 0) {
+    return { allocations: [], totalFallbackQty: 0, unfulfilledQty: 0 };
+  }
+
   const candidates = suitableEvaluations.filter(
     (ev) => ev.box.id !== excludeBoxId && getRemainingStock(stockMap, ev.box.id) > 0
   );
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) {
+    return { allocations: [], totalFallbackQty: 0, unfulfilledQty: shortfallQty };
+  }
 
-  candidates.sort((a, b) => a.externalSurfaceAreaCm2 - b.externalSurfaceAreaCm2);
-  return candidates[0];
+  // 1. Prefer any suitable box that can fulfill the entire remaining shortfall cleanly
+  const fullFulfillmentCandidates = candidates
+    .filter((ev) => getRemainingStock(stockMap, ev.box.id) >= shortfallQty)
+    .sort((a, b) => compareFallbackCandidates(a, b, settings, effectiveObjective));
+
+  if (fullFulfillmentCandidates.length > 0) {
+    const winner = fullFulfillmentCandidates[0];
+    const taken = consumeStock(stockMap, winner.box.id, shortfallQty);
+    return {
+      allocations: taken > 0 ? [{ box: winner, qty: taken }] : [],
+      totalFallbackQty: taken,
+      unfulfilledQty: Math.max(0, shortfallQty - taken),
+    };
+  }
+
+  // 2. Otherwise spread across multiple suitable boxes without exceeding stock
+  const ordered = [...candidates].sort((a, b) => {
+    const priDiff = compareFallbackCandidates(a, b, settings, effectiveObjective);
+    if (priDiff !== 0) return priDiff;
+    return getRemainingStock(stockMap, b.box.id) - getRemainingStock(stockMap, a.box.id);
+  });
+
+  const allocations: BatchFallbackAllocation[] = [];
+  let remaining = shortfallQty;
+  for (const cand of ordered) {
+    if (remaining <= 0) break;
+    const avail = getRemainingStock(stockMap, cand.box.id);
+    if (avail <= 0) continue;
+    const take = Math.min(remaining, avail);
+    const taken = consumeStock(stockMap, cand.box.id, take);
+    if (taken > 0) {
+      allocations.push({ box: cand, qty: taken });
+      remaining -= taken;
+    }
+  }
+
+  const totalFallbackQty = shortfallQty - remaining;
+  return {
+    allocations,
+    totalFallbackQty,
+    unfulfilledQty: Math.max(0, remaining),
+  };
 }
 
 /**
  * Runs multi-product & batch-repeat optimization with shared inventory tracking,
- * shortage detection, safe fallback allocation, and smart product grouping.
+ * shortage detection, safe single/multi-box fallback allocation, and smart product grouping.
  */
 export function runBatchOptimization(
   inputs: BatchItemInput[],
   boxes: BoxOption[],
   settings: OptimizationSettings
 ): BatchOptimizationResult {
+  const initialStockMap = new Map<string, number | null>();
   const stockMap = new Map<string, number | null>();
+  const boxNameMap = new Map<string, string>();
+
+  const primaryDemandMap = new Map<string, number>();
+  const primaryFulfilledMap = new Map<string, number>();
+  const consumedByBoxMap = new Map<string, number>();
+  const unfulfilledByPrimaryMap = new Map<string, number>();
+  const firstFallbackByPrimaryMap = new Map<
+    string,
+    { box: BoxEvaluation | null; areaDelta: number; massDelta: number }
+  >();
+
   for (const b of boxes) {
-    stockMap.set(b.id, b.availableQty === null ? null : Math.max(0, b.availableQty));
+    const init = b.availableQty === null ? null : Math.max(0, Math.floor(b.availableQty));
+    initialStockMap.set(b.id, init);
+    stockMap.set(b.id, init);
+    boxNameMap.set(b.id, b.name);
   }
 
   const items: BatchItemResult[] = [];
-  const shortagesMap = new Map<string, InventoryShortageInfo>();
-
   let totalOrders = 0;
+  let fulfilledOrders = 0;
+  let unfulfilledOrders = 0;
+  let invalidItemCount = 0;
   let reusableUnitsUsed = 0;
   let newUnitsUsed = 0;
   let totalBaselineAreaCm2 = 0;
@@ -70,19 +193,54 @@ export function runBatchOptimization(
   let emptyVoidReducedCm3 = 0;
 
   for (const rawInput of inputs) {
-    const qty = Math.floor(
-      finiteInRange(rawInput.orderQty, 1, SECURITY_LIMITS.MAX_QUANTITY, 1)
-    );
+    const rawQtyFinite =
+      typeof rawInput.orderQty === 'number' && Number.isFinite(rawInput.orderQty);
+    const hasPositiveQty = rawQtyFinite && rawInput.orderQty >= 1;
+    const qty = hasPositiveQty
+      ? Math.floor(finiteInRange(rawInput.orderQty, 1, SECURITY_LIMITS.MAX_QUANTITY, 1))
+      : 0;
+
     const input = { ...rawInput, orderQty: qty };
     const optimization = optimizePackaging(
       input.product,
       boxes,
       settings,
       input.baselineBoxId || null,
-      qty
+      Math.max(1, qty)
     );
 
-    if (!optimization.valid || !optimization.recommended) {
+    // Invalid product inputs or invalid non-positive order quantities are not counted as valid submitted orders
+    if (!optimization.valid || !hasPositiveQty) {
+      invalidItemCount += 1;
+      items.push({
+        input,
+        optimization,
+        primaryBox: null,
+        fulfilledByPrimaryQty: 0,
+        shortfallQty: 0,
+        fallbackBox: null,
+        fallbackQty: 0,
+        fallbackAllocations: [],
+        unfulfilledQty: 0,
+        reusableUnitsUsed: 0,
+        newUnitsUsed: 0,
+        baselineAreaTotalCm2: 0,
+        optimizedAreaTotalCm2: 0,
+        baselineMassTotalG: 0,
+        optimizedMassTotalG: 0,
+        baselineVolumeTotalCm3: 0,
+        optimizedVolumeTotalCm3: 0,
+        emptyVoidReducedTotalCm3: 0,
+        shortage: null,
+      });
+      continue;
+    }
+
+    // Valid product & valid order quantity, even when NO suitable box fits -> count in totalOrders and unfulfilledOrders
+    totalOrders += qty;
+
+    if (!optimization.recommended) {
+      unfulfilledOrders += qty;
       items.push({
         input,
         optimization,
@@ -91,6 +249,8 @@ export function runBatchOptimization(
         shortfallQty: qty,
         fallbackBox: null,
         fallbackQty: 0,
+        fallbackAllocations: [],
+        unfulfilledQty: qty,
         reusableUnitsUsed: 0,
         newUnitsUsed: 0,
         baselineAreaTotalCm2: 0,
@@ -110,91 +270,111 @@ export function runBatchOptimization(
     const suitableList = optimization.evaluations.filter(
       (e) => e.status === 'recommended' || e.status === 'suitable'
     );
+    const { effectiveObjective } = resolveDecisionModeParams(input.product, settings);
+
+    primaryDemandMap.set(
+      primaryBox.box.id,
+      (primaryDemandMap.get(primaryBox.box.id) ?? 0) + qty
+    );
 
     const availablePrimary = getRemainingStock(stockMap, primaryBox.box.id);
-    const fulfilledByPrimaryQty = Math.min(qty, availablePrimary);
-    consumeStock(stockMap, primaryBox.box.id, fulfilledByPrimaryQty);
+    const wantedPrimary = Math.min(qty, availablePrimary);
+    const fulfilledByPrimaryQty = consumeStock(stockMap, primaryBox.box.id, wantedPrimary);
+
+    primaryFulfilledMap.set(
+      primaryBox.box.id,
+      (primaryFulfilledMap.get(primaryBox.box.id) ?? 0) + fulfilledByPrimaryQty
+    );
+    consumedByBoxMap.set(
+      primaryBox.box.id,
+      (consumedByBoxMap.get(primaryBox.box.id) ?? 0) + fulfilledByPrimaryQty
+    );
 
     const shortfallQty = Math.max(0, qty - fulfilledByPrimaryQty);
+    let fallbackAllocations: BatchFallbackAllocation[] = [];
     let fallbackBox: BoxEvaluation | null = null;
     let fallbackQty = 0;
-    let shortage: InventoryShortageInfo | null = null;
+    let unfulfilledQty = shortfallQty;
 
     if (shortfallQty > 0) {
-      fallbackBox = findInventoryFallback(suitableList, primaryBox.box.id, stockMap);
-      if (fallbackBox) {
-        const availFallback = getRemainingStock(stockMap, fallbackBox.box.id);
-        fallbackQty = Math.min(shortfallQty, availFallback);
-        consumeStock(stockMap, fallbackBox.box.id, fallbackQty);
+      const fallbackRes = allocateFallbackBoxes(
+        suitableList,
+        primaryBox.box.id,
+        shortfallQty,
+        stockMap,
+        settings,
+        effectiveObjective
+      );
+      fallbackAllocations = fallbackRes.allocations;
+      fallbackQty = fallbackRes.totalFallbackQty;
+      unfulfilledQty = fallbackRes.unfulfilledQty;
+      fallbackBox = fallbackAllocations[0]?.box ?? null;
+
+      for (const fa of fallbackAllocations) {
+        consumedByBoxMap.set(
+          fa.box.box.id,
+          (consumedByBoxMap.get(fa.box.box.id) ?? 0) + fa.qty
+        );
       }
 
-      const additionalAreaPerUnitCm2 = fallbackBox
-        ? fallbackBox.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2
-        : 0;
-      const additionalMassPerUnitG = fallbackBox
-        ? fallbackBox.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG
-        : 0;
-
-      shortage = {
-        boxId: primaryBox.box.id,
-        boxName: primaryBox.box.name,
-        requiredQty: qty,
-        availableQty: availablePrimary === Number.MAX_SAFE_INTEGER ? qty : availablePrimary,
-        shortfallQty,
-        alternativeBox: fallbackBox,
-        additionalAreaPerUnitCm2,
-        additionalMassPerUnitG,
-      };
-
-      const existingShortage = shortagesMap.get(primaryBox.box.id);
-      if (existingShortage) {
-        existingShortage.requiredQty += qty;
-        existingShortage.shortfallQty += shortfallQty;
-        if (!existingShortage.alternativeBox && fallbackBox) {
-          existingShortage.alternativeBox = fallbackBox;
-          existingShortage.additionalAreaPerUnitCm2 = additionalAreaPerUnitCm2;
-          existingShortage.additionalMassPerUnitG = additionalMassPerUnitG;
-        }
-      } else {
-        shortagesMap.set(primaryBox.box.id, { ...shortage });
+      if (!firstFallbackByPrimaryMap.has(primaryBox.box.id) && fallbackBox) {
+        firstFallbackByPrimaryMap.set(primaryBox.box.id, {
+          box: fallbackBox,
+          areaDelta: fallbackBox.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2,
+          massDelta: fallbackBox.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG,
+        });
+      }
+      if (unfulfilledQty > 0) {
+        unfulfilledByPrimaryMap.set(
+          primaryBox.box.id,
+          (unfulfilledByPrimaryMap.get(primaryBox.box.id) ?? 0) + unfulfilledQty
+        );
       }
     }
 
+    const fulfilledItemTotal = fulfilledByPrimaryQty + fallbackQty;
+    fulfilledOrders += fulfilledItemTotal;
+    unfulfilledOrders += unfulfilledQty;
+
     const itemReusable =
       (primaryBox.box.isReusable ? fulfilledByPrimaryQty : 0) +
-      (fallbackBox?.box.isReusable ? fallbackQty : 0);
+      fallbackAllocations.reduce(
+        (sum, fa) => sum + (fa.box.box.isReusable ? fa.qty : 0),
+        0
+      );
     const itemNew =
       (!primaryBox.box.isReusable ? fulfilledByPrimaryQty : 0) +
-      (fallbackBox && !fallbackBox.box.isReusable ? fallbackQty : 0);
+      fallbackAllocations.reduce(
+        (sum, fa) => sum + (!fa.box.box.isReusable ? fa.qty : 0),
+        0
+      );
 
-    // Unfulfilled units (if even fallback ran out) still estimate against primary box footprint for planning,
-    // while shortage alert explicitly warns the user.
-    const unfulfilledQty = Math.max(0, shortfallQty - fallbackQty);
-    const effectivePrimaryPlanningQty = fulfilledByPrimaryQty + unfulfilledQty;
-
-    const baselineAreaTotalCm2 = baselineBox.externalSurfaceAreaCm2 * qty;
+    // Compute material usage and savings strictly from fulfilled allocations (never unfulfilled orders)
+    const baselineAreaTotalCm2 = baselineBox.externalSurfaceAreaCm2 * fulfilledItemTotal;
     const optimizedAreaTotalCm2 =
-      primaryBox.externalSurfaceAreaCm2 * effectivePrimaryPlanningQty +
-      (fallbackBox ? fallbackBox.externalSurfaceAreaCm2 * fallbackQty : 0);
+      primaryBox.externalSurfaceAreaCm2 * fulfilledByPrimaryQty +
+      fallbackAllocations.reduce((s, fa) => s + fa.box.externalSurfaceAreaCm2 * fa.qty, 0);
 
-    const baselineMassTotalG = baselineBox.estimatedCardboardMassG * qty;
+    const baselineMassTotalG = baselineBox.estimatedCardboardMassG * fulfilledItemTotal;
     const optimizedMassTotalG =
-      primaryBox.estimatedCardboardMassG * effectivePrimaryPlanningQty +
-      (fallbackBox ? fallbackBox.estimatedCardboardMassG * fallbackQty : 0);
+      primaryBox.estimatedCardboardMassG * fulfilledByPrimaryQty +
+      fallbackAllocations.reduce((s, fa) => s + fa.box.estimatedCardboardMassG * fa.qty, 0);
 
-    const baselineVolumeTotalCm3 = baselineBox.internalVolumeCm3 * qty;
+    const baselineVolumeTotalCm3 = baselineBox.internalVolumeCm3 * fulfilledItemTotal;
     const optimizedVolumeTotalCm3 =
-      primaryBox.internalVolumeCm3 * effectivePrimaryPlanningQty +
-      (fallbackBox ? fallbackBox.internalVolumeCm3 * fallbackQty : 0);
+      primaryBox.internalVolumeCm3 * fulfilledByPrimaryQty +
+      fallbackAllocations.reduce((s, fa) => s + fa.box.internalVolumeCm3 * fa.qty, 0);
 
     const baseVoidUnit = baselineBox.emptyVoidVolumeCm3 ?? baselineBox.internalVolumeCm3;
     const primVoidUnit = primaryBox.emptyVoidVolumeCm3 ?? primaryBox.internalVolumeCm3;
-    const fallVoidUnit = fallbackBox?.emptyVoidVolumeCm3 ?? fallbackBox?.internalVolumeCm3 ?? primVoidUnit;
     const itemVoidReduced =
-      baseVoidUnit * qty -
-      (primVoidUnit * effectivePrimaryPlanningQty + fallVoidUnit * fallbackQty);
+      baseVoidUnit * fulfilledItemTotal -
+      (primVoidUnit * fulfilledByPrimaryQty +
+        fallbackAllocations.reduce(
+          (s, fa) => s + (fa.box.emptyVoidVolumeCm3 ?? fa.box.internalVolumeCm3) * fa.qty,
+          0
+        ));
 
-    totalOrders += qty;
     reusableUnitsUsed += itemReusable;
     newUnitsUsed += itemNew;
     totalBaselineAreaCm2 += baselineAreaTotalCm2;
@@ -205,6 +385,30 @@ export function runBatchOptimization(
     totalOptimizedVolumeCm3 += optimizedVolumeTotalCm3;
     emptyVoidReducedCm3 += itemVoidReduced;
 
+    const primInitial = initialStockMap.get(primaryBox.box.id) ?? 0;
+    const primConsumed = consumedByBoxMap.get(primaryBox.box.id) ?? 0;
+    const itemShortage: InventoryShortageInfo | null =
+      shortfallQty > 0
+        ? {
+            boxId: primaryBox.box.id,
+            boxName: primaryBox.box.name,
+            initialStockQty: primInitial === null ? 0 : primInitial,
+            requiredQty: qty,
+            availableQty: availablePrimary === Number.MAX_SAFE_INTEGER ? qty : availablePrimary,
+            consumedQty: primConsumed,
+            remainingQty: primInitial === null ? 0 : Math.max(0, primInitial - primConsumed),
+            shortfallQty,
+            unfulfilledAfterFallbackQty: unfulfilledQty,
+            alternativeBox: fallbackBox,
+            additionalAreaPerUnitCm2: fallbackBox
+              ? fallbackBox.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2
+              : 0,
+            additionalMassPerUnitG: fallbackBox
+              ? fallbackBox.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG
+              : 0,
+          }
+        : null;
+
     items.push({
       input,
       optimization,
@@ -213,6 +417,8 @@ export function runBatchOptimization(
       shortfallQty,
       fallbackBox,
       fallbackQty,
+      fallbackAllocations,
+      unfulfilledQty,
       reusableUnitsUsed: itemReusable,
       newUnitsUsed: itemNew,
       baselineAreaTotalCm2,
@@ -222,8 +428,48 @@ export function runBatchOptimization(
       baselineVolumeTotalCm3,
       optimizedVolumeTotalCm3,
       emptyVoidReducedTotalCm3: itemVoidReduced,
-      shortage,
+      shortage: itemShortage,
     });
+  }
+
+  // Reconcile combined box shortages & box inventory summary mathematically across ALL competing products
+  const shortages: InventoryShortageInfo[] = [];
+  const boxInventorySummary: BatchBoxInventorySummary[] = [];
+
+  for (const [boxId, requestedAsPrimary] of primaryDemandMap.entries()) {
+    const initialQty = initialStockMap.get(boxId) ?? null;
+    const consumedQty = consumedByBoxMap.get(boxId) ?? 0;
+    const remainingQty = initialQty === null ? null : Math.max(0, initialQty - consumedQty);
+    const fulfilledAsPrimary = primaryFulfilledMap.get(boxId) ?? 0;
+    const combinedShortfall = Math.max(0, requestedAsPrimary - fulfilledAsPrimary);
+
+    boxInventorySummary.push({
+      boxId,
+      boxName: boxNameMap.get(boxId) ?? boxId,
+      initialQty,
+      consumedQty,
+      remainingQty,
+      requestedAsPrimaryQty: requestedAsPrimary,
+      shortfallQty: combinedShortfall,
+    });
+
+    if (combinedShortfall > 0 && initialQty !== null) {
+      const fb = firstFallbackByPrimaryMap.get(boxId);
+      shortages.push({
+        boxId,
+        boxName: boxNameMap.get(boxId) ?? boxId,
+        initialStockQty: initialQty,
+        requiredQty: requestedAsPrimary,
+        availableQty: initialQty,
+        consumedQty,
+        remainingQty: Math.max(0, initialQty - consumedQty),
+        shortfallQty: combinedShortfall,
+        unfulfilledAfterFallbackQty: unfulfilledByPrimaryMap.get(boxId) ?? 0,
+        alternativeBox: fb?.box ?? null,
+        additionalAreaPerUnitCm2: fb?.areaDelta ?? 0,
+        additionalMassPerUnitG: fb?.massDelta ?? 0,
+      });
+    }
   }
 
   // Smart Product Grouping: group products that share the same recommended box and protection tier
@@ -271,8 +517,12 @@ export function runBatchOptimization(
   return {
     items,
     groups: Array.from(groupMap.values()),
-    shortages: Array.from(shortagesMap.values()),
+    shortages,
+    boxInventorySummary,
     totalOrders,
+    fulfilledOrders,
+    unfulfilledOrders,
+    invalidItemCount,
     reusableUnitsUsed,
     newUnitsUsed,
     totalBaselineAreaCm2,
@@ -315,7 +565,12 @@ export function generateBatchCsv(
 
   const rows = batch.items.map((item) => {
     const p = item.input.product;
-    const unfulfilled = Math.max(0, item.shortfallQty - item.fallbackQty);
+    const fallbackLabel =
+      item.fallbackAllocations.length > 0
+        ? item.fallbackAllocations
+            .map((fa) => `${fa.box.box.name} (${fa.qty})`)
+            .join('; ')
+        : 'None';
     return [
       sanitizeCsvCell(p.name),
       p.fragile ? 'Yes' : 'No',
@@ -324,9 +579,9 @@ export function generateBatchCsv(
       sanitizeCsvCell(item.primaryBox?.box.name ?? 'No Suitable Box'),
       item.primaryBox?.box.isReusable ? 'Yes' : 'No',
       item.fulfilledByPrimaryQty,
-      sanitizeCsvCell(item.fallbackBox?.box.name ?? 'None'),
+      sanitizeCsvCell(fallbackLabel),
       item.fallbackQty,
-      unfulfilled,
+      item.unfulfilledQty,
       Math.round(item.baselineAreaTotalCm2),
       Math.round(item.optimizedAreaTotalCm2),
       Math.round(item.baselineAreaTotalCm2 - item.optimizedAreaTotalCm2),
@@ -342,10 +597,10 @@ export function generateBatchCsv(
     settings.decisionMode,
     '',
     `"${batch.reusableUnitsUsed} reusable / ${batch.newUnitsUsed} new"`,
+    batch.fulfilledOrders,
     '',
     '',
-    '',
-    '',
+    batch.unfulfilledOrders,
     Math.round(batch.totalBaselineAreaCm2),
     Math.round(batch.totalOptimizedAreaCm2),
     Math.round(batch.areaSavedCm2),
@@ -371,7 +626,7 @@ export function generateBatchSummaryText(
     `==================================================================`,
     `Optimization Mode: ${modeLabels[settings.decisionMode]}`,
     `Prefer Reusable Packaging: ${settings.preferReusable ? 'Yes' : 'No'}`,
-    `Total Orders Planned: ${batch.totalOrders.toLocaleString()}`,
+    `Total Orders Planned: ${batch.totalOrders.toLocaleString()} (${batch.fulfilledOrders.toLocaleString()} fulfilled, ${batch.unfulfilledOrders.toLocaleString()} unfulfilled)`,
     `Packaging Mix: ${batch.reusableUnitsUsed} reusable units, ${batch.newUnitsUsed} new units`,
     `Estimated Cardboard Area Saved: ${formatArea(batch.areaSavedCm2)} (${batch.areaSavedPct.toFixed(1)}%)`,
     `Estimated Cardboard Mass Saved: ${formatMass(batch.massSavedG)} (${batch.massSavedPct.toFixed(1)}%)`,
@@ -385,10 +640,15 @@ export function generateBatchSummaryText(
         SECURITY_LIMITS.MAX_NAME_LENGTH
       );
       const reuseTag = item.primaryBox?.box.isReusable ? ' [Reusable]' : '';
-      const fallbackNote = item.fallbackBox
-        ? ` (+ ${item.fallbackQty} in fallback: ${sanitizeText(item.fallbackBox.box.name, SECURITY_LIMITS.MAX_NAME_LENGTH)})`
-        : '';
-      return `- ${prodName} × ${item.input.orderQty}: ${boxName}${reuseTag}${fallbackNote} | Saved ${formatArea(item.baselineAreaTotalCm2 - item.optimizedAreaTotalCm2)}`;
+      const fallbackNote =
+        item.fallbackAllocations.length > 0
+          ? ` (+ ${item.fallbackAllocations
+              .map((fa) => `${fa.qty} in ${sanitizeText(fa.box.box.name, SECURITY_LIMITS.MAX_NAME_LENGTH)}`)
+              .join(', ')})`
+          : '';
+      const unfulfilledNote =
+        item.unfulfilledQty > 0 ? ` [${item.unfulfilledQty} unfulfilled]` : '';
+      return `- ${prodName} × ${item.input.orderQty}: ${boxName}${reuseTag}${fallbackNote}${unfulfilledNote} | Saved ${formatArea(item.baselineAreaTotalCm2 - item.optimizedAreaTotalCm2)}`;
     }),
     ``,
     `Assumptions & Environmental Transparency:`,

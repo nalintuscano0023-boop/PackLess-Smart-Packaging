@@ -134,9 +134,9 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
           (item.primaryBox &&
             item.fulfilledByPrimaryQty > 0 &&
             item.primaryBox.box.availableQty !== null) ||
-          (item.fallbackBox &&
-            item.fallbackQty > 0 &&
-            item.fallbackBox.box.availableQty !== null)
+          item.fallbackAllocations.some(
+            (fa) => fa.qty > 0 && fa.box.box.availableQty !== null
+          )
       ),
     [batchResult]
   );
@@ -151,12 +151,14 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
           qty: item.fulfilledByPrimaryQty,
         });
       }
-      if (item.fallbackBox && item.fallbackQty > 0 && item.fallbackBox.box.availableQty !== null) {
-        deductions.push({
-          boxId: item.fallbackBox.box.id,
-          boxName: item.fallbackBox.box.name,
-          qty: item.fallbackQty,
-        });
+      for (const fa of item.fallbackAllocations) {
+        if (fa.qty > 0 && fa.box.box.availableQty !== null) {
+          deductions.push({
+            boxId: fa.box.box.id,
+            boxName: fa.box.box.name,
+            qty: fa.qty,
+          });
+        }
       }
     }
     if (deductions.length === 0) return;
@@ -260,6 +262,14 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   Simulated estimates across {batchResult.items.length} products ·{' '}
+                  {batchResult.fulfilledOrders.toLocaleString()} fulfilled
+                  {batchResult.unfulfilledOrders > 0 && (
+                    <span className="font-semibold text-[var(--rose-text)]">
+                      {' '}
+                      ({batchResult.unfulfilledOrders.toLocaleString()} unfulfilled)
+                    </span>
+                  )}{' '}
+                  ·{' '}
                   <span className="font-medium text-[var(--brand-text)]">
                     {batchResult.reusableUnitsUsed} reusable
                   </span>{' '}
@@ -372,7 +382,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                       <span className="font-mono font-bold text-[var(--rose-text)]">
                         {sh.shortfallQty} units
                       </span>{' '}
-                      (needed {sh.requiredQty}, {sh.availableQty} available).
+                      (requested {sh.requiredQty}, initial stock {sh.initialStockQty}, consumed {sh.consumedQty}, remaining {sh.remainingQty}).
                     </div>
                     {sh.alternativeBox ? (
                       <div className="text-[var(--brand-text)] font-medium">
@@ -536,9 +546,16 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                         ) : (
                           <div className="text-[var(--amber-text)]">
                             {item.fulfilledByPrimaryQty} primary
-                            {item.fallbackBox
-                              ? ` + ${item.fallbackQty} in ${item.fallbackBox.box.name}`
-                              : ` (${item.shortfallQty} short)`}
+                            {item.fallbackAllocations.length > 0 &&
+                              item.fallbackAllocations.map(
+                                (fa) => ` + ${fa.qty} in ${fa.box.box.name}`
+                              )}
+                            {item.unfulfilledQty > 0 && (
+                              <span className="text-[var(--rose-text)] font-semibold">
+                                {' '}
+                                ({item.unfulfilledQty} unfulfilled)
+                              </span>
+                            )}
                           </div>
                         )}
                       </td>

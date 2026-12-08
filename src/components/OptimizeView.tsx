@@ -556,12 +556,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         qty: repeatItem.fulfilledByPrimaryQty,
       });
     }
-    if (repeatItem.fallbackBox && repeatItem.fallbackQty > 0 && repeatItem.fallbackBox.box.availableQty !== null) {
-      deductions.push({
-        boxId: repeatItem.fallbackBox.box.id,
-        boxName: repeatItem.fallbackBox.box.name,
-        qty: repeatItem.fallbackQty,
-      });
+    for (const fa of repeatItem.fallbackAllocations) {
+      if (fa.qty > 0 && fa.box.box.availableQty !== null) {
+        deductions.push({
+          boxId: fa.box.box.id,
+          boxName: fa.box.box.name,
+          qty: fa.qty,
+        });
+      }
     }
     if (deductions.length === 0) return;
 

@@ -285,12 +285,31 @@ export interface BatchItemInput {
 export interface InventoryShortageInfo {
   boxId: string;
   boxName: string;
+  initialStockQty: number;
   requiredQty: number;
   availableQty: number;
+  consumedQty: number;
+  remainingQty: number;
   shortfallQty: number;
+  unfulfilledAfterFallbackQty: number;
   alternativeBox: BoxEvaluation | null;
   additionalAreaPerUnitCm2: number;
   additionalMassPerUnitG: number;
+}
+
+export interface BatchFallbackAllocation {
+  box: BoxEvaluation;
+  qty: number;
+}
+
+export interface BatchBoxInventorySummary {
+  boxId: string;
+  boxName: string;
+  initialQty: number | null;
+  consumedQty: number;
+  remainingQty: number | null;
+  requestedAsPrimaryQty: number;
+  shortfallQty: number;
 }
 
 export interface BatchItemResult {
@@ -301,6 +320,8 @@ export interface BatchItemResult {
   shortfallQty: number;
   fallbackBox: BoxEvaluation | null;
   fallbackQty: number;
+  fallbackAllocations: BatchFallbackAllocation[];
+  unfulfilledQty: number;
   reusableUnitsUsed: number;
   newUnitsUsed: number;
   baselineAreaTotalCm2: number;
@@ -330,7 +351,11 @@ export interface BatchOptimizationResult {
   items: BatchItemResult[];
   groups: ProductGroup[];
   shortages: InventoryShortageInfo[];
+  boxInventorySummary: BatchBoxInventorySummary[];
   totalOrders: number;
+  fulfilledOrders: number;
+  unfulfilledOrders: number;
+  invalidItemCount: number;
   reusableUnitsUsed: number;
   newUnitsUsed: number;
   totalBaselineAreaCm2: number;
