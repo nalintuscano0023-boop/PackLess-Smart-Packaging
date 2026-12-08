@@ -12,6 +12,7 @@ import {
   sanitizeExportFilename,
   sanitizePhotoDataUrl,
   sanitizeSavedOptimization,
+  sanitizeSavedProduct,
   sanitizeSettings,
   sanitizeSimulationCounts,
   sanitizeText,
@@ -350,8 +351,38 @@ describe('PackLess Security & Input Hardening', () => {
     ).toBeNull();
 
     expect(sanitizeDemoPhotoPath('/demo-boxes/small-box.png')).toBe('/demo-boxes/small-box.png');
+    expect(sanitizeDemoPhotoPath('/demo-products/shoes.png')).toBe('/demo-products/shoes.png');
     expect(sanitizeDemoPhotoPath('/demo-boxes/../secret.png')).toBeNull();
+    expect(sanitizeDemoPhotoPath('/demo-products/../secret.png')).toBeNull();
     expect(sanitizeDemoPhotoPath('https://evil.example/box.png')).toBeNull();
     expect(sanitizeDemoPhotoPath('/demo-boxes/bad.svg')).toBeNull();
+
+    const savedDemoProd = sanitizeSavedProduct({
+      id: 'prod-123',
+      name: 'Water Bottle (Demo)',
+      length: 22,
+      width: 8,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 0.45,
+      weightUnit: 'kg',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: false,
+      hasPhoto: true,
+      photoAssetPath: '/demo-products/water-bottle.png',
+    });
+    expect(savedDemoProd?.hasPhoto).toBe(true);
+    expect(savedDemoProd?.photoAssetPath).toBe('/demo-products/water-bottle.png');
+
+    const demoAlloc = sanitizeAllocationRecord({
+      id: 'alloc-demo',
+      createdAt: '2026-12-08T10:00:00.000Z',
+      summary: 'Demo Bottle Run',
+      orderCount: 5,
+      deductions: [{ boxId: 'demo-box-medium', boxName: 'Demo Medium Box', qty: 5 }],
+      sourceInventory: 'demo',
+    });
+    expect(demoAlloc?.sourceInventory).toBe('demo');
   });
 });

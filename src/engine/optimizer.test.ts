@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { optimizePackaging, runWhatIfSimulation } from './optimizer';
+import {
+  applyAllocationDeductions,
+  optimizePackaging,
+  restoreAllocationDeductions,
+  runWhatIfSimulation,
+} from './optimizer';
 import { runBatchOptimization } from './batchOptimizer';
 import { calculateImpactTrends, calculateMultiOrderImpact } from './impact';
 import {
@@ -786,5 +791,53 @@ describe('PackLess Optimization Engine', () => {
     expect(recPhone.recommended?.box.id).toBe('demo-box-small');
     expect(recBottle.comparison?.cardboardMassSavedPct).toBeGreaterThan(50);
     expect(recPhone.comparison?.cardboardMassSavedPct).toBeGreaterThan(75);
+  });
+
+  it('safely deducts and restores demo vs library inventories and clamps negative/invalid allocations', () => {
+    const demoPool = DEMO_BOX_PRESETS.map((p) => ({ ...p.box }));
+    const initialStarter = STARTER_BOXES.map((b) => ({ ...b }));
+
+    // Deduct from demo-box-medium + attempt over-deduct + invalid ID + negative qty
+    const res = applyAllocationDeductions(demoPool, [
+      { boxId: 'demo-box-medium', boxName: 'Demo Medium Box', qty: 20 },
+      { boxId: 'demo-box-small', boxName: 'Demo Small Box', qty: 9999 }, // only 120 in stock -> clamp to 120
+      { boxId: 'nonexistent-box', boxName: 'Ghost', qty: 5 },
+      { boxId: 'demo-box-large', boxName: 'Demo Large Box', qty: -3 },
+    ]);
+
+    expect(res.appliedDeductions).toHaveLength(2);
+    expect(res.updatedBoxes.find((b) => b.id === 'demo-box-medium')?.availableQty).toBe(130);
+    expect(res.updatedBoxes.find((b) => b.id === 'demo-box-small')?.availableQty).toBe(0);
+    expect(res.updatedBoxes.find((b) => b.id === 'demo-box-large')?.availableQty).toBe(80);
+    expect(res.skippedCount).toBe(2);
+
+    // Undo restores exact applied deductions
+    const restoredDemo = restoreAllocationDeductions(res.updatedBoxes, res.appliedDeductions);
+    expect(restoredDemo.find((b) => b.id === 'demo-box-medium')?.availableQty).toBe(150);
+    expect(restoredDemo.find((b) => b.id === 'demo-box-small')?.availableQty).toBe(120);
+
+    // Starter boxes remain completely separate and unaffected
+    const starterRes = applyAllocationDeductions(initialStarter, [
+      { boxId: 'box-standard-md', boxName: 'Standard Retail Carton M', qty: 10 },
+    ]);
+    expect(starterRes.updatedBoxes.find((b) => b.id === 'box-standard-md')?.availableQty).toBe(300);
+  });
+
+  it('ranks closest unsuitable boxes first by smallest dimensional deficit when no box fits', () => {
+    const shoes = SAMPLE_SCENARIOS.find((s) => s.id === 'shoes')!.product; // 35x24x14 (needs 36x25x15)
+    const demoBoxesWithoutLarge = DEMO_BOX_PRESETS.filter((p) => p.id !== 'demo-box-large').map(
+      (p) => ({ ...p.box })
+    );
+
+    const res = optimizePackaging(shoes, demoBoxesWithoutLarge, DEFAULT_SETTINGS);
+    expect(res.recommended).toBeNull();
+    expect(res.evaluations).toHaveLength(2);
+    // Medium (34x24x16) is much closer (deficit 3cm total) than Small (20x15x12)
+    expect(res.evaluations[0].box.id).toBe('demo-box-medium');
+    expect(res.evaluations[1].box.id).toBe('demo-box-small');
+    expect(res.evaluations[0].closestDeficitMm).toBeLessThan(
+      res.evaluations[1].closestDeficitMm ?? Infinity
+    );
+    expect(res.evaluations[0].bestOrientation).toBeDefined();
   });
 });

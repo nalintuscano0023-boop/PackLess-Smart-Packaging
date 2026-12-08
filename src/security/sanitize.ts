@@ -159,6 +159,8 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
       ? (raw.category as ProductSpec['category'])
       : undefined;
 
+  const sanitizedAssetPath = sanitizeDemoPhotoPath(raw.photoAssetPath);
+
   return {
     name,
     length: Math.min(length, SECURITY_LIMITS.MAX_DIM_MM),
@@ -171,7 +173,8 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
     allowRotation: raw.allowRotation !== false,
     keepUpright: Boolean(raw.keepUpright),
     ...(category ? { category } : {}),
-    ...(raw.hasPhoto ? { hasPhoto: true } : {}),
+    ...(raw.hasPhoto || sanitizedAssetPath ? { hasPhoto: true } : {}),
+    ...(sanitizedAssetPath ? { photoAssetPath: sanitizedAssetPath } : {}),
   };
 }
 
@@ -241,7 +244,7 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
   };
 }
 
-const SAFE_DEMO_PHOTO_PATH_RE = /^\/demo-boxes\/[a-z0-9-]+\.png$/;
+const SAFE_DEMO_PHOTO_PATH_RE = /^\/demo-(?:boxes|products)\/[a-z0-9-]+\.png$/;
 
 export function sanitizeDemoPhotoPath(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -448,6 +451,9 @@ export function sanitizeAllocationRecord(raw: unknown): AllocationRecord | null 
       finiteInRange(raw.orderCount, 1, SECURITY_LIMITS.MAX_QUANTITY, 1)
     ),
     deductions,
+    ...(raw.sourceInventory === 'demo' || raw.sourceInventory === 'library'
+      ? { sourceInventory: raw.sourceInventory }
+      : {}),
   };
 }
 

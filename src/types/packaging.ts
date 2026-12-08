@@ -29,6 +29,7 @@ export interface ProductSpec {
   keepUpright: boolean;
   category?: ProductCategoryId;
   hasPhoto?: boolean;
+  photoAssetPath?: string;
 }
 
 export type DecisionMode = 'balanced' | 'material-savings' | 'max-protection';
@@ -179,6 +180,7 @@ export interface BoxEvaluation {
   unfilledVoidVolumeCm3?: number;
   spaceUtilizationPct?: number;
   packedUtilizationPct?: number;
+  closestDeficitMm?: number;
   warnings: string[];
 }
 
@@ -249,6 +251,7 @@ export interface AllocationRecord {
   summary: string;
   orderCount: number;
   deductions: AllocationDeduction[];
+  sourceInventory?: 'demo' | 'library';
 }
 
 export interface OptimizationResult {

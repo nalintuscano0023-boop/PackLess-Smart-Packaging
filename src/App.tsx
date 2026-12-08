@@ -34,6 +34,7 @@ import {
   saveUserPreferences,
 } from './storage/localStore';
 import { sanitizeDemoPhotoPath } from './security/sanitize';
+import { applyAllocationDeductions, restoreAllocationDeductions } from './engine/optimizer';
 import { OverviewView } from './components/OverviewView';
 import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
 import { ImpactReportView } from './components/ImpactReportView';
@@ -153,38 +154,46 @@ export function App() {
   }, []);
 
   const handleConfirmAllocation = (record: AllocationRecord) => {
-    const deductionMap = new Map<string, number>();
-    for (const d of record.deductions) {
-      deductionMap.set(d.boxId, (deductionMap.get(d.boxId) ?? 0) + d.qty);
+    const demoIdSet = new Set(demoBoxes.map((b) => b.id));
+    const regularIdSet = new Set(boxes.map((b) => b.id));
+    const targetsDemoPool =
+      isDemoMode ||
+      record.deductions.some((d) => demoIdSet.has(d.boxId) && !regularIdSet.has(d.boxId));
+
+    if (targetsDemoPool) {
+      const result = applyAllocationDeductions(demoBoxes, record.deductions);
+      if (result.appliedDeductions.length === 0) return;
+      setDemoBoxes(result.updatedBoxes);
+      setAllocations((prev) => [
+        { ...record, deductions: result.appliedDeductions, sourceInventory: 'demo' },
+        ...prev,
+      ]);
+      return;
     }
-    const basePool = isDemoMode ? STARTER_BOXES : boxes;
-    setBoxes(
-      basePool.map((b) => {
-        const deduct = deductionMap.get(b.id);
-        if (!deduct || b.availableQty === null) return b;
-        return { ...b, availableQty: Math.max(0, b.availableQty - deduct) };
-      })
-    );
-    if (isDemoMode) {
-      setIsDemoMode(false);
-    }
-    setAllocations((prev) => [record, ...prev]);
+
+    const result = applyAllocationDeductions(boxes, record.deductions);
+    if (result.appliedDeductions.length === 0) return;
+    setBoxes(result.updatedBoxes);
+    setAllocations((prev) => [
+      { ...record, deductions: result.appliedDeductions, sourceInventory: 'library' },
+      ...prev,
+    ]);
   };
 
   const handleUndoAllocation = (allocationId: string) => {
     const target = allocations.find((a) => a.id === allocationId);
     if (!target) return;
-    const restoreMap = new Map<string, number>();
-    for (const d of target.deductions) {
-      restoreMap.set(d.boxId, (restoreMap.get(d.boxId) ?? 0) + d.qty);
+
+    const demoIdSet = new Set(demoBoxes.map((b) => b.id));
+    const wasDemoAllocation =
+      target.sourceInventory === 'demo' ||
+      (!target.sourceInventory && target.deductions.some((d) => demoIdSet.has(d.boxId)));
+
+    if (wasDemoAllocation) {
+      setDemoBoxes((prev) => restoreAllocationDeductions(prev, target.deductions));
+    } else {
+      setBoxes((prev) => restoreAllocationDeductions(prev, target.deductions));
     }
-    setBoxes((prev) =>
-      prev.map((b) => {
-        const restore = restoreMap.get(b.id);
-        if (!restore || b.availableQty === null) return b;
-        return { ...b, availableQty: b.availableQty + restore };
-      })
-    );
     setAllocations((prev) => prev.filter((a) => a.id !== allocationId));
   };
 
@@ -316,6 +325,7 @@ export function App() {
       keepUpright: item.keepUpright,
       ...(item.category ? { category: item.category } : {}),
       ...(item.hasPhoto ? { hasPhoto: item.hasPhoto } : {}),
+      ...(item.photoAssetPath ? { photoAssetPath: item.photoAssetPath } : {}),
     });
     setBaselineBoxId(
       boxes.some((b) => b.id === item.preferredBaselineBoxId)
@@ -463,6 +473,13 @@ export function App() {
             onChangeSubTab={setOptimizeSubTab}
             isDemoMode={isDemoMode}
             onLoadDemoScenario={handleLoadScenario}
+            onSelectDemoProduct={(scenario) => {
+              setSelectedProductId('');
+              setProduct({ ...scenario.product });
+              if (isDemoMode && demoBoxes.some((b) => b.id === scenario.suggestedBaselineBoxId)) {
+                setBaselineBoxId(scenario.suggestedBaselineBoxId);
+              }
+            }}
             onResetDemo={handleStartDemo}
             onExitDemo={handleExitDemo}
             product={product}

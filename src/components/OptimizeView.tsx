@@ -80,6 +80,7 @@ interface OptimizeViewProps {
   onChangeSubTab: (tab: OptimizeSubTab) => void;
   isDemoMode: boolean;
   onLoadDemoScenario: (scenario: SampleProductScenario) => void;
+  onSelectDemoProduct?: (scenario: SampleProductScenario) => void;
   onResetDemo: () => void;
   onExitDemo: () => void;
   product: ProductSpec;
@@ -147,6 +148,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onChangeSubTab,
   isDemoMode,
   onLoadDemoScenario: _onLoadDemoScenario,
+  onSelectDemoProduct,
   onResetDemo,
   onExitDemo,
   product,
@@ -235,7 +237,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     );
   }, [product.name, selectedProductId, sortedSavedProducts]);
 
-  const activeProductPhoto = productPhotoUrl ?? activeDemoScenario?.imagePath ?? null;
+  const isSavedProductActive = Boolean(
+    selectedProductId && savedProducts.some((p) => p.id === selectedProductId)
+  );
+
+  const activeProductPhoto =
+    productPhotoUrl ?? product.photoAssetPath ?? activeDemoScenario?.imagePath ?? null;
 
   const handleSelectDemoProduct = (sc: SampleProductScenario) => {
     setJustSavedOpt(false);
@@ -247,9 +254,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setProductPhotoSuggestion(null);
     setProductPhotoError(null);
     setOrderQty(1);
-    onChangeProduct({ ...sc.product, hasPhoto: true });
-    if (isDemoMode && boxes.some((b) => b.id === sc.suggestedBaselineBoxId)) {
-      onChangeBaselineBoxId(sc.suggestedBaselineBoxId);
+    if (onSelectDemoProduct) {
+      onSelectDemoProduct(sc);
+    } else {
+      onNewBlankProduct();
+      onChangeProduct({ ...sc.product, hasPhoto: true, photoAssetPath: sc.imagePath });
+      if (isDemoMode && boxes.some((b) => b.id === sc.suggestedBaselineBoxId)) {
+        onChangeBaselineBoxId(sc.suggestedBaselineBoxId);
+      }
     }
   };
 
@@ -274,6 +286,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         name: nextName,
         category: suggestion.category,
         hasPhoto: true,
+        photoAssetPath: undefined,
         ...(!product.name.trim()
           ? {
               fragile: suggestion.suggestedFragile,
@@ -296,8 +309,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setProductPhotoError(null);
     if (productFileRef.current) productFileRef.current.value = '';
     if (productCameraRef.current) productCameraRef.current.value = '';
-    if (product.hasPhoto) {
-      onChangeProduct({ ...product, hasPhoto: false });
+    if (product.hasPhoto || product.photoAssetPath) {
+      onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
     }
   };
 
@@ -425,18 +438,26 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const handleSaveCurrentProduct = () => {
     if (liveValidationErrors.length > 0) return;
     const now = new Date().toISOString();
-    const id = selectedProductId || `prod-${Date.now()}`;
-    onSaveProduct(
-      {
-        ...product,
-        id,
-        hasPhoto: Boolean(productPhotoUrl),
-        preferredBaselineBoxId: baselineBoxId,
-        defaultOrderQty: Math.max(1, orderQty),
-        updatedAt: now,
-      },
-      productPhotoUrl
-    );
+    // Only update an existing saved product when it is actively selected (not when saving a demo/fresh product)
+    const id = isSavedProductActive ? selectedProductId : `prod-${Date.now()}`;
+    const uploadedDataUrl =
+      productPhotoUrl && productPhotoUrl.startsWith('data:image/') ? productPhotoUrl : null;
+    const presetAssetPath = uploadedDataUrl
+      ? undefined
+      : (product.photoAssetPath ?? activeDemoScenario?.imagePath ?? undefined);
+    const hasAnyPhoto = Boolean(uploadedDataUrl || presetAssetPath);
+
+    const savedPayload: SavedProduct = {
+      ...product,
+      id,
+      hasPhoto: hasAnyPhoto,
+      ...(presetAssetPath ? { photoAssetPath: presetAssetPath } : { photoAssetPath: undefined }),
+      preferredBaselineBoxId: baselineBoxId,
+      defaultOrderQty: Math.max(1, orderQty),
+      updatedAt: now,
+    };
+
+    onSaveProduct(savedPayload, uploadedDataUrl ?? (presetAssetPath ? undefined : null));
     setJustSavedProduct(true);
   };
 
@@ -779,14 +800,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              handleClearProductPhoto();
-                              if (activeDemoScenario) {
-                                onChangeProduct({
-                                  ...product,
-                                  name: product.name.replace(/\s*\(Demo\)$/i, ''),
-                                  hasPhoto: false,
-                                });
-                              }
+                              setProductPhotoUrl(null);
+                              setProductPhotoSuggestion(null);
+                              setProductPhotoError(null);
+                              if (productFileRef.current) productFileRef.current.value = '';
+                              if (productCameraRef.current) productCameraRef.current.value = '';
+                              onChangeProduct({
+                                ...product,
+                                ...(activeDemoScenario
+                                  ? { name: product.name.replace(/\s*\(Demo\)$/i, '') }
+                                  : {}),
+                                hasPhoto: false,
+                                photoAssetPath: undefined,
+                              });
                             }}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
                           >
@@ -940,9 +966,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {sortedSavedProducts.slice(0, 3).map((item) => {
+                      {sortedSavedProducts.slice(0, 3).map((item) => {
                       const activeSaved = selectedProductId === item.id;
-                      const thumb = boxPhotos[item.id];
+                      const thumb = boxPhotos[item.id] ?? item.photoAssetPath;
                       return (
                         <button
                           key={item.id}
@@ -1807,16 +1833,29 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     <div className="font-semibold text-[var(--text-primary)]">
                       Closest boxes tested (not suitable — cannot safely protect product):
                     </div>
-                    <ul className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                      {[...result.evaluations]
-                        .reverse()
+                    <ul className="space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+                      {result.evaluations
+                        .filter((ev) => ev.status === 'rejected')
                         .slice(0, 3)
                         .map((ev) => (
-                          <li key={ev.box.id} className="flex flex-col sm:flex-row sm:justify-between gap-0.5">
-                            <span className="font-medium text-[var(--text-primary)]">
-                              {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
-                            </span>
-                            <span className="text-[var(--rose-text)]">{ev.rejectionReason}</span>
+                          <li
+                            key={ev.box.id}
+                            className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 space-y-0.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
+                              </span>
+                              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)]">
+                                Unsuitable
+                              </span>
+                            </div>
+                            <div className="text-[var(--rose-text)]">{ev.rejectionReason}</div>
+                            {ev.bestOrientation && (
+                              <div className="text-[10px] text-[var(--text-secondary)]">
+                                Closest tested orientation: {ev.bestOrientation.orientationLabel}
+                              </div>
+                            )}
                           </li>
                         ))}
                     </ul>

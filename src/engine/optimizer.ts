@@ -1,4 +1,5 @@
 import {
+  AllocationDeduction,
   BoxEvaluation,
   BoxOption,
   DimensionsMm,
@@ -293,7 +294,9 @@ export function evaluateBox(
   }> = [];
 
   let closestShortfall = Infinity;
+  let closestDeficitSum = Infinity;
   let closestShortfallDesc = '';
+  let closestOrientation: OrientedProduct = orientations[0];
 
   for (const orient of orientations) {
     const reqL = orient.dimsMm.length + totalRequiredClearancePerAxis;
@@ -330,9 +333,15 @@ export function evaluateBox(
       if (diffW < -EPSILON) deficits.push({ axis: 'width', deficitMm: -diffW });
       if (diffH < -EPSILON) deficits.push({ axis: 'height', deficitMm: -diffH });
 
+      const deficitSum = deficits.reduce((acc, d) => acc + d.deficitMm, 0);
       const maxDeficit = Math.max(...deficits.map((d) => d.deficitMm));
-      if (maxDeficit < closestShortfall) {
+      if (
+        deficitSum < closestDeficitSum - EPSILON ||
+        (Math.abs(deficitSum - closestDeficitSum) <= EPSILON && maxDeficit < closestShortfall)
+      ) {
+        closestDeficitSum = deficitSum;
         closestShortfall = maxDeficit;
+        closestOrientation = orient;
         const unit = product.dimensionUnit;
         closestShortfallDesc = deficits
           .map((d) => `${d.axis} short by ${formatDim(d.deficitMm, unit)} ${unit}`)
@@ -363,6 +372,10 @@ export function evaluateBox(
       externalSurfaceAreaCm2,
       estimatedCardboardMassG,
       status: 'rejected',
+      bestOrientation: closestOrientation,
+      closestDeficitMm: Number.isFinite(closestDeficitSum)
+        ? Math.round(closestDeficitSum * 100) / 100
+        : undefined,
       rejectionReason: `${reasonPrefix} ${closestShortfallDesc}.`,
       warnings,
     };
@@ -1088,7 +1101,25 @@ export function optimizePackaging(
     }
   }
 
-  rejected.sort((a, b) => a.internalVolumeCm3 - b.internalVolumeCm3);
+  const requiredEnvelopeVolCm3 = calcVolumeCm3(requiredEnvelopeMm);
+  const rejectedRankTier = (ev: BoxEvaluation): number => {
+    if (ev.rejectionReason?.includes('Invalid')) return 3;
+    const cond = ev.box.condition ?? 'good';
+    if (cond === 'damaged' || cond === 'contaminated') return 2;
+    if (ev.rejectionReason?.includes('Out of stock')) return 1;
+    return 0;
+  };
+  rejected.sort((a, b) => {
+    const tierDiff = rejectedRankTier(a) - rejectedRankTier(b);
+    if (tierDiff !== 0) return tierDiff;
+    const defA = a.closestDeficitMm ?? 0;
+    const defB = b.closestDeficitMm ?? 0;
+    if (Math.abs(defA - defB) > 0.5) return defA - defB;
+    return (
+      Math.abs(a.internalVolumeCm3 - requiredEnvelopeVolCm3) -
+      Math.abs(b.internalVolumeCm3 - requiredEnvelopeVolCm3)
+    );
+  });
 
   let recommended: BoxEvaluation | null = null;
   if (suitable.length > 0) {
@@ -1286,4 +1317,84 @@ export function evaluatePackagingWorkflow(
     errorMessage: null,
     optimization: primary,
   };
+}
+
+export interface AllocationApplyResult {
+  updatedBoxes: BoxOption[];
+  appliedDeductions: AllocationDeduction[];
+  skippedCount: number;
+}
+
+/**
+ * Safely applies inventory deductions to a target box pool (demo or regular inventory)
+ * without allowing negative quantities or mutating mismatched box IDs.
+ */
+export function applyAllocationDeductions(
+  pool: BoxOption[],
+  deductions: AllocationDeduction[]
+): AllocationApplyResult {
+  const requestedById = new Map<string, number>();
+  let skippedCount = 0;
+
+  for (const d of deductions) {
+    const qty = typeof d.qty === 'number' && Number.isFinite(d.qty) ? Math.floor(d.qty) : 0;
+    if (!d.boxId || qty <= 0) {
+      skippedCount += 1;
+      continue;
+    }
+    requestedById.set(d.boxId, (requestedById.get(d.boxId) ?? 0) + qty);
+  }
+
+  const appliedDeductions: AllocationDeduction[] = [];
+  const boxIdSet = new Set(pool.map((b) => b.id));
+  for (const [id] of requestedById.entries()) {
+    if (!boxIdSet.has(id)) skippedCount += 1;
+  }
+
+  const updatedBoxes = pool.map((b) => {
+    const reqQty = requestedById.get(b.id);
+    if (!reqQty) return b;
+    if (b.availableQty === null) {
+      skippedCount += 1;
+      return b;
+    }
+    const safeAvailable = Math.max(0, Math.floor(b.availableQty));
+    const actualDeducted = Math.min(safeAvailable, reqQty);
+    if (actualDeducted <= 0) {
+      skippedCount += 1;
+      return b;
+    }
+    appliedDeductions.push({
+      boxId: b.id,
+      boxName: b.name,
+      qty: actualDeducted,
+    });
+    return {
+      ...b,
+      availableQty: safeAvailable - actualDeducted,
+    };
+  });
+
+  return { updatedBoxes, appliedDeductions, skippedCount };
+}
+
+/**
+ * Restores previously applied allocation deductions cleanly onto the owning box pool.
+ */
+export function restoreAllocationDeductions(
+  pool: BoxOption[],
+  deductions: AllocationDeduction[]
+): BoxOption[] {
+  const restoreMap = new Map<string, number>();
+  for (const d of deductions) {
+    const qty = typeof d.qty === 'number' && Number.isFinite(d.qty) ? Math.floor(d.qty) : 0;
+    if (d.boxId && qty > 0) {
+      restoreMap.set(d.boxId, (restoreMap.get(d.boxId) ?? 0) + qty);
+    }
+  }
+  return pool.map((b) => {
+    const restore = restoreMap.get(b.id);
+    if (!restore || b.availableQty === null) return b;
+    return { ...b, availableQty: Math.max(0, Math.floor(b.availableQty)) + restore };
+  });
 }
