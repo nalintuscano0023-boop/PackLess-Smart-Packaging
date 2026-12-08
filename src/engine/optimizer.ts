@@ -605,21 +605,52 @@ function buildExplanation(
 
 /**
  * Selects up to 3 distinct, non-duplicate Smart Alternatives:
- * 1. Best Material Efficiency (or Reuse-First match)
- * 2. Best Product Protection
- * 3. Best Available Inventory Option
+ * - When suitable options exist: Material Efficiency, Product Protection, Available Inventory.
+ * - When no box fits: Closest unsuitable candidates ranked by actual dimension deficit and fit checks.
  */
 export function buildSmartAlternatives(
   suitable: BoxEvaluation[],
   recommended: BoxEvaluation | null,
   product: ProductSpec,
-  orderQty = 1
+  orderQty = 1,
+  rejected: BoxEvaluation[] = [],
+  minimumNeededInternalMm?: DimensionsMm
 ): SmartAlternative[] {
-  if (suitable.length === 0 || !recommended) return [];
+  const unit = product.dimensionUnit;
+
+  if (suitable.length === 0 || !recommended) {
+    const validRejected = rejected.filter(
+      (ev) => !ev.rejectionReason?.includes('Invalid') && ev.internalVolumeCm3 > 0
+    );
+    const minReqText = minimumNeededInternalMm
+      ? `Minimum internal size required: ${formatDimsTriple(minimumNeededInternalMm, unit)}.`
+      : 'Not suitable — cannot safely fit or protect product.';
+
+    return validRejected.slice(0, 3).map((ev, idx) => {
+      const orientationNote = ev.bestOrientation
+        ? ` Closest tested orientation: ${ev.bestOrientation.orientationLabel}.`
+        : '';
+      const deficitNote =
+        typeof ev.closestDeficitMm === 'number' && ev.closestDeficitMm > 0
+          ? ` Total axis deficit: ${formatDim(ev.closestDeficitMm, unit)} ${unit}.`
+          : '';
+      return {
+        role: 'unsuitable-closest',
+        title:
+          idx === 0
+            ? 'Closest Available Box (Unsuitable)'
+            : `Alternative #${idx + 1} (Unsuitable)`,
+        evaluation: ev,
+        isReusableMatch: Boolean(ev.box.isReusable),
+        isUnsuitable: true,
+        reason: `${ev.rejectionReason ?? 'Box does not meet product fit or clearance.'}${orientationNote}`,
+        tradeOff: `Unsuitable — do not use as-is.${deficitNote} ${minReqText}`,
+      };
+    });
+  }
 
   const alternatives: SmartAlternative[] = [];
   const usedBoxIds = new Set<string>();
-  const unit = product.dimensionUnit;
 
   // 1. Best Material Efficiency (lowest cardboard mass/area, or top reusable pick)
   const efficiencySorted = [...suitable].sort(
@@ -1128,7 +1159,14 @@ export function optimizePackaging(
   }
 
   const orderedEvaluations = [...suitable, ...rejected];
-  const alternatives = buildSmartAlternatives(suitable, recommended, product, safeOrderQty);
+  const alternatives = buildSmartAlternatives(
+    suitable,
+    recommended,
+    product,
+    safeOrderQty,
+    rejected,
+    minimumNeededInternalMm
+  );
 
   let baseline: BoxEvaluation | null = null;
   if (baselineBoxId) {

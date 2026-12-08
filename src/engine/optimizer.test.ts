@@ -839,5 +839,19 @@ describe('PackLess Optimization Engine', () => {
       res.evaluations[1].closestDeficitMm ?? Infinity
     );
     expect(res.evaluations[0].bestOrientation).toBeDefined();
+
+    // buildSmartAlternatives() populates unsuitable-closest alternatives ranked by real deficit
+    expect(res.alternatives).toHaveLength(2);
+    expect(res.alternatives[0].role).toBe('unsuitable-closest');
+    expect(res.alternatives[0].isUnsuitable).toBe(true);
+    expect(res.alternatives[0].evaluation.box.id).toBe('demo-box-medium');
+    expect(res.alternatives[0].reason).toContain('short by');
+    expect(res.alternatives[0].tradeOff).toContain('Minimum internal size required');
+    expect(res.alternatives[1].evaluation.box.id).toBe('demo-box-small');
+
+    // Invalid inputs never produce misleading alternatives
+    const invalidRes = optimizePackaging({ ...shoes, length: 0 }, demoBoxesWithoutLarge, DEFAULT_SETTINGS);
+    expect(invalidRes.valid).toBe(false);
+    expect(invalidRes.alternatives).toEqual([]);
   });
 });

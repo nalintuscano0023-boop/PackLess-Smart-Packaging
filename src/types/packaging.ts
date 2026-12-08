@@ -200,7 +200,8 @@ export interface OptimizationComparison {
 export type SmartAlternativeRole =
   | 'material-efficiency'
   | 'product-protection'
-  | 'available-inventory';
+  | 'available-inventory'
+  | 'unsuitable-closest';
 
 export interface SmartAlternative {
   role: SmartAlternativeRole;
@@ -209,6 +210,7 @@ export interface SmartAlternative {
   reason: string;
   tradeOff: string;
   isReusableMatch: boolean;
+  isUnsuitable?: boolean;
 }
 
 export type SmartAlertCategory =

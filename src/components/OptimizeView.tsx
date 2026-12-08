@@ -1828,36 +1828,46 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <p className="text-sm text-[var(--amber-text)]">
                   {result.explanation[0]}
                 </p>
-                {result.evaluations.length > 0 && (
+                {(result.alternatives.some((a) => a.isUnsuitable) ||
+                  result.evaluations.some((ev) => ev.status === 'rejected')) && (
                   <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--amber-border)] p-3 space-y-1.5 text-xs">
                     <div className="font-semibold text-[var(--text-primary)]">
-                      Closest boxes tested (not suitable — cannot safely protect product):
+                      Closest boxes tested (unsuitable — cannot safely protect product):
                     </div>
                     <ul className="space-y-1.5 text-[11px] text-[var(--text-secondary)]">
-                      {result.evaluations
-                        .filter((ev) => ev.status === 'rejected')
-                        .slice(0, 3)
-                        .map((ev) => (
-                          <li
-                            key={ev.box.id}
-                            className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 space-y-0.5"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
-                              </span>
-                              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)]">
-                                Unsuitable
-                              </span>
-                            </div>
-                            <div className="text-[var(--rose-text)]">{ev.rejectionReason}</div>
-                            {ev.bestOrientation && (
-                              <div className="text-[10px] text-[var(--text-secondary)]">
-                                Closest tested orientation: {ev.bestOrientation.orientationLabel}
-                              </div>
-                            )}
-                          </li>
-                        ))}
+                      {(result.alternatives.some((a) => a.isUnsuitable)
+                        ? result.alternatives
+                            .filter((a) => a.isUnsuitable)
+                            .slice(0, 3)
+                            .map((alt) => ({
+                              ev: alt.evaluation,
+                              title: alt.title,
+                              reason: alt.reason,
+                            }))
+                        : result.evaluations
+                            .filter((ev) => ev.status === 'rejected')
+                            .slice(0, 3)
+                            .map((ev) => ({
+                              ev,
+                              title: 'Unsuitable',
+                              reason: ev.rejectionReason ?? 'Does not fit safely.',
+                            }))
+                      ).map(({ ev, title, reason }) => (
+                        <li
+                          key={ev.box.id}
+                          className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 space-y-0.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
+                            </span>
+                            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)]">
+                              {title}
+                            </span>
+                          </div>
+                          <div className="text-[var(--rose-text)]">{reason}</div>
+                        </li>
+                      ))}
                     </ul>
                   </div>
                 )}
@@ -2317,14 +2327,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </dl>
                   )}
 
-                  {submittedRun && result.valid && result.alternatives.length > 1 && (
+                  {submittedRun && result.valid && result.alternatives.length > 0 && (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {result.alternatives.map((alt) => (
                         <div
-                          key={alt.role}
-                          className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-1 text-xs"
+                          key={`${alt.role}-${alt.evaluation.box.id}`}
+                          className={`rounded-lg border p-3 space-y-1 text-xs ${
+                            alt.isUnsuitable
+                              ? 'border-[var(--rose-border)] bg-[var(--rose-bg)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)]'
+                          }`}
                         >
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--brand-text)]">
+                          <span
+                            className={`text-[10px] font-bold uppercase tracking-wider ${
+                              alt.isUnsuitable ? 'text-[var(--rose-text)]' : 'text-[var(--brand-text)]'
+                            }`}
+                          >
                             {alt.title}
                           </span>
                           <div className="font-semibold text-[var(--text-primary)]">
