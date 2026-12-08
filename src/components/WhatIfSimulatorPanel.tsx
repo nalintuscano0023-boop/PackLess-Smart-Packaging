@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FlaskConical,
   PackagePlus,
   RotateCcw,
@@ -78,6 +80,7 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
   );
   const [decisionMode, setDecisionMode] = useState<DecisionMode>(settings.decisionMode);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [showCalcDetails, setShowCalcDetails] = useState(false);
 
   const preset = MATERIAL_PRESETS[materialType];
 
@@ -175,9 +178,9 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
         </div>
 
         <p className="text-xs text-[var(--text-secondary)]">
-          Test hypothetical box dimensions, board material, clearance, and decision mode for{' '}
+          Try different box sizes or protection space for{' '}
           <strong className="text-[var(--text-primary)]">{product.name || 'your product'}</strong>{' '}
-          without altering your saved library.
+          without changing your saved boxes.
         </p>
 
         <div className="grid grid-cols-3 gap-2">
@@ -257,10 +260,10 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
         <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-[var(--text-primary)]">
-              Clearance ({product.fragile ? 'Fragile' : 'Standard'})
+              Protection Space ({product.fragile ? 'Fragile' : 'Standard'})
             </span>
             <span className="font-mono font-semibold text-[var(--brand-text)]">
-              {clearanceMm} mm ({formatDim(clearanceMm, unit)} {unit}/side)
+              {formatDim(clearanceMm, unit)} {unit}/side
             </span>
           </div>
           <input
@@ -319,11 +322,10 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-[var(--text-primary)]">
-                What-If Simulation Outcome
+                What-If Result
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
-                Live recalculation against {boxes.length} library options for{' '}
-                {orderQty} order{orderQty === 1 ? '' : 's'}
+                Compared against {boxes.length} saved boxes ({orderQty} {orderQty === 1 ? 'order' : 'orders'})
               </p>
             </div>
             {whatIfEval && (
@@ -342,8 +344,10 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Ranked #{sim.whatIfRank} of{' '}
-                    {sim.suitableCount} suitable
+                    <CheckCircle2 className="w-3.5 h-3.5" />{' '}
+                    {sim.whatIfRank === 1
+                      ? 'Best Match (#1)'
+                      : `Product Fits (#${sim.whatIfRank} of ${sim.suitableCount})`}
                   </>
                 )}
               </span>
@@ -352,49 +356,76 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
 
           {whatIfEval && (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
-                  <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard Area</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">Space Used</div>
                   <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
-                    {formatArea(whatIfEval.externalSurfaceAreaCm2)}
+                    {whatIfEval.status === 'rejected'
+                      ? 'Does Not Fit'
+                      : `${Math.round(whatIfEval.spaceUtilizationPct ?? 0)}%`}
                   </div>
                 </div>
                 <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
-                  <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard Mass</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">Estimated Material Used</div>
                   <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
                     {formatMass(whatIfEval.estimatedCardboardMassG)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
-                  <div className="text-[11px] text-[var(--text-secondary)]">Internal Volume</div>
-                  <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
-                    {formatVolume(whatIfEval.internalVolumeCm3)}
-                  </div>
-                </div>
                 <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
-                  <div className="text-[11px] text-[var(--brand-text)]">Savings vs. Baseline</div>
+                  <div className="text-[11px] text-[var(--brand-text)]">Estimated Material Saved</div>
                   <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
-                    {baselineEval ? `${areaSavedPct.toFixed(1)}%` : '—'}
+                    {baselineEval
+                      ? `${Math.round(areaSavedPct)}% ${areaSavedPct >= 0 ? 'less' : 'more'}`
+                      : '—'}
                   </div>
                 </div>
               </div>
 
               {whatIfEval.status === 'rejected' ? (
                 <div className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose-text)]">
-                  <strong>Rejected:</strong> {whatIfEval.rejectionReason}
+                  <strong>Does Not Fit:</strong> {whatIfEval.rejectionReason}
                 </div>
               ) : (
                 <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 text-xs text-[var(--text-primary)]">
-                  <strong>Fit &amp; Ranking Impact:</strong> Fits in{' '}
-                  <span className="font-semibold">
-                    {whatIfEval.bestOrientation?.orientationLabel}
-                  </span>{' '}
-                  with {whatIfEval.spaceUtilizationPct?.toFixed(0)}% product fill.{' '}
+                  Product fits cleanly.{' '}
                   {sim.whatIfRank === 1
-                    ? 'This hypothetical box outperforms all existing library boxes under the selected mode.'
-                    : `Existing box "${sim.simulatedResult.recommended?.box.name}" remains #1.`}
+                    ? 'This test size uses the best match for your selected goal.'
+                    : `"${sim.simulatedResult.recommended?.box.name}" is still the best match.`}
                 </div>
               )}
+
+              <div className="border-t border-[var(--border-default)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCalcDetails((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
+                >
+                  {showCalcDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  More details
+                </button>
+                {showCalcDetails && (
+                  <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-[var(--bg-surface-subtle)] rounded-lg border border-[var(--border-default)] p-3">
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
+                      <div className="font-mono font-semibold text-[var(--text-primary)]">
+                        {formatArea(whatIfEval.externalSurfaceAreaCm2)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Inside Volume</div>
+                      <div className="font-mono font-semibold text-[var(--text-primary)]">
+                        {formatVolume(whatIfEval.internalVolumeCm3)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Orientation</div>
+                      <div className="font-medium text-[var(--text-primary)]">
+                        {whatIfEval.bestOrientation?.orientationLabel ?? 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </>
           )}
         </section>

@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   BookmarkCheck,
   Boxes,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Copy,
   Download,
   FileText,
   FlaskConical,
@@ -15,7 +15,7 @@ import {
   Package,
   PackageCheck,
   PackagePlus,
-  Play,
+  Plus,
   Printer,
   Recycle,
   RotateCcw,
@@ -157,33 +157,113 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onUndoAllocation,
 }) => {
   const [orderQty, setOrderQty] = useState<number>(1);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
+  const [showQuickAddBox, setShowQuickAddBox] = useState(false);
+  const [newBoxName, setNewBoxName] = useState('');
+  const [newBoxL, setNewBoxL] = useState('');
+  const [newBoxW, setNewBoxW] = useState('');
+  const [newBoxH, setNewBoxH] = useState('');
+  const [newBoxUnit, setNewBoxUnit] = useState<DimensionUnit>(product.dimensionUnit);
+  const [quickAddError, setQuickAddError] = useState<string | null>(null);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [justSavedOpt, setJustSavedOpt] = useState(false);
   const [justSavedProduct, setJustSavedProduct] = useState(false);
   const [justAllocatedId, setJustAllocatedId] = useState<string | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
+  const resultSectionRef = React.useRef<HTMLDivElement | null>(null);
 
-  const result = useMemo(
-    () => optimizePackaging(product, boxes, settings, baselineBoxId || null, orderQty),
-    [product, boxes, settings, baselineBoxId, orderQty]
+  const activeBoxes = useMemo(
+    () => boxes.filter((b) => selectedBoxIds[b.id] !== false),
+    [boxes, selectedBoxIds]
   );
 
-  // Also compute single-SKU batch allocation for repeat-order shortage & automatic impact summary
+  const result = useMemo(() => {
+    const primary = optimizePackaging(
+      product,
+      activeBoxes,
+      settings,
+      baselineBoxId || null,
+      orderQty
+    );
+    if (!primary.valid || !baselineBoxId || primary.baseline) {
+      return primary;
+    }
+    const baseBox = boxes.find((b) => b.id === baselineBoxId);
+    if (!baseBox) return primary;
+    const baseEval = optimizePackaging(product, [baseBox], settings, baseBox.id, orderQty).baseline;
+    if (!baseEval) return primary;
+    const rec = primary.recommended;
+    if (!rec) return { ...primary, baseline: baseEval };
+    const areaSaved = baseEval.externalSurfaceAreaCm2 - rec.externalSurfaceAreaCm2;
+    const massSaved = baseEval.estimatedCardboardMassG - rec.estimatedCardboardMassG;
+    const volReduced = baseEval.externalVolumeCm3 - rec.externalVolumeCm3;
+    const emptyBase = baseEval.emptyVoidVolumeCm3 ?? baseEval.internalVolumeCm3;
+    const emptyRec = rec.emptyVoidVolumeCm3 ?? rec.internalVolumeCm3;
+    const emptyReduced = emptyBase - emptyRec;
+    return {
+      ...primary,
+      baseline: baseEval,
+      comparison: {
+        baselineEval: baseEval,
+        recommendedEval: rec,
+        surfaceAreaSavedCm2: areaSaved,
+        surfaceAreaSavedPct:
+          baseEval.externalSurfaceAreaCm2 > 0
+            ? (areaSaved / baseEval.externalSurfaceAreaCm2) * 100
+            : 0,
+        cardboardMassSavedG: massSaved,
+        cardboardMassSavedPct:
+          baseEval.estimatedCardboardMassG > 0
+            ? (massSaved / baseEval.estimatedCardboardMassG) * 100
+            : 0,
+        volumeReducedCm3: volReduced,
+        volumeReducedPct:
+          baseEval.externalVolumeCm3 > 0 ? (volReduced / baseEval.externalVolumeCm3) * 100 : 0,
+        emptySpaceReducedCm3: emptyReduced,
+        emptySpaceReducedPct: emptyBase > 0 ? (emptyReduced / emptyBase) * 100 : 0,
+      },
+    };
+  }, [product, activeBoxes, boxes, settings, baselineBoxId, orderQty]);
+
+  // Compute single-SKU summary across chosen boxes
   const repeatBatch = useMemo(() => {
     if (!result.valid) return null;
-    return runBatchOptimization(
+    const safeQty = Math.max(1, orderQty);
+    const batch = runBatchOptimization(
       [
         {
           id: selectedProductId || 'current-product',
           product,
           baselineBoxId,
-          orderQty: Math.max(1, orderQty),
+          orderQty: safeQty,
         },
       ],
-      boxes,
+      activeBoxes,
       settings
     );
-  }, [result.valid, selectedProductId, product, baselineBoxId, orderQty, boxes, settings]);
+    if (result.comparison && result.baseline && !activeBoxes.some((b) => b.id === result.baseline?.box.id)) {
+      const comp = result.comparison;
+      const baseArea = result.baseline.externalSurfaceAreaCm2 * safeQty;
+      const recArea = result.recommended ? result.recommended.externalSurfaceAreaCm2 * safeQty : 0;
+      const baseMass = result.baseline.estimatedCardboardMassG * safeQty;
+      const recMass = result.recommended ? result.recommended.estimatedCardboardMassG * safeQty : 0;
+      return {
+        ...batch,
+        totalBaselineAreaCm2: baseArea,
+        totalOptimizedAreaCm2: recArea,
+        areaSavedCm2: comp.surfaceAreaSavedCm2 * safeQty,
+        areaSavedPct: comp.surfaceAreaSavedPct,
+        totalBaselineMassG: baseMass,
+        totalOptimizedMassG: recMass,
+        massSavedG: comp.cardboardMassSavedG * safeQty,
+        massSavedPct: comp.cardboardMassSavedPct,
+        volumeReducedCm3: comp.volumeReducedCm3 * safeQty,
+        volumeReducedPct: comp.volumeReducedPct,
+        emptyVoidReducedCm3: comp.emptySpaceReducedCm3 * safeQty,
+      };
+    }
+    return batch;
+  }, [result, selectedProductId, product, baselineBoxId, orderQty, activeBoxes, settings]);
 
   const updateField = <K extends keyof ProductSpec>(key: K, value: ProductSpec[K]) => {
     setJustSavedOpt(false);
@@ -214,24 +294,57 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setJustSavedProduct(true);
   };
 
-  const handleDuplicateCurrentProduct = () => {
-    const existing = savedProducts.find((p) => p.id === selectedProductId);
-    const base: SavedProduct = existing ?? {
-      ...product,
-      id: `prod-${Date.now()}`,
-      preferredBaselineBoxId: baselineBoxId,
-      defaultOrderQty: Math.max(1, orderQty),
-      updatedAt: new Date().toISOString(),
-    };
-    onDuplicateProduct(base);
-    setJustSavedProduct(false);
-  };
-
   const handleOneClickOptimize = () => {
     setIsCalculating(true);
+    resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     window.setTimeout(() => {
       setIsCalculating(false);
     }, 180);
+  };
+
+  const toggleAvailableBox = (id: string) => {
+    setJustSavedOpt(false);
+    setSelectedBoxIds((prev) => ({
+      ...prev,
+      [id]: prev[id] === false ? true : false,
+    }));
+  };
+
+  const handleQuickAddBox = (e: React.FormEvent) => {
+    e.preventDefault();
+    const l = parseFloat(newBoxL);
+    const w = parseFloat(newBoxW);
+    const h = parseFloat(newBoxH);
+    if (![l, w, h].every((v) => Number.isFinite(v) && v > 0 && v <= SECURITY_LIMITS.MAX_DIM_MM)) {
+      setQuickAddError('Enter valid positive box dimensions.');
+      return;
+    }
+    const cleanName =
+      newBoxName.trim().slice(0, SECURITY_LIMITS.MAX_NAME_LENGTH) ||
+      `Box ${l}×${w}×${h} ${newBoxUnit}`;
+    const newBox: BoxOption = {
+      id: `box-${Date.now()}`,
+      name: cleanName,
+      length: l,
+      width: w,
+      height: h,
+      dimensionUnit: newBoxUnit,
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: MATERIAL_PRESETS['single-wall'].defaultWallThicknessMm,
+      boardGsm: MATERIAL_PRESETS['single-wall'].defaultBoardGsm,
+      availableQty: null,
+      isReusable: false,
+      condition: 'good',
+    };
+    onSaveBox(newBox);
+    setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+    setNewBoxName('');
+    setNewBoxL('');
+    setNewBoxW('');
+    setNewBoxH('');
+    setQuickAddError(null);
+    setShowQuickAddBox(false);
   };
 
   const handleSaveResult = () => {
@@ -311,11 +424,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             <div className="space-y-0.5">
               <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--brand-text)]">
                 <Sparkles className="w-3.5 h-3.5" />
-                Live Interactive Demo — Sample Data Only
+                Live Demo · Sample Data
               </div>
               <p className="text-xs text-[var(--text-primary)]">
-                Results below are computed in real time by the PackLess engine using sample demo
-                data (not verified business savings).
+                Previewing real engine results on sample products. Enter your own product anytime.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -368,162 +480,26 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         </div>
       )}
 
-      {/* Top Assistant Bar: Workflow Mode + Decision Mode */}
-      <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-4 shadow-xs space-y-4 no-print">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          {/* Single vs Batch vs Library Toggle */}
-          <div className="inline-flex flex-wrap rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5 self-start">
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('single')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                subTab === 'single'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Package className="w-3.5 h-3.5" />
-              Quick Optimize
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('whatif')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                subTab === 'whatif'
-                  ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <FlaskConical className="w-3.5 h-3.5" />
-              What-If Simulator
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('batch')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                subTab === 'batch'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Batch Orders ({savedProducts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('library')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                subTab === 'library'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Boxes className="w-3.5 h-3.5" />
-              Packaging Library ({boxes.length})
-            </button>
-          </div>
-
-          {/* Decision Mode Selector */}
-          {(subTab === 'single' || subTab === 'batch') && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] mr-1">
-                Decision Mode:
-              </span>
-              {DECISION_MODES.map((m) => {
-                const active = settings.decisionMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    title={m.hint}
-                    onClick={() => {
-                      setJustSavedOpt(false);
-                      onChangeSettings({ ...settings, decisionMode: m.id });
-                      onChangeUserPreferences({ ...userPreferences, defaultDecisionMode: m.id });
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[var(--brand-primary)] border-[var(--brand-primary)] text-white shadow-xs'
-                        : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+      {/* Back bar when viewing optional tools (Batch, What-If, or Full Library) */}
+      {subTab !== 'single' && (
+        <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print">
+          <button
+            type="button"
+            onClick={() => onChangeSubTab('single')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to 4-Step Finder
+          </button>
+          <span className="text-xs font-medium text-[var(--text-secondary)]">
+            {subTab === 'batch'
+              ? 'Batch Orders'
+              : subTab === 'whatif'
+                ? 'What-If Simulator'
+                : 'Manage All Boxes'}
+          </span>
         </div>
-
-        {/* Saved Product Auto-Fill Strip (in Single Mode) */}
-        {subTab === 'single' && (
-          <div className="pt-3 border-t border-[var(--border-default)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                Saved Products (Auto-Fill):
-              </span>
-              <select
-                value={selectedProductId}
-                onChange={(e) => handleSelectSaved(e.target.value)}
-                aria-label="Select a saved product to auto-fill"
-                className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none min-w-[220px]"
-              >
-                <option value="">-- Custom / Unsaved Product --</option>
-                {savedProducts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.length}×{p.width}×{p.height} {p.dimensionUnit})
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                onClick={handleSaveCurrentProduct}
-                disabled={!result.valid}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] disabled:opacity-50 text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-              >
-                <PackagePlus className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                {justSavedProduct
-                  ? 'Product Saved'
-                  : selectedProductId
-                    ? 'Update Saved'
-                    : 'Save Product'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleDuplicateCurrentProduct}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                Duplicate
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setJustSavedOpt(false);
-                  setJustSavedProduct(false);
-                  setOrderQty(1);
-                  onNewBlankProduct();
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                + New Blank
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('library')}
-              className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer self-start lg:self-auto"
-            >
-              Add / Edit Boxes ({boxes.length}) →
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* SUB-TAB ROUTING */}
       {subTab === 'library' ? (
@@ -554,73 +530,122 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           onUndoAllocation={onUndoAllocation}
         />
       ) : (
-        /* SINGLE / REPEAT ORDER WORKFLOW */
+        /* SINGLE 4-STEP MAIN WORKFLOW */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN: Product Details & Progressive Disclosure Settings */}
-          <div className="lg:col-span-4 space-y-5 no-print">
+          {/* LEFT COLUMN: Steps 1, 2, 3 */}
+          <div className="lg:col-span-5 space-y-4 no-print">
+            {/* STEP 1 — ADD YOUR PRODUCT */}
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
-                  <Package className="w-4 h-4 text-[var(--brand-text)]" />
-                  Product &amp; Order Details
-                </h2>
-                <span className="text-[11px] font-mono text-[var(--text-secondary)]">
-                  Vol: {result.valid ? formatVolume(result.productVolumeCm3) : '—'}
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    1
+                  </span>
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    Add your product
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJustSavedOpt(false);
+                    setJustSavedProduct(false);
+                    setOrderQty(1);
+                    onNewBlankProduct();
+                  }}
+                  className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                >
+                  Clear fields
+                </button>
               </div>
 
-              <div className="space-y-3.5">
+              {savedProducts.length > 0 && (
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                    Product Name
+                    Or pick a saved example
                   </label>
-                  <input
-                    type="text"
-                    maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
-                    value={product.name}
-                    onChange={(e) => updateField('name', e.target.value)}
-                    placeholder="e.g., Ceramic Mug Set"
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
-                  />
+                  <select
+                    value={selectedProductId}
+                    onChange={(e) => handleSelectSaved(e.target.value)}
+                    aria-label="Pick a saved product"
+                    className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
+                  >
+                    <option value="">Enter my own product below</option>
+                    {savedProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.length}×{p.width}×{p.height} {p.dimensionUnit})
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              )}
 
-                <div className="grid grid-cols-4 gap-2 items-end">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Product name
+                </label>
+                <input
+                  type="text"
+                  maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
+                  value={product.name}
+                  onChange={(e) => updateField('name', e.target.value)}
+                  placeholder="e.g., Ceramic Mug Set"
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Product dimensions
+                  </label>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Example: 20 × 15 × 13 cm
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
                   <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Length</label>
                     <input
                       type="number"
                       step="any"
                       min="0"
+                      placeholder="Length"
+                      aria-label="Product length"
                       value={product.length || ''}
                       onChange={(e) => updateField('length', parseFloat(e.target.value) || 0)}
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Length</span>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Width</label>
                     <input
                       type="number"
                       step="any"
                       min="0"
+                      placeholder="Width"
+                      aria-label="Product width"
                       value={product.width || ''}
                       onChange={(e) => updateField('width', parseFloat(e.target.value) || 0)}
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Width</span>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Height</label>
                     <input
                       type="number"
                       step="any"
                       min="0"
+                      placeholder="Height"
+                      aria-label="Product height"
                       value={product.height || ''}
                       onChange={(e) => updateField('height', parseFloat(e.target.value) || 0)}
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Height</span>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Unit</label>
                     <select
+                      aria-label="Dimension unit"
                       value={product.dimensionUnit}
                       onChange={(e) => {
                         const unit = e.target.value as DimensionUnit;
@@ -633,258 +658,222 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       <option value="mm">mm</option>
                       <option value="in">in</option>
                     </select>
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Unit</span>
                   </div>
                 </div>
+              </div>
 
-                <div className="grid grid-cols-6 gap-2">
-                  <div className="col-span-2">
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Weight</label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={product.weight || ''}
-                      onChange={(e) => updateField('weight', parseFloat(e.target.value) || 0)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Unit</label>
-                    <select
-                      value={product.weightUnit}
-                      onChange={(e) => {
-                        const wUnit = e.target.value as WeightUnit;
-                        updateField('weightUnit', wUnit);
-                        onChangeUserPreferences({ ...userPreferences, defaultWeightUnit: wUnit });
-                      }}
-                      className="w-full rounded-lg border border-[var(--border-strong)] px-2 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
-                    >
-                      <option value="kg">kg</option>
-                      <option value="g">g</option>
-                      <option value="lb">lb</option>
-                    </select>
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Orders Qty
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max={SECURITY_LIMITS.MAX_QUANTITY}
-                      step="1"
-                      value={orderQty}
-                      onChange={(e) =>
-                        setOrderQty(
-                          Math.min(
-                            SECURITY_LIMITS.MAX_QUANTITY,
-                            Math.max(1, parseInt(e.target.value, 10) || 1)
-                          )
-                        )
-                      }
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
-                    Product Protection Tier
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">Fragile?</span>
+                  <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5">
                     <button
                       type="button"
                       onClick={() => updateField('fragile', false)}
-                      className={`py-2 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                         !product.fragile
-                          ? 'bg-[var(--bg-sage)] border-[var(--border-sage)] text-[var(--brand-text)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                          ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs font-semibold'
+                          : 'text-[var(--text-secondary)]'
                       }`}
                     >
-                      Non-Fragile
+                      No
                     </button>
                     <button
                       type="button"
                       onClick={() => updateField('fragile', true)}
-                      className={`py-2 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                         product.fragile
-                          ? 'bg-[var(--amber-bg)] border-[var(--amber-border)] text-[var(--amber-text)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                          ? 'bg-[var(--amber-bg)] text-[var(--amber-text)] shadow-xs font-semibold'
+                          : 'text-[var(--text-secondary)]'
                       }`}
                     >
-                      Fragile Item
+                      Yes (Extra Space)
                     </button>
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                    Current / Baseline Box (for comparison)
-                  </label>
-                  <select
-                    value={baselineBoxId}
-                    onChange={(e) => {
-                      setJustSavedOpt(false);
-                      onChangeBaselineBoxId(e.target.value);
-                    }}
-                    className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
-                  >
-                    <option value="">None (show best box only)</option>
-                    {boxes.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.length}×{b.width}×{b.height} {b.dimensionUnit})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* One-Click Optimize CTA */}
                 <button
                   type="button"
-                  onClick={handleOneClickOptimize}
+                  onClick={handleSaveCurrentProduct}
                   disabled={!result.valid}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-text)] hover:underline disabled:opacity-40 cursor-pointer"
                 >
-                  <Play className="w-4 h-4" />
-                  {isCalculating ? 'Optimizing...' : 'Optimize Packaging'}
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  {justSavedProduct ? 'Saved' : 'Save product'}
                 </button>
               </div>
             </section>
 
-            {/* Progressive Disclosure: Advanced Settings */}
-            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] shadow-xs overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((s) => !s)}
-                className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                  Advanced Protection &amp; Rotation Settings
-                </span>
-                {showAdvanced ? (
-                  <ChevronUp className="w-4 h-4 text-[var(--text-secondary)]" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" />
-                )}
-              </button>
+            {/* STEP 2 — SELECT YOUR AVAILABLE BOXES */}
+            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    2
+                  </span>
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    Select available boxes ({activeBoxes.length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickAddError(null);
+                    setShowQuickAddBox((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {showQuickAddBox ? 'Cancel' : 'Add a box'}
+                </button>
+              </div>
 
-              {showAdvanced && (
-                <div className="px-5 pb-5 pt-2 border-t border-[var(--border-default)] space-y-3.5">
-                  <div className="space-y-2">
-                    <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={product.allowRotation}
-                        onChange={(e) => updateField('allowRotation', e.target.checked)}
-                        className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
-                      />
-                      <span className="inline-flex items-center gap-1 font-medium">
-                        <RotateCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                        Allow product rotation for better fit
-                      </span>
-                    </label>
-                    {product.allowRotation && (
-                      <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] pl-5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={product.keepUpright}
-                          onChange={(e) => updateField('keepUpright', e.target.checked)}
-                          className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
-                        />
-                        <span>Keep upright (do not tip)</span>
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        Base {product.fragile ? 'Fragile' : 'Standard'} Clearance
-                      </span>
-                      <span className="font-mono font-semibold text-[var(--brand-text)]">
-                        {activeClearanceMm} mm/side (active)
-                      </span>
-                    </div>
+              {showQuickAddBox && (
+                <form
+                  onSubmit={handleQuickAddBox}
+                  className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-3 space-y-2.5"
+                >
+                  <input
+                    type="text"
+                    maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
+                    value={newBoxName}
+                    onChange={(e) => setNewBoxName(e.target.value)}
+                    placeholder="Box name (optional, e.g., Small Mailer)"
+                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+                  />
+                  <div className="grid grid-cols-4 gap-1.5">
                     <input
-                      type="range"
-                      min={product.fragile ? 15 : 5}
-                      max={product.fragile ? 60 : 30}
-                      step={1}
-                      value={
-                        product.fragile
-                          ? settings.fragileClearanceMm
-                          : settings.nonFragileClearanceMm
-                      }
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setJustSavedOpt(false);
-                        onChangeSettings({
-                          ...settings,
-                          ...(product.fragile
-                            ? { fragileClearanceMm: val }
-                            : { nonFragileClearanceMm: val }),
-                        });
-                      }}
-                      className="w-full accent-[var(--brand-primary)] cursor-pointer"
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="L"
+                      aria-label="New box length"
+                      value={newBoxL}
+                      onChange={(e) => setNewBoxL(e.target.value)}
+                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
                     />
-                  </div>
-
-                  <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={settings.preferReusable}
-                      onChange={(e) =>
-                        onChangeSettings({ ...settings, preferReusable: e.target.checked })
-                      }
-                      className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="W"
+                      aria-label="New box width"
+                      value={newBoxW}
+                      onChange={(e) => setNewBoxW(e.target.value)}
+                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
                     />
-                    <span className="font-medium">Prioritize clean reusable boxes first</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={settings.ignoreOutOfStock}
-                      onChange={(e) =>
-                        onChangeSettings({ ...settings, ignoreOutOfStock: e.target.checked })
-                      }
-                      className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="H"
+                      aria-label="New box height"
+                      value={newBoxH}
+                      onChange={(e) => setNewBoxH(e.target.value)}
+                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
                     />
-                    <span>Skip boxes with 0 stock quantity</span>
-                  </label>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Material Tie-Breaker Metric
-                    </label>
                     <select
-                      value={settings.optimizeBy}
-                      onChange={(e) =>
-                        onChangeSettings({
-                          ...settings,
-                          optimizeBy: e.target.value as OptimizationObjective,
-                        })
-                      }
-                      className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
+                      aria-label="New box unit"
+                      value={newBoxUnit}
+                      onChange={(e) => setNewBoxUnit(e.target.value as DimensionUnit)}
+                      className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-xs"
                     >
-                      <option value="surface-area">Cardboard Surface Area (cm²)</option>
-                      <option value="cardboard-mass">Estimated Cardboard Weight (g)</option>
+                      <option value="cm">cm</option>
+                      <option value="mm">mm</option>
+                      <option value="in">in</option>
                     </select>
                   </div>
-                </div>
+                  {quickAddError && (
+                    <div className="text-[11px] text-[var(--rose-text)]">{quickAddError}</div>
+                  )}
+                  <button
+                    type="submit"
+                    className="w-full rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    Save Box
+                  </button>
+                </form>
               )}
+
+              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                {boxes.map((box) => {
+                  const checked = selectedBoxIds[box.id] !== false;
+                  return (
+                    <label
+                      key={box.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] opacity-75'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleAvailableBox(box.id)}
+                          className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)] shrink-0"
+                        />
+                        <span className="font-medium text-[var(--text-primary)] truncate">
+                          {box.name}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] shrink-0">
+                        {box.length}×{box.width}×{box.height} {box.dimensionUnit}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Original box you currently use (to show savings)
+                </label>
+                <select
+                  value={baselineBoxId}
+                  onChange={(e) => {
+                    setJustSavedOpt(false);
+                    onChangeBaselineBoxId(e.target.value);
+                  }}
+                  className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-xs bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
+                >
+                  <option value="">None (only show best box)</option>
+                  {boxes.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.length}×{b.width}×{b.height} {b.dimensionUnit})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </section>
+
+            {/* STEP 3 — FIND MY BEST BOX */}
+            <button
+              type="button"
+              onClick={handleOneClickOptimize}
+              disabled={!result.valid || activeBoxes.length === 0}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
+            >
+              <Package className="w-5 h-5" />
+              {isCalculating ? 'Checking Boxes...' : '3. Find My Best Box'}
+            </button>
           </div>
 
-          {/* RIGHT COLUMN: Recommendation, Alternatives, Shortage Alert, Visuals */}
-          <div className="lg:col-span-8 space-y-5">
+          {/* RIGHT COLUMN: Step 4 — THE RECOMMENDATION */}
+          <div ref={resultSectionRef} className="lg:col-span-7 space-y-5">
+            {activeBoxes.length === 0 && (
+              <div className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-5 text-sm text-[var(--amber-text)]">
+                Select or add at least one box in Step 2 to see your recommendation.
+              </div>
+            )}
+
             {/* Validation Errors */}
             {!result.valid && (
               <div className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-4 space-y-1.5">
                 <div className="text-sm font-semibold text-[var(--rose-text)] flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4" />
-                  Fix Product Inputs to Run Optimization
+                  Enter your product name and dimensions to continue
                 </div>
                 <ul className="list-disc pl-5 text-xs text-[var(--rose-text)] space-y-0.5">
                   {result.validationErrors.map((err, i) => (
@@ -894,9 +883,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             )}
 
-            {/* Smart Packaging Alerts (oversized, low stock, insufficient clearance, data checks) */}
-            {result.valid && result.alerts.length > 0 && (
-              <div className="space-y-2.5 no-print">
+            {/* Important Safety / Fit / Stock Warnings */}
+            {result.valid && activeBoxes.length > 0 && result.alerts.length > 0 && (
+              <div className="space-y-2 no-print">
                 {result.alerts.map((alert) => {
                   const isError = alert.severity === 'error';
                   const isWarn = alert.severity === 'warning';
@@ -920,8 +909,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         {alert.title}
                       </div>
                       <p>
-                        {alert.problem}{' '}
-                        <span className="font-semibold">Suggested fix:</span> {alert.correction}
+                        {alert.problem} <span className="font-semibold">Tip:</span> {alert.correction}
                       </p>
                     </div>
                   );
@@ -929,430 +917,181 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             )}
 
-            {/* Primary Recommendation + Automatic Impact Summary */}
-            {result.valid && result.recommended && (
+            {/* Step 4 Recommendation Card */}
+            {result.valid && activeBoxes.length > 0 && result.recommended && (() => {
+              const hasLowClearanceAlert = result.alerts.some((a) => a.category === 'low-clearance');
+              const pctSaved = repeatBatch ? Math.round(repeatBatch.areaSavedPct) : 0;
+
+              return (
               <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 sm:p-6 shadow-xs space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
-                        <CheckCircle2 className="w-4 h-4" />
-                        Recommended Packaging
+                      <span className="w-5 h-5 rounded-full bg-[var(--brand-primary)] text-white text-[11px] font-bold flex items-center justify-center">
+                        4
                       </span>
-                      {result.recommended.box.isReusable ? (
+                      <span className="text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
+                        Recommended Box
+                      </span>
+                      {result.recommended.box.isReusable && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[11px] font-semibold">
-                          <Recycle className="w-3 h-3" /> Reusable ({result.recommended.box.condition ?? 'good'})
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] text-[11px] font-medium">
-                          New Recyclable Carton
+                          <Recycle className="w-3 h-3" /> Reusable
                         </span>
                       )}
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
+                    <h2 className="text-2xl font-bold text-[var(--text-primary)]">
                       {result.recommended.box.name}
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Internal:{' '}
+                      Box inside size:{' '}
                       <span className="font-mono font-semibold text-[var(--text-primary)]">
                         {formatDimsTriple(result.recommended.internalMm, product.dimensionUnit)}
-                      </span>{' '}
-                      · {MATERIAL_PRESETS[result.recommended.box.materialType].label} (
-                      {result.recommended.box.boardGsm} gsm)
+                      </span>
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
-                    <button
-                      type="button"
-                      onClick={handleSaveResult}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                        justSavedOpt
-                          ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
-                          : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white shadow-xs'
-                      }`}
-                    >
-                      <BookmarkCheck className="w-4 h-4" />
-                      {justSavedOpt ? 'Saved to History' : 'Save Result'}
-                    </button>
-                    {repeatBatch && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            triggerDownload(
-                              sanitizeExportFilename(`packless-${product.name}`, 'csv'),
-                              generateBatchCsv(repeatBatch, settings),
-                              'text/csv;charset=utf-8;'
-                            )
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-                          title="Export CSV summary"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          CSV
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            triggerDownload(
-                              sanitizeExportFilename(`packless-${product.name}`, 'txt'),
-                              generateBatchSummaryText(repeatBatch, settings),
-                              'text/plain;charset=utf-8;'
-                            )
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-                          title="Export text summary"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          TXT
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => window.print()}
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-                          title="Print or save PDF"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          PDF
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveResult}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 no-print ${
+                      justSavedOpt
+                        ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
+                        : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white shadow-xs'
+                    }`}
+                  >
+                    <BookmarkCheck className="w-4 h-4" />
+                    {justSavedOpt ? 'Saved' : 'Save Result'}
+                  </button>
                 </div>
 
-                {/* Automatic Impact Summary (scales cleanly for 1 or N repeat orders!) */}
-                {result.comparison && repeatBatch && (
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      Automatic Impact Summary{' '}
-                      {orderQty > 1
-                        ? `(Simulated across ${orderQty.toLocaleString()} orders)`
-                        : '(Per shipment vs. current baseline)'}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
-                        <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                          Cardboard Area Saved
-                        </div>
-                        <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
-                          {formatArea(Math.abs(repeatBatch.areaSavedCm2))}
-                        </div>
-                        <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                          {repeatBatch.areaSavedPct >= 0
-                            ? `${repeatBatch.areaSavedPct.toFixed(1)}% area reduction`
-                            : `${Math.abs(repeatBatch.areaSavedPct).toFixed(1)}% added (safety)`}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
-                        <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                          Est. Cardboard Mass Saved
-                        </div>
-                        <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
-                          {formatMass(Math.abs(repeatBatch.massSavedG))}
-                        </div>
-                        <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                          {repeatBatch.massSavedPct >= 0
-                            ? `${repeatBatch.massSavedPct.toFixed(1)}% mass reduction`
-                            : 'Added for protection'}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
-                        <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          Box Volume Reduced
-                        </div>
-                        <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
-                          {formatVolume(Math.abs(repeatBatch.volumeReducedCm3))}
-                        </div>
-                        <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          {repeatBatch.volumeReducedPct >= 0
-                            ? `${repeatBatch.volumeReducedPct.toFixed(1)}% smaller volume`
-                            : 'Larger than baseline'}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
-                        <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          Empty Void Reduced
-                        </div>
-                        <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
-                          {formatVolume(Math.abs(repeatBatch.emptyVoidReducedCm3))}
-                        </div>
-                        <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          {result.comparison.emptySpaceReducedPct >= 0
-                            ? `${result.comparison.emptySpaceReducedPct.toFixed(1)}% less void`
-                            : 'Extra cushion space'}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Original vs Recommended Material Usage Bar Chart */}
-                    <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3.5 space-y-2.5">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Original vs. Recommended Usage
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                        {(() => {
-                          const maxA = Math.max(
-                            repeatBatch.totalBaselineAreaCm2,
-                            repeatBatch.totalOptimizedAreaCm2,
-                            1
-                          );
-                          const maxM = Math.max(
-                            repeatBatch.totalBaselineMassG,
-                            repeatBatch.totalOptimizedMassG,
-                            1
-                          );
-                          return (
-                            <>
-                              <div className="space-y-1.5">
-                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                                  <span>Cardboard Surface Area</span>
-                                  <span className="font-mono text-[var(--text-primary)]">
-                                    {formatArea(repeatBatch.totalBaselineAreaCm2)} →{' '}
-                                    <strong className="text-[var(--brand-text)]">
-                                      {formatArea(repeatBatch.totalOptimizedAreaCm2)}
-                                    </strong>
-                                  </span>
-                                </div>
-                                <div className="space-y-1">
-                                  <div className="h-2 rounded-full bg-[var(--border-default)] overflow-hidden">
-                                    <div
-                                      className="h-full bg-[#8b948e] rounded-full transition-all"
-                                      style={{
-                                        width: `${(repeatBatch.totalBaselineAreaCm2 / maxA) * 100}%`,
-                                      }}
-                                    />
-                                  </div>
-                                  <div className="h-2 rounded-full bg-[var(--border-default)] overflow-hidden">
-                                    <div
-                                      className="h-full bg-[var(--brand-primary)] rounded-full transition-all"
-                                      style={{
-                                        width: `${(repeatBatch.totalOptimizedAreaCm2 / maxA) * 100}%`,
-                                      }}
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="space-y-1.5">
-                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-                                  <span>Est. Cardboard Mass</span>
-                                  <span className="font-mono text-[var(--text-primary)]">
-                                    {formatMass(repeatBatch.totalBaselineMassG)} →{' '}
-                                    <strong className="text-[var(--brand-text)]">
-                                      {formatMass(repeatBatch.totalOptimizedMassG)}
-                                    </strong>
-                                  </span>
-                                </div>
-                                <div className="space-y-1">
-                                  <div className="h-2 rounded-full bg-[var(--border-default)] overflow-hidden">
-                                    <div
-                                      className="h-full bg-[#8b948e] rounded-full transition-all"
-                                      style={{
-                                        width: `${(repeatBatch.totalBaselineMassG / maxM) * 100}%`,
-                                      }}
-                                    />
-                                  </div>
-                                  <div className="h-2 rounded-full bg-[var(--border-default)] overflow-hidden">
-                                    <div
-                                      className="h-full bg-[var(--brand-primary)] rounded-full transition-all"
-                                      style={{
-                                        width: `${(repeatBatch.totalOptimizedMassG / maxM) * 100}%`,
-                                      }}
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            </>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Simulated Inventory Allocation & Undo Bar */}
-                {result.recommended.box.availableQty !== null && (
-                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs no-print">
+                {/* Simple Fit & Protection Status */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] px-3.5 py-2.5 flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
                     <div>
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        Simulated Inventory:{' '}
-                      </span>
-                      <span className="text-[var(--text-secondary)]">
-                        {result.recommended.box.availableQty} in local library (simulated—not
-                        connected to a live warehouse)
-                      </span>
+                      <div className="font-semibold text-[var(--text-primary)]">Fits safely</div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {result.recommended.bestOrientation?.wasRotated
+                          ? 'Turned gently inside the box for a snug fit'
+                          : 'Product fits upright inside this box'}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {justAllocatedId && allocations.some((a) => a.id === justAllocatedId) ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onUndoAllocation(justAllocatedId);
-                            setJustAllocatedId(null);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-                        >
-                          <Undo2 className="w-3.5 h-3.5" />
-                          Undo Allocation
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleConfirmSingleAllocation}
-                          disabled={
-                            !repeatItem ||
-                            (repeatItem.fulfilledByPrimaryQty === 0 && repeatItem.fallbackQty === 0)
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <PackageCheck className="w-3.5 h-3.5" />
-                          Confirm Simulated Allocation (-{orderQty})
-                        </button>
-                      )}
+                  </div>
+
+                  <div
+                    className={`rounded-lg border px-3.5 py-2.5 flex items-center gap-2.5 ${
+                      hasLowClearanceAlert
+                        ? 'border-[var(--amber-border)] bg-[var(--amber-bg)]'
+                        : 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
+                    }`}
+                  >
+                    {hasLowClearanceAlert ? (
+                      <AlertTriangle className="w-4 h-4 text-[var(--amber-text)] shrink-0" />
+                    ) : (
+                      <Shield className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
+                    )}
+                    <div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {hasLowClearanceAlert ? 'Protection space is tight' : 'Enough protection space'}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {product.fragile
+                          ? 'Includes extra room for fragile padding'
+                          : 'Includes room for safe packing'}
+                      </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* Before-and-After Estimated Material Comparison */}
+                {result.comparison && repeatBatch && result.baseline ? (
+                  <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-4 space-y-3">
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                      {pctSaved > 0
+                        ? `You could use approximately ${pctSaved}% less estimated packaging material.`
+                        : pctSaved < 0
+                          ? `Uses approximately ${Math.abs(pctSaved)}% more estimated material for safer protection.`
+                          : 'Uses about the same estimated material as your original box.'}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] p-3">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Original box</div>
+                        <div className="font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                          {result.baseline.box.name}
+                        </div>
+                        <div className="font-mono text-[var(--text-secondary)] mt-0.5">
+                          Est. {formatMass(repeatBatch.totalBaselineMassG)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-sage)] p-3">
+                        <div className="text-[11px] text-[var(--brand-text)]">Recommended box</div>
+                        <div className="font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                          {result.recommended.box.name}
+                        </div>
+                        <div className="font-mono font-semibold text-[var(--brand-text)] mt-0.5">
+                          Est. {formatMass(repeatBatch.totalOptimizedMassG)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] p-3">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Estimated material saved</div>
+                        <div className="font-mono font-bold text-sm text-[var(--brand-text)] mt-1">
+                          {repeatBatch.massSavedG >= 0
+                            ? `${formatMass(repeatBatch.massSavedG)} less`
+                            : `+${formatMass(Math.abs(repeatBatch.massSavedG))}`}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3.5 text-xs text-[var(--text-secondary)]">
+                    Estimated packaging material used:{' '}
+                    <span className="font-mono font-semibold text-[var(--text-primary)]">
+                      {formatMass(result.recommended.estimatedCardboardMassG)}
+                    </span>{' '}
+                    per box. Pick an original box in Step 2 to see your savings.
                   </div>
                 )}
 
-                {/* Why This Box? (7-Point Structured Explanation) */}
-                <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-4 space-y-3">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
-                    <Info className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                    Why This Box?
-                  </div>
-                  {result.structuredExplanation ? (
-                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Selection Reason</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.whySelected}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Product Fit</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.productFits}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Rotation Required</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.rotationRequired}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Protection Clearance</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.clearanceSufficient}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Inventory Status</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.inventorySufficient}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-semibold text-[var(--text-primary)]">Material vs. Alternatives</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.materialComparison}</dd>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <dt className="font-semibold text-[var(--text-primary)]">Trade-Offs</dt>
-                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.tradeOffs}</dd>
-                      </div>
-                    </dl>
-                  ) : (
-                    <ul className="space-y-1.5 text-xs sm:text-sm text-[var(--text-primary)]">
-                      {result.explanation.map((line, i) => (
-                        <li key={i} className="flex items-start gap-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand-primary)] mt-1.5 shrink-0" />
-                          <span>{line}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {result.recommended.warnings.length > 0 && (
-                    <div className="pt-2 mt-2 border-t border-[var(--border-default)] space-y-1">
-                      {result.recommended.warnings.map((w, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center gap-1.5 text-xs text-[var(--amber-text)] font-medium"
-                        >
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{w}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            )}
+                {/* One Short Explanation */}
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                  <strong className="text-[var(--text-primary)]">Why this box: </strong>
+                  {result.structuredExplanation?.whySelected ?? result.explanation[0]}
+                </p>
 
-            {/* Up to 3 Smart Alternative Recommendations */}
-            {result.valid && result.alternatives.length > 1 && (
-              <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3">
-                <div>
-                  <h3 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-[var(--brand-text)]" />
-                    Smart Alternative Options ({result.alternatives.length})
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Compare material efficiency, protection strength, and ready inventory before deciding.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {result.alternatives.map((alt) => {
-                    const isPrimary = alt.evaluation.box.id === result.recommended?.box.id;
-                    return (
+                {result.recommended.warnings.length > 0 && (
+                  <div className="space-y-1">
+                    {result.recommended.warnings.map((w, idx) => (
                       <div
-                        key={alt.role}
-                        className={`rounded-lg border p-3.5 flex flex-col justify-between gap-2.5 ${
-                          isPrimary
-                            ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]'
-                            : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)]'
-                        }`}
+                        key={idx}
+                        className="flex items-center gap-1.5 text-xs text-[var(--amber-text)] font-medium"
                       >
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--brand-text)]">
-                              {alt.title}
-                            </span>
-                            {alt.isReusableMatch && (
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)]">
-                                Reusable
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-sm font-semibold text-[var(--text-primary)]">
-                            {alt.evaluation.box.name}
-                          </div>
-                          <div className="text-[11px] font-mono text-[var(--text-secondary)]">
-                            {formatArea(alt.evaluation.externalSurfaceAreaCm2)} ·{' '}
-                            {formatMass(alt.evaluation.estimatedCardboardMassG)}
-                          </div>
-                          <p className="text-xs text-[var(--text-primary)] leading-snug">{alt.reason}</p>
-                        </div>
-                        <div className="pt-2 border-t border-[var(--border-default)] text-[11px] text-[var(--text-secondary)]">
-                          <span className="font-semibold text-[var(--text-primary)]">Trade-off:</span>{' '}
-                          {alt.tradeOff}
-                        </div>
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{w}</span>
                       </div>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
-            )}
+              );
+            })()}
 
             {/* No Suitable Box Found State */}
-            {result.valid && !result.recommended && (
+            {result.valid && activeBoxes.length > 0 && !result.recommended && (
               <section className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-6 space-y-3">
                 <div className="flex items-center gap-2 text-[var(--amber-text)] font-semibold text-base">
                   <AlertTriangle className="w-5 h-5" />
-                  No Available Box Fits With Required Protection
+                  None of your selected boxes fit safely
                 </div>
-                <ul className="space-y-1 text-sm text-[var(--amber-text)]">
-                  {result.explanation.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                </ul>
+                <p className="text-sm text-[var(--amber-text)]">
+                  {result.explanation[0]}
+                </p>
                 <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--amber-border)] p-3 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <span className="font-semibold text-[var(--text-primary)]">
-                      Minimum Internal Dimensions Needed:{' '}
+                      Smallest inside size needed:{' '}
                     </span>
                     <span className="font-mono font-bold text-[var(--brand-text)]">
                       {formatDimsTriple(result.minimumNeededInternalMm, product.dimensionUnit)}
@@ -1360,17 +1099,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onChangeSubTab('library')}
+                    onClick={() => setShowQuickAddBox(true)}
                     className="px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
                   >
-                    Add Box to Library
+                    + Add a larger box
                   </button>
                 </div>
               </section>
             )}
 
-            {/* Visual 2D / 3D Comparison */}
-            {result.valid && (result.recommended || result.baseline) && (
+            {/* Simple Product-Inside-Box Visual */}
+            {result.valid && activeBoxes.length > 0 && (result.recommended || result.baseline) && (
               <BoxComparisonVisual
                 productName={product.name}
                 productDimsMm={result.productDimsMm}
@@ -1381,106 +1120,501 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               />
             )}
 
-            {/* All Evaluated Boxes Breakdown */}
-            {result.valid && result.evaluations.length > 0 && (
-              <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3">
-                <div>
-                  <h3 className="text-base font-semibold text-[var(--text-primary)]">
-                    All Library Boxes Evaluated ({result.evaluations.length})
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    PackLess evaluates every box automatically so you do not have to compare manually.
-                  </p>
+            {/* Optional Expandable "More details" Section (Settings, Calculation Breakdown & Extra Tools) */}
+            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] shadow-xs overflow-hidden no-print">
+              <button
+                type="button"
+                onClick={() => setShowMoreDetails((v) => !v)}
+                className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-[var(--bg-surface-subtle)] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                      More details
+                    </div>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      Weight &amp; protection options, calculation details, batch orders, and box library
+                    </div>
+                  </div>
                 </div>
+                {showMoreDetails ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                )}
+              </button>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)] uppercase tracking-wider">
-                        <th className="py-2 pr-3 font-semibold">Box</th>
-                        <th className="py-2 pr-3 font-semibold">Status</th>
-                        <th className="py-2 pr-3 font-semibold">
-                          Internal ({product.dimensionUnit})
-                        </th>
-                        <th className="py-2 pr-3 font-semibold">Surface Area</th>
-                        <th className="py-2 pr-3 font-semibold">Est. Mass</th>
-                        <th className="py-2 pr-3 font-semibold">Fit / Rejection Notes</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-default)]">
-                      {result.evaluations.map((ev) => {
-                        const isRec = ev.status === 'recommended';
-                        const isSuitable = ev.status === 'suitable';
-                        return (
-                          <tr
-                            key={ev.box.id}
-                            className={isRec ? 'bg-[var(--bg-sage)]' : 'hover:bg-[var(--bg-surface-subtle)]'}
+              {showMoreDetails && (
+                <div className="px-5 pb-5 pt-4 border-t border-[var(--border-default)] space-y-6">
+                  {/* Extra Tools Switcher */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-secondary)] mr-1">
+                      Other tools:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSubTab('batch')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                      Batch Orders ({savedProducts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSubTab('whatif')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <FlaskConical className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                      What-If Simulator
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSubTab('library')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <Boxes className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                      Manage All Boxes ({boxes.length})
+                    </button>
+                  </div>
+
+                  {/* Optional Product Weight, Quantity, Rotation, Protection & Optimization Goal */}
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-4 space-y-4">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Optional Product &amp; Protection Settings
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                          Weight (optional)
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            value={product.weight || ''}
+                            onChange={(e) =>
+                              updateField('weight', Math.max(0.01, parseFloat(e.target.value) || 1))
+                            }
+                            className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono"
+                          />
+                          <select
+                            value={product.weightUnit}
+                            onChange={(e) => {
+                              const wUnit = e.target.value as WeightUnit;
+                              updateField('weightUnit', wUnit);
+                              onChangeUserPreferences({ ...userPreferences, defaultWeightUnit: wUnit });
+                            }}
+                            className="rounded-md border border-[var(--border-strong)] px-2 py-1.5 text-xs bg-[var(--bg-surface)]"
                           >
-                            <td className="py-2.5 pr-3">
-                              <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                                {ev.box.name}
-                                {ev.box.isReusable && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)]">
-                                    Reusable
+                            <option value="kg">kg</option>
+                            <option value="g">g</option>
+                            <option value="lb">lb</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                          Order Quantity
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max={SECURITY_LIMITS.MAX_QUANTITY}
+                          step="1"
+                          value={orderQty}
+                          onChange={(e) =>
+                            setOrderQty(
+                              Math.min(
+                                SECURITY_LIMITS.MAX_QUANTITY,
+                                Math.max(1, parseInt(e.target.value, 10) || 1)
+                              )
+                            )
+                          }
+                          className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                          Priority
+                        </label>
+                        <select
+                          value={settings.decisionMode}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as DecisionMode;
+                            setJustSavedOpt(false);
+                            onChangeSettings({ ...settings, decisionMode: nextMode });
+                            onChangeUserPreferences({ ...userPreferences, defaultDecisionMode: nextMode });
+                          }}
+                          className="w-full rounded-md border border-[var(--border-strong)] px-2.5 py-1.5 text-xs bg-[var(--bg-surface)]"
+                        >
+                          {DECISION_MODES.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={product.allowRotation}
+                          onChange={(e) => updateField('allowRotation', e.target.checked)}
+                          className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                        />
+                        <RotateCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                        <span>Allow rotating product to fit</span>
+                      </label>
+
+                      {product.allowRotation && (
+                        <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={product.keepUpright}
+                            onChange={(e) => updateField('keepUpright', e.target.checked)}
+                            className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                          />
+                          <span>Keep upright (do not tip)</span>
+                        </label>
+                      )}
+
+                      <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.preferReusable}
+                          onChange={(e) =>
+                            onChangeSettings({ ...settings, preferReusable: e.target.checked })
+                          }
+                          className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                        />
+                        <span>Prefer clean reusable boxes</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.ignoreOutOfStock}
+                          onChange={(e) =>
+                            onChangeSettings({ ...settings, ignoreOutOfStock: e.target.checked })
+                          }
+                          className="rounded border-[var(--border-strong)] accent-[var(--brand-primary)]"
+                        />
+                        <span>Skip out-of-stock boxes</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                      <div>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            Protection Space ({product.fragile ? 'Fragile' : 'Standard'})
+                          </span>
+                          <span className="font-mono text-[var(--brand-text)]">
+                            {activeClearanceMm} mm/side
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={product.fragile ? 15 : 5}
+                          max={product.fragile ? 60 : 30}
+                          step={1}
+                          value={
+                            product.fragile
+                              ? settings.fragileClearanceMm
+                              : settings.nonFragileClearanceMm
+                          }
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            setJustSavedOpt(false);
+                            onChangeSettings({
+                              ...settings,
+                              ...(product.fragile
+                                ? { fragileClearanceMm: val }
+                                : { nonFragileClearanceMm: val }),
+                            });
+                          }}
+                          className="w-full accent-[var(--brand-primary)] cursor-pointer"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                          Material Comparison Metric
+                        </label>
+                        <select
+                          value={settings.optimizeBy}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              ...settings,
+                              optimizeBy: e.target.value as OptimizationObjective,
+                            })
+                          }
+                          className="w-full rounded-md border border-[var(--border-strong)] px-2.5 py-1.5 text-xs bg-[var(--bg-surface)]"
+                        >
+                          <option value="surface-area">Surface Area (cm²)</option>
+                          <option value="cardboard-mass">Estimated Board Weight (g)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existing = savedProducts.find((p) => p.id === selectedProductId);
+                          onDuplicateProduct(
+                            existing ?? {
+                              ...product,
+                              id: `prod-${Date.now()}`,
+                              preferredBaselineBoxId: baselineBoxId,
+                              defaultOrderQty: Math.max(1, orderQty),
+                              updatedAt: new Date().toISOString(),
+                            }
+                          );
+                        }}
+                        disabled={!result.valid}
+                        className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                      >
+                        Save Copy of Product
+                      </button>
+
+                      {result.valid && result.recommended && repeatBatch && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerDownload(
+                                sanitizeExportFilename(`packless-${product.name}`, 'csv'),
+                                generateBatchCsv(repeatBatch, settings),
+                                'text/csv;charset=utf-8;'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Export CSV
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerDownload(
+                                sanitizeExportFilename(`packless-${product.name}`, 'txt'),
+                                generateBatchSummaryText(repeatBatch, settings),
+                                'text/plain;charset=utf-8;'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Export TXT
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Print / PDF
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Simulated Stock Update */}
+                    {result.valid &&
+                      result.recommended &&
+                      result.recommended.box.availableQty !== null && (
+                        <div className="pt-2 border-t border-[var(--border-default)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-[var(--text-secondary)]">
+                            Local stock for {result.recommended.box.name}:{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {result.recommended.box.availableQty}
+                            </strong>{' '}
+                            (simulated)
+                          </span>
+                          {justAllocatedId && allocations.some((a) => a.id === justAllocatedId) ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUndoAllocation(justAllocatedId);
+                                setJustAllocatedId(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-semibold cursor-pointer"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                              Undo Stock Update
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleConfirmSingleAllocation}
+                              disabled={
+                                !repeatItem ||
+                                (repeatItem.fulfilledByPrimaryQty === 0 &&
+                                  repeatItem.fallbackQty === 0)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              Use Stock (-{orderQty})
+                            </button>
+                          )}
+                        </div>
+                      )}
+                  </div>
+
+                  {/* Detailed Calculation Breakdown */}
+                  {result.valid && result.comparison && repeatBatch && (
+                    <div className="space-y-3">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Calculation Details ({orderQty.toLocaleString()} orders)
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                          <div className="text-[11px] text-[var(--text-secondary)]">Space Used</div>
+                          <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
+                            {Math.round(result.recommended?.spaceUtilizationPct ?? 0)}%
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                          <div className="text-[11px] text-[var(--text-secondary)]">Area Saved</div>
+                          <div className="mt-1 text-base font-bold font-mono text-[var(--brand-text)]">
+                            {formatArea(Math.abs(repeatBatch.areaSavedCm2))}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                          <div className="text-[11px] text-[var(--text-secondary)]">Box Volume Reduced</div>
+                          <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
+                            {formatVolume(Math.abs(repeatBatch.volumeReducedCm3))}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+                          <div className="text-[11px] text-[var(--text-secondary)]">Empty Space Reduced</div>
+                          <div className="mt-1 text-base font-bold font-mono text-[var(--text-primary)]">
+                            {formatVolume(Math.abs(repeatBatch.emptyVoidReducedCm3))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {result.valid && result.structuredExplanation && (
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-4">
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Why Selected</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.whySelected}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Fit Check</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.productFits}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Rotation</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.rotationRequired}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Protection Space</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.clearanceSufficient}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Stock Check</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.inventorySufficient}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-[var(--text-primary)]">Material Comparison</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.materialComparison}</dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="font-semibold text-[var(--text-primary)]">Trade-Offs</dt>
+                        <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.tradeOffs}</dd>
+                      </div>
+                    </dl>
+                  )}
+
+                  {result.valid && result.alternatives.length > 1 && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {result.alternatives.map((alt) => (
+                        <div
+                          key={alt.role}
+                          className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-1 text-xs"
+                        >
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--brand-text)]">
+                            {alt.title}
+                          </span>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {alt.evaluation.box.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                            {formatMass(alt.evaluation.estimatedCardboardMassG)} ({formatArea(alt.evaluation.externalSurfaceAreaCm2)})
+                          </div>
+                          <p className="text-[var(--text-secondary)]">{alt.reason}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {result.valid && result.evaluations.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)] uppercase tracking-wider">
+                            <th className="py-2 pr-3 font-semibold">Box</th>
+                            <th className="py-2 pr-3 font-semibold">Result</th>
+                            <th className="py-2 pr-3 font-semibold">Inside ({product.dimensionUnit})</th>
+                            <th className="py-2 pr-3 font-semibold">Est. Material</th>
+                            <th className="py-2 pr-3 font-semibold">Notes</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-default)]">
+                          {result.evaluations.map((ev) => (
+                            <tr
+                              key={ev.box.id}
+                              className={ev.status === 'recommended' ? 'bg-[var(--bg-sage)]' : ''}
+                            >
+                              <td className="py-2 pr-3 font-medium text-[var(--text-primary)]">{ev.box.name}</td>
+                              <td className="py-2 pr-3">
+                                {ev.status === 'recommended' ? (
+                                  <span className="inline-flex items-center gap-1 text-[var(--brand-text)] font-semibold">
+                                    <CheckCircle2 className="w-3 h-3" /> Best Match
+                                  </span>
+                                ) : ev.status === 'suitable' ? (
+                                  <span className="text-[var(--text-secondary)]">Fits</span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[var(--rose-text)]">
+                                    <XCircle className="w-3 h-3" /> Does Not Fit
                                   </span>
                                 )}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {MATERIAL_PRESETS[ev.box.materialType].shortLabel}
-                                {ev.box.availableQty !== null
-                                  ? ` · ${ev.box.availableQty} in stock`
-                                  : ''}
-                              </div>
-                            </td>
-                            <td className="py-2.5 pr-3">
-                              {isRec && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage-strong)] text-[var(--brand-text)] font-semibold">
-                                  <CheckCircle2 className="w-3 h-3" /> Recommended
-                                </span>
-                              )}
-                              {isSuitable && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] font-medium">
-                                  Suitable
-                                </span>
-                              )}
-                              {ev.status === 'rejected' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)] font-medium">
-                                  <XCircle className="w-3 h-3" /> Rejected
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2.5 pr-3 font-mono text-[var(--text-primary)] whitespace-nowrap">
-                              {formatDimsTriple(ev.internalMm, product.dimensionUnit).replace(
-                                ` ${product.dimensionUnit}`,
-                                ''
-                              )}
-                            </td>
-                            <td className="py-2.5 pr-3 font-mono text-[var(--text-primary)] whitespace-nowrap">
-                              {formatArea(ev.externalSurfaceAreaCm2)}
-                            </td>
-                            <td className="py-2.5 pr-3 font-mono text-[var(--text-primary)] whitespace-nowrap">
-                              {formatMass(ev.estimatedCardboardMassG)}
-                            </td>
-                            <td className="py-2.5 pr-3 max-w-xs">
-                              {ev.status === 'rejected' ? (
-                                <span className="text-[var(--rose-text)]">{ev.rejectionReason}</span>
-                              ) : (
-                                <div className="text-[var(--text-secondary)]">
-                                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                                    {ev.spaceUtilizationPct?.toFixed(0)}% fill
-                                  </span>{' '}
-                                  · {ev.bestOrientation?.orientationLabel}
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                              </td>
+                              <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                                {formatDimsTriple(ev.internalMm, product.dimensionUnit).replace(
+                                  ` ${product.dimensionUnit}`,
+                                  ''
+                                )}
+                              </td>
+                              <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                                {formatMass(ev.estimatedCardboardMassG)}
+                              </td>
+                              <td className="py-2 pr-3 max-w-xs text-[var(--text-secondary)]">
+                                {ev.status === 'rejected'
+                                  ? ev.rejectionReason
+                                  : `${Math.round(ev.spaceUtilizationPct ?? 0)}% Space Used`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
-              </section>
-            )}
+              )}
+            </section>
           </div>
         </div>
       )}

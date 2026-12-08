@@ -112,12 +112,10 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
       <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-[var(--text-primary)]">
-            Multi-Order Impact Simulator & Report
+            Impact &amp; Savings Report
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            All figures below are{' '}
-            <span className="font-semibold text-[var(--text-primary)]">simulated estimates</span>{' '}
-            based on your saved optimizations and order volumes.
+            Simulated estimates based on your saved packaging choices.
           </p>
         </div>
 
@@ -177,10 +175,10 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
               <div>
                 <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-[var(--brand-text)]" />
-                  Smart Impact Tracker (Saved History Trends)
+                  Saved History Trends
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Calculated strictly from your locally saved optimization records ({trends.totalSavedOrders.toLocaleString()} recorded orders, {trends.overallReductionPct.toFixed(1)}% avg. estimated area reduction).
+                  Across {trends.totalSavedOrders.toLocaleString()} saved orders (approx. {Math.round(trends.overallReductionPct)}% less estimated material).
                 </p>
               </div>
             </div>
@@ -195,15 +193,14 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
                     {bucket.label}
                   </div>
                   <div className="text-lg font-bold font-mono text-[var(--text-primary)]">
-                    {formatArea(bucket.areaSavedCm2)}{' '}
+                    {formatMass(bucket.massSavedG)}{' '}
                     <span className="text-xs font-normal text-[var(--brand-text)]">
-                      ({bucket.reductionPct.toFixed(1)}%)
+                      ({Math.round(bucket.reductionPct)}% less)
                     </span>
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)]">
                     {bucket.totalOrders.toLocaleString()} orders · {bucket.entriesCount}{' '}
-                    {bucket.entriesCount === 1 ? 'record' : 'records'} ·{' '}
-                    {formatMass(bucket.massSavedG)} est. mass saved
+                    {bucket.entriesCount === 1 ? 'record' : 'records'}
                   </div>
                 </div>
               ))}
@@ -211,53 +208,40 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
           </section>
 
           {/* Simulated KPI Summary */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-sage)] p-5 shadow-xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--brand-text)]">
-                Simulated Material Saved (Area)
-              </div>
-              <div className="mt-2 text-2xl font-bold font-mono text-[var(--text-primary)]">
-                {formatArea(summary.areaSavedCm2)}
-              </div>
-              <div className="mt-1 text-xs font-medium text-[var(--brand-text)]">
-                {summary.areaSavedPct.toFixed(1)}% reduction across{' '}
-                {summary.totalOrders.toLocaleString()} orders
-              </div>
-            </div>
-
-            <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-sage)] p-5 shadow-xs">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--brand-text)]">
-                Est. Cardboard Waste Avoided
+                Estimated Material Saved
               </div>
               <div className="mt-2 text-2xl font-bold font-mono text-[var(--text-primary)]">
                 {formatMass(summary.massSavedG)}
               </div>
               <div className="mt-1 text-xs font-medium text-[var(--brand-text)]">
-                {summary.massSavedPct.toFixed(1)}% estimated board mass reduction
+                Approx. {Math.round(summary.areaSavedPct)}% less estimated material
               </div>
             </div>
 
             <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-                Packaging Volume Reduced
+                Simulated Orders
               </div>
               <div className="mt-2 text-2xl font-bold font-mono text-[var(--text-primary)]">
-                {formatVolume(summary.volumeReducedCm3)}
+                {summary.totalOrders.toLocaleString()}
               </div>
               <div className="mt-1 text-xs text-[var(--text-secondary)]">
-                {summary.volumeReducedPct.toFixed(1)}% smaller external shipping volume
+                Across {savedOptimizations.length} saved items
               </div>
             </div>
 
             <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-                Empty Internal Space Reduced
+                Empty Space Reduced
               </div>
               <div className="mt-2 text-2xl font-bold font-mono text-[var(--text-primary)]">
                 {formatVolume(summary.emptySpaceReducedCm3)}
               </div>
               <div className="mt-1 text-xs text-[var(--text-secondary)]">
-                Less unused air &amp; void fill needed
+                {Math.round(summary.volumeReducedPct)}% smaller box volume
               </div>
             </div>
           </div>
@@ -266,7 +250,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
           <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Total Cardboard Surface Area (Before vs After)
+                Estimated Material Used (Before vs. After)
               </h3>
               <div className="space-y-2.5 text-xs">
                 <div>
@@ -308,7 +292,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
 
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Total Internal Packaging Volume (Before vs After)
+                Box Size (Before vs. After)
               </h3>
               <div className="space-y-2.5 text-xs">
                 <div>
@@ -488,57 +472,44 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
         </section>
       )}
 
-      {/* Transparency & Formulas Panel */}
-      <section className="bg-[var(--bg-surface-subtle)] rounded-xl border border-[var(--border-default)] p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
-          <Info className="w-4 h-4 text-[var(--brand-text)]" />
-          Calculation Formulas &amp; Environmental Transparency
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[var(--text-secondary)] leading-relaxed">
+      {/* Optional Expandable More Details & Local Storage Notice */}
+      <details className="bg-[var(--bg-surface-subtle)] rounded-xl border border-[var(--border-default)] p-4">
+        <summary className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2 cursor-pointer select-none">
+          <Info className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
+          <span>More details</span>
+          <span className="ml-auto font-normal text-[var(--text-secondary)]">
+            Simulated estimates · Saved locally in your browser
+          </span>
+        </summary>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[var(--text-secondary)] leading-relaxed pt-3 mt-3 border-t border-[var(--border-default)]">
           <div className="space-y-1.5">
             <div className="font-semibold text-[var(--text-primary)]">Formulas Used</div>
-            <p>
-              <span className="font-mono text-[var(--text-primary)]">
-                External Dim = Internal + 2 × WallThickness
-              </span>
+            <p className="font-mono text-[var(--text-primary)]">
+              External Dim = Internal + 2 × WallThickness
             </p>
-            <p>
-              <span className="font-mono text-[var(--text-primary)]">
-                Cardboard Area = 2 × (L×W + L×H + W×H)
-              </span>
+            <p className="font-mono text-[var(--text-primary)]">
+              Surface Area = 2 × (L×W + L×H + W×H)
             </p>
-            <p>
-              <span className="font-mono text-[var(--text-primary)]">
-                Est. Cardboard Mass = (Area_cm² / 10,000) × Board_GSM
-              </span>
+            <p className="font-mono text-[var(--text-primary)]">
+              Est. Material Weight = (Area_cm² / 10,000) × Board_GSM
             </p>
-            <p>
-              <span className="font-mono text-[var(--text-primary)]">
-                Empty Space = Internal Box Volume − Product Volume
-              </span>
+            <p className="font-mono text-[var(--text-primary)]">
+              Empty Space = Inside Box Volume − Product Volume
             </p>
           </div>
           <div className="space-y-1.5">
-            <div className="font-semibold text-[var(--text-primary)]">Important Assumptions &amp; Scope</div>
+            <div className="font-semibold text-[var(--text-primary)]">Important Notes</div>
             <p>
-              PackLess distinguishes between <strong>packaging material saved</strong> (cardboard
-              surface area &amp; estimated board weight), <strong>packaging volume reduced</strong>, and{' '}
-              <strong>empty internal space reduced</strong>.
+              All savings are simulated estimates based on your entered box sizes and board weights.
+              Unverified carbon numbers are intentionally left out.
             </p>
-            <p>
-              All figures are <strong>simulated estimates</strong>—not real-world verified
-              savings—and depend on actual box die-cut flaps, material thickness, protective insert
-              practices, and carrier dimensional rules. Carbon emission conversions are intentionally
-              omitted unless a verified lifecycle factor is supplied.
-            </p>
-            <p className="text-[11px] text-[var(--text-secondary)]">
-              <strong>Local Storage Notice:</strong> Saved products, boxes, and calculations are
-              stored unencrypted in your browser&apos;s localStorage. Do not enter personal data,
-              passwords, or confidential business secrets.
+            <p className="text-[11px]">
+              <strong>Privacy Note:</strong> Saved items stay in your browser&apos;s local storage
+              without encryption. Avoid storing sensitive or confidential data.
             </p>
           </div>
         </div>
-      </section>
+      </details>
     </div>
   );
 };

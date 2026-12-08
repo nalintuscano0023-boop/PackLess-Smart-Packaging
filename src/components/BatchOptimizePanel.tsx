@@ -163,10 +163,10 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
-              Select Saved Products &amp; Order Quantities
+              Select Products &amp; Quantities
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              PackLess loads saved dimensions, allocates shared box inventory, and groups compatible SKUs.
+              Optimize multiple products together while tracking shared box stock.
             </p>
           </div>
           <button
@@ -300,49 +300,38 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3.5">
                 <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                  Est. Cardboard Area Saved
-                </div>
-                <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
-                  {formatArea(batchResult.areaSavedCm2)}
-                </div>
-                <div className="text-[11px] text-[var(--brand-text)]">
-                  {batchResult.areaSavedPct.toFixed(1)}% area reduction
-                </div>
-              </div>
-              <div className="rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] p-3">
-                <div className="text-[11px] font-medium text-[var(--brand-text)]">
-                  Est. Cardboard Waste Avoided
+                  Estimated Material Saved
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {formatMass(batchResult.massSavedG)}
                 </div>
                 <div className="text-[11px] text-[var(--brand-text)]">
-                  {batchResult.massSavedPct.toFixed(1)}% board mass saved
+                  Approx. {Math.round(batchResult.areaSavedPct)}% less estimated material
                 </div>
               </div>
-              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3.5">
                 <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                  Packaging Volume Reduced
+                  Empty Space Reduced
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {formatVolume(batchResult.volumeReducedCm3)}
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  {batchResult.volumeReducedPct.toFixed(1)}% smaller volume
+                  {Math.round(batchResult.volumeReducedPct)}% smaller boxes
                 </div>
               </div>
-              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3">
+              <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3.5">
                 <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                  Reusable Packaging Used
+                  Reusable Boxes Used
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-[var(--text-primary)]">
                   {batchResult.reusableUnitsUsed.toLocaleString()}
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  of {batchResult.totalOrders.toLocaleString()} total orders
+                  of {batchResult.totalOrders.toLocaleString()} orders
                 </div>
               </div>
             </div>
@@ -485,11 +474,11 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)] uppercase tracking-wider">
-                    <th className="py-2 pr-3 font-semibold">Product (Qty)</th>
-                    <th className="py-2 pr-3 font-semibold">Recommended Box</th>
-                    <th className="py-2 pr-3 font-semibold">Inventory Status</th>
+                    <th className="py-2 pr-3 font-semibold">Product</th>
+                    <th className="py-2 pr-3 font-semibold">Best Match</th>
+                    <th className="py-2 pr-3 font-semibold">Stock</th>
                     <th className="py-2 pr-3 font-semibold">Est. Material Saved</th>
-                    <th className="py-2 pr-3 font-semibold">Reason</th>
+                    <th className="py-2 pr-3 font-semibold">Why Selected</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-default)]">

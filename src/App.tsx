@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Home, Info, Leaf, Sliders } from 'lucide-react';
+import { BarChart3, Home, Leaf, Sliders } from 'lucide-react';
 import {
   AllocationRecord,
   AppTab,
@@ -41,9 +41,8 @@ import { ThemeToggle } from './components/ThemeToggle';
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', icon: Home },
-  { id: 'optimize', label: 'Optimize', icon: Sliders },
-  { id: 'impact', label: 'Impact', icon: BarChart3 },
-  { id: 'about', label: 'About', icon: Info },
+  { id: 'optimize', label: 'Find Best Box', icon: Sliders },
+  { id: 'impact', label: 'Saved Impact', icon: BarChart3 },
 ];
 
 export function App() {
@@ -220,7 +219,7 @@ export function App() {
       width: 0,
       height: 0,
       dimensionUnit: userPreferences.defaultDimensionUnit,
-      weight: 0,
+      weight: 1,
       weightUnit: userPreferences.defaultWeightUnit,
       fragile: false,
       allowRotation: true,
@@ -289,7 +288,7 @@ export function App() {
       width: 0,
       height: 0,
       dimensionUnit: userPreferences.defaultDimensionUnit,
-      weight: 0,
+      weight: 1,
       weightUnit: userPreferences.defaultWeightUnit,
       fragile: false,
       allowRotation: true,
@@ -441,10 +440,17 @@ export function App() {
       {/* Footer */}
       <footer className="border-t border-[var(--border-default)] bg-[var(--bg-surface)] py-4 px-4 sm:px-6 no-print">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <span>PackLess · Built for Green Shift Hacks 2026 · 100% Client-Side Local Storage</span>
-          <span>
-            Savings & material metrics are simulated estimates based on user-entered box dimensions and board GSM.
-          </span>
+          <div className="flex items-center gap-3">
+            <span>PackLess · Saved locally in your browser</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('about')}
+              className="text-[var(--brand-text)] hover:underline cursor-pointer"
+            >
+              About PackLess
+            </button>
+          </div>
+          <span>Material and savings figures are simulated estimates.</span>
         </div>
       </footer>
     </div>

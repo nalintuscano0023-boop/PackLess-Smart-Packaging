@@ -17,9 +17,8 @@ export const AboutView: React.FC<AboutViewProps> = ({ onNavigate, onStartDemo })
         </div>
         <h1 className="text-2xl font-bold text-[var(--text-primary)]">About PackLess</h1>
         <p className="text-sm sm:text-base text-[var(--text-secondary)] leading-relaxed">
-          PackLess is a frontend-only smart packaging assistant built to help small and medium
-          e-commerce businesses replace oversized shipping cartons with right-sized boxes—reducing
-          cardboard waste and empty void space without compromising product protection.
+          PackLess helps businesses choose better-sized boxes—cutting unnecessary cardboard waste
+          while keeping every product safely protected.
         </p>
         <div className="flex flex-wrap gap-3 pt-1">
           <button
@@ -41,55 +40,55 @@ export const AboutView: React.FC<AboutViewProps> = ({ onNavigate, onStartDemo })
       </section>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2.5">
+        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
             <Cpu className="w-4 h-4 text-[var(--brand-text)]" />
-            Real Deterministic Optimization Engine
+            Smart Fit Checking
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            No fake AI or hardcoded recommendations. PackLess normalizes all units (`mm`, `cm`,
-            `in`, `g`, `kg`, `lb`), checks up to 6 axis-aligned product rotations (respecting
-            upright-only constraints), reserves protective side clearance, and ranks suitable
-            boxes by cardboard surface area or estimated board mass.
+            Tests valid product orientations, leaves required protection space, and picks the
+            smallest suitable box from your available options.
           </p>
         </section>
 
-        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2.5">
+        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[var(--brand-text)]" />
             Protection &amp; Reuse First
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Three decision modes—Balanced Optimization, Maximum Material Savings, and Maximum
-            Product Protection—adjust priorities while enforcing minimum safety clearance floors.
-            Clean reusable packaging is prioritized when suitable; damaged or contaminated boxes
-            are strictly excluded.
+            Switch between Balanced, Material Efficiency, and Best Protection goals. Safe reusable
+            boxes are prioritized while damaged ones are excluded.
           </p>
         </section>
 
-        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2.5">
+        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
             <Scale className="w-4 h-4 text-[var(--brand-text)]" />
-            Transparent Environmental Estimates
+            Honest Savings Estimates
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Cardboard surface area is estimated using exterior dimensions{' '}
-            <span className="font-mono text-[var(--text-primary)]">2 × (L×W + L×H + W×H)</span> and
-            board weight via <span className="font-mono text-[var(--text-primary)]">Area_m² × GSM</span>.
-            Volume reduction and cardboard savings are reported separately, and unverified carbon
-            claims are intentionally omitted.
+            Savings are estimated from your entered box dimensions and material specs—no fake AI
+            guesses or unverified carbon claims.
           </p>
+          <details className="text-xs pt-1">
+            <summary className="font-semibold text-[var(--brand-text)] cursor-pointer hover:underline">
+              View calculation details
+            </summary>
+            <p className="mt-1.5 text-[11px] text-[var(--text-secondary)] font-mono">
+              Surface Area = 2×(L×W + L×H + W×H) · Est. Mass = (Area cm² / 10,000) × Board GSM
+            </p>
+          </details>
         </section>
 
-        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2.5">
+        <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
             <Lock className="w-4 h-4 text-[var(--brand-text)]" />
-            100% Client-Side &amp; Hardened
+            Private &amp; Browser-Only
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Runs entirely in your browser using React, TypeScript, and Vite with no backend or API
-            keys. All inputs, CSV exports, filenames, and LocalStorage payloads are schema-validated
-            and protected against formula injection and XSS.
+            Runs locally in your browser with validated inputs, safe CSV exports, and no backend or
+            account setup.
           </p>
         </section>
       </div>

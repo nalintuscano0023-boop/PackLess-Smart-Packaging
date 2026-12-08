@@ -414,11 +414,11 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
           fill={marginTextColor}
           fontFamily="JetBrains Mono, monospace"
         >
-          Side margins: {formatDim(side.length, unit)} × {formatDim(side.width, unit)} × {formatDim(side.height, unit)} {unit}
+          Protection space: {formatDim(side.length, unit)} × {formatDim(side.width, unit)} × {formatDim(side.height, unit)} {unit}
         </text>
       ) : (
         <text x={svgW / 2} y={svgH - 12} textAnchor="middle" fontSize={10} fill="#fb7185">
-          Does not meet protective clearance
+          Not enough protection space
         </text>
       )}
     </svg>
@@ -441,9 +441,9 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
   return (
     <div className="space-y-1.5">
       <div className="flex justify-between text-xs text-[var(--text-secondary)]">
-        <span>Internal Space Breakdown</span>
+        <span>Space Used</span>
         <span className="font-mono font-medium text-[var(--text-primary)]">
-          {prodPct.toFixed(0)}% product fill
+          {prodPct.toFixed(0)}% filled
         </span>
       </div>
       <div className="h-2.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden flex border border-[var(--border-default)]">
@@ -455,12 +455,12 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
         <div
           className="bg-emerald-400/70 dark:bg-emerald-500/60 h-full transition-all"
           style={{ width: `${cushionPct}%` }}
-          title={`Required protection zone: ${cushionPct.toFixed(1)}%`}
+          title={`Protection space: ${cushionPct.toFixed(1)}%`}
         />
         <div
           className="bg-amber-300/75 dark:bg-amber-500/45 h-full transition-all"
           style={{ width: `${voidPct}%` }}
-          title={`Unused void space: ${voidPct.toFixed(1)}%`}
+          title={`Empty space: ${voidPct.toFixed(1)}%`}
         />
       </div>
       <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
@@ -468,10 +468,10 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
           <span className="w-2 h-2 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block" /> Product
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-emerald-400/70 dark:bg-emerald-500/60 inline-block" /> Protection Zone
+          <span className="w-2 h-2 rounded-xs bg-emerald-400/70 dark:bg-emerald-500/60 inline-block" /> Protection
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-amber-300/75 dark:bg-amber-500/45 inline-block" /> Unused Void
+          <span className="w-2 h-2 rounded-xs bg-amber-300/75 dark:bg-amber-500/45 inline-block" /> Empty Space
         </span>
       </div>
     </div>
@@ -521,7 +521,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-                Current / Baseline Box
+                Current Box
               </span>
               <h4 className="text-sm font-semibold text-[var(--text-primary)]">{baseline.box.name}</h4>
             </div>
@@ -532,7 +532,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
                   : 'bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)]'
               }`}
             >
-              {baseline.status === 'rejected' ? 'Insufficient Fit' : 'Current'}
+              {baseline.status === 'rejected' ? 'Does Not Fit' : 'Current'}
             </span>
           </div>
 
@@ -560,19 +560,19 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
 
           <div className="grid grid-cols-3 gap-2 text-center bg-[var(--bg-surface)] rounded-md border border-[var(--border-default)] p-2.5">
             <div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Est. Material</div>
+              <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
+                {formatMass(baseline.estimatedCardboardMassG)}
+              </div>
+            </div>
+            <div>
               <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
               <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
                 {formatArea(baseline.externalSurfaceAreaCm2)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard</div>
-              <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
-                {formatMass(baseline.estimatedCardboardMassG)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[var(--text-secondary)]">Empty Void</div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Empty Space</div>
               <div className="text-xs font-semibold font-mono text-[var(--text-primary)]">
                 {formatVolume(baseline.emptyVoidVolumeCm3 ?? baseline.internalVolumeCm3)}
               </div>
@@ -588,7 +588,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--brand-text)]">
-                PackLess Recommended
+                Recommended Box
               </span>
               <h4 className="text-sm font-semibold text-[var(--text-primary)]">{recommended.box.name}</h4>
             </div>
@@ -621,19 +621,19 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
 
           <div className="grid grid-cols-3 gap-2 text-center bg-[var(--bg-surface)] rounded-md border border-[var(--border-sage)] p-2.5">
             <div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Est. Material</div>
+              <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
+                {formatMass(recommended.estimatedCardboardMassG)}
+              </div>
+            </div>
+            <div>
               <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
               <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
                 {formatArea(recommended.externalSurfaceAreaCm2)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard</div>
-              <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
-                {formatMass(recommended.estimatedCardboardMassG)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[var(--text-secondary)]">Empty Void</div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Empty Space</div>
               <div className="text-xs font-semibold font-mono text-[var(--brand-text)]">
                 {formatVolume(recommended.emptyVoidVolumeCm3 ?? recommended.internalVolumeCm3)}
               </div>
@@ -651,12 +651,12 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-[var(--text-primary)]">
-            Visual Packaging Comparison
+            Before &amp; After View
           </h3>
           <p className="text-xs text-[var(--text-secondary)]">
-            True-to-scale geometry for{' '}
+            True-to-scale fit for{' '}
             <span className="font-medium text-[var(--text-primary)]">{productName || 'your product'}</span>
-            {!webglSupported && ' · 2D Fallback Active'}
+            {!webglSupported && ' · 2D View'}
           </p>
         </div>
         <div className="inline-flex flex-wrap rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5 self-start">
@@ -671,7 +671,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
               }`}
             >
               <Cuboid className="w-3.5 h-3.5" />
-              Interactive 3D
+              3D View
             </button>
           )}
           <button
@@ -684,7 +684,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             }`}
           >
             <Box className="w-3.5 h-3.5" />
-            Isometric 2D
+            Isometric
           </button>
           <button
             type="button"
@@ -696,7 +696,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            2D Cross-Section
+            2D Flat
           </button>
         </div>
       </div>
@@ -730,7 +730,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-semibold text-[var(--text-primary)]">{baseline.box.name}</span>
                   <span className="font-mono text-[var(--text-secondary)]">
-                    {formatArea(baseline.externalSurfaceAreaCm2)} · {formatMass(baseline.estimatedCardboardMassG)}
+                    Est. {formatMass(baseline.estimatedCardboardMassG)}
                   </span>
                 </div>
                 <VolumeBreakdownBar evaluation={baseline} />
@@ -741,7 +741,7 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-semibold text-[var(--brand-text)]">{recommended.box.name}</span>
                   <span className="font-mono text-[var(--brand-text)] font-semibold">
-                    {formatArea(recommended.externalSurfaceAreaCm2)} · {formatMass(recommended.estimatedCardboardMassG)}
+                    Est. {formatMass(recommended.estimatedCardboardMassG)}
                   </span>
                 </div>
                 <VolumeBreakdownBar evaluation={recommended} />

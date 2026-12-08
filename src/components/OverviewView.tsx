@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { AppTab, BoxOption, SavedOptimization } from '../types/packaging';
 import { SAMPLE_SCENARIOS, SampleProductScenario } from '../data/presets';
-import { formatArea, formatMass, formatVolume } from '../engine/units';
+import { formatMass } from '../engine/units';
 import { isWebGLAvailable } from '../utils/webgl';
 import { useTheme } from '../theme/useTheme';
 import { WebGLErrorBoundary } from './WebGLErrorBoundary';
@@ -34,26 +34,26 @@ interface OverviewViewProps {
 const HOW_IT_WORKS_STEPS = [
   {
     step: '1',
-    title: 'Product',
-    desc: 'Select a saved item or enter dimensions, weight & fragility.',
+    title: 'Add your product',
+    desc: 'Enter product name and dimensions.',
     icon: Package,
   },
   {
     step: '2',
-    title: 'Packaging Analysis',
-    desc: 'Tests rotations, protection clearance & reusable box stock.',
+    title: 'Select available boxes',
+    desc: 'Pick from saved boxes or add your own size.',
     icon: Cpu,
   },
   {
     step: '3',
-    title: 'Smart Recommendation',
-    desc: 'Selects the best-fit box and explains every trade-off.',
+    title: 'Find My Best Box',
+    desc: 'PackLess checks fit, rotation, and protection.',
     icon: CheckCircle2,
   },
   {
     step: '4',
-    title: 'Material Savings',
-    desc: 'Visualizes cardboard area, weight & void reduced.',
+    title: 'See recommendation',
+    desc: 'Get the best box and estimated material saved.',
     icon: TrendingDown,
   },
 ];
@@ -119,7 +119,7 @@ const HeroSvgFallback: React.FC = () => {
         </text>
       </svg>
       <div className="text-[11px] text-[var(--text-secondary)] text-center">
-        Right-sized carton eliminates unused internal air while preserving protection clearance.
+        Right-sized box cuts extra cardboard while keeping safe protection space.
       </div>
     </div>
   );
@@ -157,27 +157,27 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </h1>
 
             <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed max-w-2xl">
-              Find the right-sized packaging for every product. Reduce unnecessary packaging material
-              while maintaining product protection.
+              Tell PackLess what you are shipping and what boxes you have. Get the smallest safe box
+              that protects your item and uses less packaging material.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={onStartDemo}
+                onClick={() => onNavigate('optimize')}
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-current" />
-                Try Live Demo
+                <Sliders className="w-4 h-4" />
+                Find My Best Box
               </button>
 
               <button
                 type="button"
-                onClick={() => onNavigate('optimize')}
+                onClick={onStartDemo}
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] border border-[var(--border-strong)] text-sm font-semibold transition-colors cursor-pointer"
               >
-                <Sliders className="w-4 h-4 text-[var(--brand-text)]" />
-                Optimize Packaging
+                <Play className="w-4 h-4 fill-current text-[var(--brand-text)]" />
+                Try Demo
               </button>
 
               <button
@@ -191,13 +191,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             <p className="text-xs text-[var(--text-secondary)]">
-              100% browser-based · No sign-up required ·{' '}
+              Runs in your browser · No sign-up ·{' '}
               <button
                 type="button"
                 onClick={onOpenLibrary}
                 className="font-medium text-[var(--brand-text)] hover:underline underline-offset-2 cursor-pointer"
               >
-                {boxes.length} packaging options ready
+                {boxes.length} box sizes ready
               </button>
             </p>
           </div>
@@ -223,9 +223,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            How PackLess Works
+            How It Works
           </h2>
-          <span className="text-xs text-[var(--text-secondary)]">4-step deterministic analysis</span>
+          <span className="text-xs text-[var(--text-secondary)]">Simple 4-step check</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -263,14 +263,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div>
             <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--brand-text)]" />
-              Sample Demo Scenarios
+              Try Sample Products
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Click any sample SKU below to run the real optimization engine and inspect its 3D fit.
+              Pick a sample product to see the recommendation and 3D fit right away.
             </p>
           </div>
           <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] self-start">
-            Sample Data Only
+            Sample Demo
           </span>
         </div>
 
@@ -302,7 +302,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </p>
               </div>
               <div className="text-xs font-semibold text-[var(--brand-text)] inline-flex items-center gap-1">
-                Run Demo Calculation <ArrowRight className="w-3.5 h-3.5" />
+                Try Demo <ArrowRight className="w-3.5 h-3.5" />
               </div>
             </button>
           ))}
@@ -316,10 +316,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <div>
               <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
                 <Box className="w-4 h-4 text-[var(--brand-text)]" />
-                Your Saved Optimizations ({savedOptimizations.length})
+                Saved Results ({savedOptimizations.length})
               </h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Stored locally in your browser. Reopen or simulate multi-order impact.
+                Saved in your browser for quick reuse.
               </p>
             </div>
             <button
@@ -336,9 +336,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <thead>
                 <tr className="border-b border-[var(--border-default)] text-xs text-[var(--text-secondary)] uppercase tracking-wider">
                   <th className="py-2 pr-4 font-semibold">Product</th>
-                  <th className="py-2 pr-4 font-semibold">Baseline → Recommended</th>
+                  <th className="py-2 pr-4 font-semibold">Box Change</th>
                   <th className="py-2 pr-4 font-semibold">Est. Material Saved</th>
-                  <th className="py-2 pr-4 font-semibold">Volume Reduced</th>
                   <th className="py-2 text-right font-semibold">Action</th>
                 </tr>
               </thead>
@@ -356,10 +355,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       </span>
                     </td>
                     <td className="py-2.5 pr-4 font-mono text-xs font-semibold text-[var(--brand-text)]">
-                      {formatArea(item.surfaceAreaSavedCm2)} ({formatMass(item.cardboardMassSavedG)})
-                    </td>
-                    <td className="py-2.5 pr-4 font-mono text-xs text-[var(--text-primary)]">
-                      {formatVolume(item.volumeReducedCm3)}
+                      {formatMass(item.cardboardMassSavedG)}
                     </td>
                     <td className="py-2.5 text-right">
                       <button

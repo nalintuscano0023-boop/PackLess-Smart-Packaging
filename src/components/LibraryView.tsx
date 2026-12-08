@@ -435,9 +435,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           {previewMetrics && (
             <div className="rounded-lg bg-[var(--bg-surface-subtle)] border border-[var(--border-default)] p-3 text-xs space-y-1">
-              <div className="font-semibold text-[var(--text-primary)]">Live Material Estimate</div>
+              <div className="font-semibold text-[var(--text-primary)]">Live Box Preview</div>
               <div className="flex justify-between text-[var(--text-secondary)]">
-                <span>Usable Internal:</span>
+                <span>Inside Size:</span>
                 <span className="font-mono text-[var(--text-primary)]">
                   {previewMetrics.internalValid
                     ? formatDimsTriple(previewMetrics.internalMm, form.dimensionUnit)
@@ -445,15 +445,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between text-[var(--text-secondary)]">
-                <span>Est. Surface Area:</span>
+                <span>Estimated Material Used:</span>
                 <span className="font-mono text-[var(--text-primary)]">
-                  {formatArea(previewMetrics.surfaceCm2)}
-                </span>
-              </div>
-              <div className="flex justify-between text-[var(--text-secondary)]">
-                <span>Est. Cardboard Mass:</span>
-                <span className="font-mono text-[var(--text-primary)]">
-                  {formatMass(previewMetrics.massG)}
+                  {formatMass(previewMetrics.massG)} ({formatArea(previewMetrics.surfaceCm2)})
                 </span>
               </div>
             </div>
@@ -479,10 +473,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
-              Reusable Packaging Library ({boxes.length})
+              Available Boxes ({boxes.length})
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Saved locally in your browser. All options here are automatically tested during optimization.
+              Saved in your browser and tested automatically during optimization.
             </p>
           </div>
           <button
@@ -550,29 +544,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                     <div className="grid grid-cols-2 gap-2 text-xs bg-[var(--bg-surface-subtle)] rounded-md p-2.5 border border-[var(--border-default)]">
                       <div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">Usable Internal</div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">Inside Size</div>
                         <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatDimsTriple(internalMm, box.dimensionUnit)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">Internal Volume</div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">Space Inside</div>
                         <div className="font-mono font-medium text-[var(--text-primary)]">
                           {formatVolume(vol)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">Est. Cardboard Area</div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">Est. Material Used</div>
                         <div className="font-mono font-medium text-[var(--text-primary)]">
-                          {formatArea(area)}
+                          {formatMass(mass)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          Est. Mass ({box.boardGsm} gsm)
-                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">Surface Area</div>
                         <div className="font-mono font-medium text-[var(--text-primary)]">
-                          {formatMass(mass)}
+                          {formatArea(area)}
                         </div>
                       </div>
                     </div>
