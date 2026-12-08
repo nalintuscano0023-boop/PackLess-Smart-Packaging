@@ -58,14 +58,15 @@ function safeWrite<T>(key: string, value: T): void {
 
 export function loadBoxes(): BoxOption[] {
   const parsed = safeReadJson(KEYS.boxes);
-  if (!Array.isArray(parsed)) return STARTER_BOXES;
+  if (!Array.isArray(parsed)) return [...STARTER_BOXES];
+  if (parsed.length === 0) return [];
 
   const valid = parsed
     .slice(0, SECURITY_LIMITS.MAX_STORED_ITEMS)
     .map(sanitizeBoxOption)
     .filter((b): b is BoxOption => b !== null);
 
-  return valid.length > 0 ? valid : STARTER_BOXES;
+  return valid.length > 0 ? valid : [...STARTER_BOXES];
 }
 
 export function saveBoxes(boxes: BoxOption[]): void {
@@ -78,14 +79,15 @@ export function saveBoxes(boxes: BoxOption[]): void {
 
 export function loadSavedProducts(): SavedProduct[] {
   const parsed = safeReadJson(KEYS.products);
-  if (!Array.isArray(parsed)) return STARTER_SAVED_PRODUCTS;
+  if (!Array.isArray(parsed)) return [...STARTER_SAVED_PRODUCTS];
+  if (parsed.length === 0) return [];
 
   const valid = parsed
     .slice(0, SECURITY_LIMITS.MAX_STORED_ITEMS)
     .map(sanitizeSavedProduct)
     .filter((p): p is SavedProduct => p !== null);
 
-  return valid.length > 0 ? valid : STARTER_SAVED_PRODUCTS;
+  return valid.length > 0 ? valid : [...STARTER_SAVED_PRODUCTS];
 }
 
 export function saveSavedProducts(products: SavedProduct[]): void {

@@ -40,7 +40,6 @@ import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
 import { ImpactReportView } from './components/ImpactReportView';
 import { AboutView } from './components/AboutView';
 import {
-  clearAllBoxPhotos,
   deleteBoxPhoto,
   loadAllBoxPhotos,
   saveBoxPhoto,
@@ -84,10 +83,10 @@ export function App() {
   const [boxPhotos, setBoxPhotos] = useState<Record<string, string>>({});
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
-    () => loadSavedProducts()[0]?.id ?? ''
+    () => savedProducts[0]?.id ?? ''
   );
   const [product, setProduct] = useState<ProductSpec>(() => {
-    const first = loadSavedProducts()[0];
+    const first = savedProducts[0];
     return first
       ? {
           name: first.name,
@@ -100,16 +99,29 @@ export function App() {
           fragile: first.fragile,
           allowRotation: first.allowRotation,
           keepUpright: first.keepUpright,
+          ...(first.category ? { category: first.category } : {}),
+          ...(first.hasPhoto ? { hasPhoto: first.hasPhoto } : {}),
+          ...(first.photoAssetPath ? { photoAssetPath: first.photoAssetPath } : {}),
         }
-      : { ...SAMPLE_SCENARIOS[0].product };
+      : {
+          name: '',
+          length: 0,
+          width: 0,
+          height: 0,
+          dimensionUnit: userPreferences.defaultDimensionUnit,
+          weight: 1,
+          weightUnit: userPreferences.defaultWeightUnit,
+          fragile: false,
+          allowRotation: true,
+          keepUpright: false,
+        };
   });
   const [baselineBoxId, setBaselineBoxId] = useState<string>(() => {
-    const initialBoxes = loadBoxes();
-    const preferred = loadSavedProducts()[0]?.preferredBaselineBoxId;
-    if (preferred && initialBoxes.some((b) => b.id === preferred)) {
+    const preferred = savedProducts[0]?.preferredBaselineBoxId;
+    if (preferred && boxes.some((b) => b.id === preferred)) {
       return preferred;
     }
-    return initialBoxes.find((b) => b.id === 'box-oversized-lg')?.id ?? initialBoxes[0]?.id ?? '';
+    return boxes.find((b) => b.id === 'box-oversized-lg')?.id ?? boxes[0]?.id ?? '';
   });
 
   useEffect(() => {
@@ -247,9 +259,18 @@ export function App() {
   };
 
   const handleResetBoxes = () => {
+    const boxIds = new Set(boxes.map((b) => b.id));
     setBoxes(STARTER_BOXES);
-    setBoxPhotos({});
-    void clearAllBoxPhotos();
+    setBoxPhotos((prev) => {
+      const next = { ...prev };
+      for (const id of boxIds) {
+        delete next[id];
+      }
+      return next;
+    });
+    for (const id of boxIds) {
+      void deleteBoxPhoto(id);
+    }
     setBaselineBoxId('box-oversized-lg');
   };
 

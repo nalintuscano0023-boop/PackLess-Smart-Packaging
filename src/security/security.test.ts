@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { optimizePackaging } from '../engine/optimizer';
 import { generateBatchCsv, runBatchOptimization } from '../engine/batchOptimizer';
 import { calculateMultiOrderImpact, generateImpactCsv } from '../engine/impact';
-import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
+import { DEFAULT_SETTINGS, STARTER_BOXES, STARTER_SAVED_PRODUCTS } from '../data/presets';
 import {
   SECURITY_LIMITS,
   sanitizeAllocationRecord,
@@ -22,11 +22,14 @@ import {
   loadAllocations,
   loadBoxes,
   loadSavedOptimizations,
+  loadSavedProducts,
   loadSettings,
   loadSimulationCounts,
   saveAllocations,
+  saveBoxes,
+  saveSavedProducts,
 } from '../storage/localStore';
-import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
+import { BoxOption, ProductSpec, SavedOptimization, SavedProduct } from '../types/packaging';
 
 describe('PackLess Security & Input Hardening', () => {
   it('rejects NaN, Infinity, negative, and oversized dimensions/weights in optimizer', () => {
@@ -292,6 +295,81 @@ describe('PackLess Security & Input Hardening', () => {
       expect(valid).not.toBeNull();
       saveAllocations(valid ? [valid] : []);
       expect(loadAllocations()).toHaveLength(1);
+    });
+
+    it('initializes starter items when storage is missing, respects intentionally empty arrays, and recovers safely from malformed data', () => {
+      // 1. First-time initialization with no stored values -> starter defaults
+      expect(loadBoxes()).toEqual(STARTER_BOXES);
+      expect(loadSavedProducts()).toEqual(STARTER_SAVED_PRODUCTS);
+
+      // 2 & 3. Loading intentionally empty arrays -> stays empty (no starter restore)
+      store.set('packless_boxes_v1', '[]');
+      store.set('packless_saved_products_v1', '[]');
+      expect(loadBoxes()).toEqual([]);
+      expect(loadSavedProducts()).toEqual([]);
+
+      // 4, 5 & 9. Loading existing saved records preserves custom IDs and data
+      const customBox: BoxOption = {
+        id: 'custom-box-42',
+        name: 'Custom Parcel Box',
+        length: 25,
+        width: 18,
+        height: 12,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 450,
+        availableQty: 35,
+      };
+      const customProd: SavedProduct = {
+        id: 'custom-prod-99',
+        name: 'Ceramic Lamp',
+        length: 20,
+        width: 14,
+        height: 10,
+        dimensionUnit: 'cm',
+        weight: 0.8,
+        weightUnit: 'kg',
+        fragile: true,
+        allowRotation: true,
+        keepUpright: true,
+        preferredBaselineBoxId: 'custom-box-42',
+        defaultOrderQty: 5,
+        updatedAt: '2026-12-08T12:00:00.000Z',
+        hasPhoto: true,
+        photoAssetPath: '/demo-products/water-bottle.png',
+      };
+      saveBoxes([customBox]);
+      saveSavedProducts([customProd]);
+      expect(loadBoxes()).toEqual([expect.objectContaining({ id: 'custom-box-42', name: 'Custom Parcel Box' })]);
+      expect(loadSavedProducts()).toEqual([
+        expect.objectContaining({
+          id: 'custom-prod-99',
+          name: 'Ceramic Lamp',
+          hasPhoto: true,
+          photoAssetPath: '/demo-products/water-bottle.png',
+        }),
+      ]);
+
+      // 6, 7 & 10. Deleting every record -> persists empty across simulated browser reload
+      saveBoxes([]);
+      saveSavedProducts([]);
+      expect(loadBoxes()).toEqual([]);
+      expect(loadSavedProducts()).toEqual([]);
+
+      // 8. Malformed JSON, wrong top-level structures, or all-corrupted arrays recover safely
+      // without silently overwriting stored keys
+      store.set('packless_boxes_v1', '{invalid json');
+      store.set('packless_saved_products_v1', '[{"corrupt": true}]');
+      expect(loadBoxes()).toEqual(STARTER_BOXES);
+      expect(loadSavedProducts()).toEqual(STARTER_SAVED_PRODUCTS);
+      expect(store.get('packless_boxes_v1')).toBe('{invalid json');
+      expect(store.get('packless_saved_products_v1')).toBe('[{"corrupt": true}]');
+
+      // Mixed valid + corrupted entry preserves valid record
+      store.set('packless_boxes_v1', JSON.stringify([customBox, { broken: true }]));
+      expect(loadBoxes()).toEqual([expect.objectContaining({ id: 'custom-box-42' })]);
     });
   });
 

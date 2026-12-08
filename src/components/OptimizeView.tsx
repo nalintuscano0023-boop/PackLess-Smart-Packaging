@@ -1268,7 +1268,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               )}
 
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                {boxes.map((box) => {
+                {boxes.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4 text-center text-xs text-[var(--text-secondary)]">
+                    No available boxes. Add your own box or try a Demo Box using{' '}
+                    <strong className="text-[var(--text-primary)]">Photo / Demo Boxes</strong> above.
+                  </div>
+                ) : (
+                  boxes.map((box) => {
                   const checked = selectedBoxIds[box.id] !== false;
                   const thumb = getBoxThumb(box);
                   return (
@@ -1303,8 +1309,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           </span>
                         )}
                       </label>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono text-[11px] text-[var(--text-secondary)] mr-0.5">
                           {box.length}×{box.width}×{box.height} {box.dimensionUnit}
                         </span>
                         {!isDemoMode && !box.isDemo && (
@@ -1321,21 +1327,20 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {box.isDemo && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteBox(box.id)}
-                            aria-label={`Remove ${box.name}`}
-                            title="Remove demo box"
-                            className="p-1 rounded hover:bg-[var(--rose-bg)] text-[var(--rose-text)] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteBox(box.id)}
+                          aria-label={`Remove ${box.name}`}
+                          title={box.isDemo ? 'Remove demo box' : 'Delete saved box'}
+                          className="p-1 rounded hover:bg-[var(--rose-bg)] text-[var(--rose-text)] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
-                })}
+                })
+                )}
               </div>
 
               {boxes.some((b) => b.isDemo) && (
