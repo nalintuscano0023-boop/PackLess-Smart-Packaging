@@ -1,0 +1,436 @@
+import { describe, expect, it } from 'vitest';
+import { optimizePackaging } from './optimizer';
+import { runBatchOptimization } from './batchOptimizer';
+import { calculateMultiOrderImpact } from './impact';
+import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
+import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
+
+describe('PackLess Optimization Engine', () => {
+  it('rotates a non-fragile keyboard to fit a slim carton instead of an oversized box', () => {
+    const keyboard: ProductSpec = {
+      name: 'Wireless Keyboard',
+      length: 15,
+      width: 33,
+      height: 5,
+      dimensionUnit: 'cm',
+      weight: 0.85,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const result = optimizePackaging(keyboard, STARTER_BOXES, DEFAULT_SETTINGS, 'box-oversized-lg');
+
+    expect(result.valid).toBe(true);
+    expect(result.recommended).not.toBeNull();
+    // Slim Tech Carton M is 36 x 18 x 9 cm. Rotated keyboard is 33 x 15 x 5 cm + 1 cm (5 mm/side * 2) = 34 x 16 x 6 cm -> fits!
+    expect(result.recommended?.box.id).toBe('box-flat-md');
+    expect(result.recommended?.bestOrientation?.wasRotated).toBe(true);
+    expect(result.comparison?.surfaceAreaSavedCm2).toBeGreaterThan(0);
+    expect(result.comparison?.volumeReducedCm3).toBeGreaterThan(0);
+  });
+
+  it('rejects slim carton when product rotation is disabled', () => {
+    const keyboardNoRotate: ProductSpec = {
+      name: 'Wireless Keyboard',
+      length: 15,
+      width: 33,
+      height: 5,
+      dimensionUnit: 'cm',
+      weight: 0.85,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: false,
+      keepUpright: false,
+    };
+
+    const result = optimizePackaging(keyboardNoRotate, STARTER_BOXES, DEFAULT_SETTINGS);
+    const slimEval = result.evaluations.find((e) => e.box.id === 'box-flat-md');
+    expect(slimEval?.status).toBe('rejected');
+    expect(slimEval?.rejectionReason).toContain('width short');
+  });
+
+  it('respects keepUpright constraint for fragile liquids/ceramics', () => {
+    const tallBottle: ProductSpec = {
+      name: 'Tall Glass Decanter',
+      length: 10,
+      width: 10,
+      height: 22,
+      dimensionUnit: 'cm',
+      weight: 600,
+      weightUnit: 'g',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: true,
+    };
+
+    // With 20 mm per side clearance, required height is 22 + 4 = 26 cm.
+    // Standard Retail Carton M (32x24x16) could fit it lying down, but keepUpright=true forbids tipping!
+    const result = optimizePackaging(tallBottle, STARTER_BOXES, DEFAULT_SETTINGS);
+    expect(result.recommended?.box.id).toBe('box-bulk-xl'); // Only XL (height 30 cm) fits upright >= 26 cm
+  });
+
+  it('rejects boxes that fit raw product dimensions but violate fragile clearance', () => {
+    const fragileItem: ProductSpec = {
+      name: 'Ceramic Mug',
+      length: 16,
+      width: 16,
+      height: 14,
+      dimensionUnit: 'cm',
+      weight: 500,
+      weightUnit: 'g',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    // Eco Cube Carton S is 18 x 18 x 16 cm internal.
+    // Raw product fits (16<=18, 16<=18, 14<=16), but fragile needs 2 cm/side -> 20 x 20 x 18 cm!
+    const result = optimizePackaging(fragileItem, STARTER_BOXES, DEFAULT_SETTINGS);
+    const cubeEval = result.evaluations.find((e) => e.box.id === 'box-cube-sm');
+    expect(cubeEval?.status).toBe('rejected');
+    expect(cubeEval?.rejectionReason).toContain('Insufficient protective clearance');
+    expect(result.recommended?.box.id).toBe('box-fragile-md');
+  });
+
+  it('selects lower cardboard surface area / mass over smaller internal volume when material differs', () => {
+    const product: ProductSpec = {
+      name: 'Standard Apparel Box',
+      length: 19,
+      width: 14,
+      height: 4,
+      dimensionUnit: 'cm',
+      weight: 300,
+      weightUnit: 'g',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const boxes: BoxOption[] = [
+      {
+        id: 'smaller-vol-thick',
+        name: 'Small Cube Double-Wall',
+        length: 20,
+        width: 15,
+        height: 12, // Volume = 3600 cm3, thick 6mm wall, 780 gsm
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'double-wall',
+        wallThicknessMm: 6,
+        boardGsm: 780,
+        availableQty: 50,
+      },
+      {
+        id: 'larger-vol-flat-thin',
+        name: 'Flat Mailer',
+        length: 25,
+        width: 20,
+        height: 8, // Volume = 4000 cm3 (larger volume!), thin 2mm wall, 350 gsm
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'kraft-mailer',
+        wallThicknessMm: 2,
+        boardGsm: 350,
+        availableQty: 50,
+      },
+    ];
+
+    const byArea = optimizePackaging(product, boxes, {
+      ...DEFAULT_SETTINGS,
+      optimizeBy: 'surface-area',
+    });
+    // Small Cube external: 21.2 * 16.2 * 13.2 -> SA = 2*(343.44 + 279.84 + 213.84) = 1674.24 cm2
+    // Flat Mailer external: 25.4 * 20.4 * 8.4 -> SA = 2*(518.16 + 213.36 + 171.36) = 1805.76 cm2
+    expect(byArea.recommended?.box.id).toBe('smaller-vol-thick');
+
+    const byMass = optimizePackaging(product, boxes, {
+      ...DEFAULT_SETTINGS,
+      optimizeBy: 'cardboard-mass',
+    });
+    // Flat Mailer mass: 0.1806 m2 * 350 = 63.2 g vs Cube: 0.1674 m2 * 780 = 130.6 g!
+    expect(byMass.recommended?.box.id).toBe('larger-vol-flat-thin');
+  });
+
+  it('converts inches and pounds accurately and accounts for external box measurements', () => {
+    const productInInches: ProductSpec = {
+      name: 'Book Bundle',
+      length: 8,
+      width: 6,
+      height: 2,
+      dimensionUnit: 'in',
+      weight: 2.2,
+      weightUnit: 'lb',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const externalBox: BoxOption[] = [
+      {
+        id: 'ext-box',
+        name: 'External Measured Carton',
+        length: 9,
+        width: 7,
+        height: 3,
+        dimensionUnit: 'in',
+        dimensionBasis: 'external',
+        materialType: 'double-wall',
+        wallThicknessMm: 6, // subtracts 12mm total -> ~0.47 in; with 10mm clearance total = 22mm < 25.4mm (1 in) -> fits!
+        boardGsm: 780,
+        availableQty: 10,
+      },
+    ];
+
+    const res = optimizePackaging(productInInches, externalBox, DEFAULT_SETTINGS);
+    expect(res.recommended?.box.id).toBe('ext-box');
+    // Internal length: 9*25.4 - 12 = 216.6 mm. Product: 8*25.4 = 203.2 mm. Slack = 13.4 mm >= 10 mm.
+    expect(res.recommended?.totalSlackMm?.length).toBeCloseTo(13.4, 1);
+  });
+
+  it('skips out-of-stock boxes when ignoreOutOfStock is true', () => {
+    const product: ProductSpec = {
+      name: 'Phone Case',
+      length: 16,
+      width: 9,
+      height: 2,
+      dimensionUnit: 'cm',
+      weight: 120,
+      weightUnit: 'g',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const boxes = STARTER_BOXES.map((b) =>
+      b.id === 'box-mailer-xs' ? { ...b, availableQty: 0 } : b
+    );
+
+    const res = optimizePackaging(product, boxes, {
+      ...DEFAULT_SETTINGS,
+      ignoreOutOfStock: true,
+    });
+
+    const mailer = res.evaluations.find((e) => e.box.id === 'box-mailer-xs');
+    expect(mailer?.status).toBe('rejected');
+    expect(mailer?.rejectionReason).toContain('Out of stock');
+    expect(res.recommended?.box.id).not.toBe('box-mailer-xs');
+  });
+
+  it('returns validation errors for non-positive dimensions', () => {
+    const badProduct: ProductSpec = {
+      name: '',
+      length: 0,
+      width: -5,
+      height: 10,
+      dimensionUnit: 'cm',
+      weight: 0,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const res = optimizePackaging(badProduct, STARTER_BOXES, DEFAULT_SETTINGS);
+    expect(res.valid).toBe(false);
+    expect(res.validationErrors.length).toBe(4);
+    expect(res.recommended).toBeNull();
+  });
+
+  it('aggregates multi-order impact estimates accurately', () => {
+    const saved: SavedOptimization = {
+      id: 'sim-1',
+      createdAt: '2026-12-08T10:00:00Z',
+      product: {
+        name: 'Mug',
+        length: 20,
+        width: 15,
+        height: 13,
+        dimensionUnit: 'cm',
+        weight: 1,
+        weightUnit: 'kg',
+        fragile: true,
+        allowRotation: true,
+        keepUpright: true,
+      },
+      settings: DEFAULT_SETTINGS,
+      baselineBoxId: 'b1',
+      recommendedBoxId: 'b2',
+      baselineBoxName: 'Large Box',
+      recommendedBoxName: 'Medium Box',
+      productVolumeCm3: 3900,
+      baselineSurfaceAreaCm2: 7000,
+      recommendedSurfaceAreaCm2: 3000,
+      baselineCardboardMassG: 500,
+      recommendedCardboardMassG: 200,
+      baselineInternalVolumeCm3: 35000,
+      recommendedInternalVolumeCm3: 10000,
+      surfaceAreaSavedCm2: 4000,
+      cardboardMassSavedG: 300,
+      volumeReducedCm3: 25000,
+      emptySpaceReducedCm3: 25000,
+      explanationSummary: 'Test',
+    };
+
+    const impact = calculateMultiOrderImpact([{ optimization: saved, orderCount: 100 }]);
+    expect(impact.totalOrders).toBe(100);
+    expect(impact.areaSavedCm2).toBe(400000);
+    expect(impact.massSavedG).toBe(30000);
+    expect(impact.volumeReducedCm3).toBe(2500000);
+    expect(impact.areaSavedPct).toBeCloseTo(57.14, 1);
+  });
+
+  it('excludes damaged or contaminated packaging and prioritizes clean reusable options', () => {
+    const organizer: ProductSpec = {
+      name: 'Bamboo Desk Organizer',
+      length: 19,
+      width: 14,
+      height: 9,
+      dimensionUnit: 'cm',
+      weight: 0.55,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const customBoxes: BoxOption[] = [
+      {
+        id: 'damaged-reusable',
+        name: 'Damaged Mailer',
+        length: 22,
+        width: 17,
+        height: 11,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 400,
+        availableQty: 50,
+        isReusable: true,
+        condition: 'damaged',
+      },
+      {
+        id: 'clean-reusable',
+        name: 'Reclaimed Returnable Carton M',
+        length: 25,
+        width: 19,
+        height: 12,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 450,
+        availableQty: 40,
+        isReusable: true,
+        condition: 'good',
+      },
+      {
+        id: 'new-tight-box',
+        name: 'New Tight Box',
+        length: 21,
+        width: 16,
+        height: 11,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 450,
+        availableQty: 200,
+        isReusable: false,
+        condition: 'good',
+      },
+    ];
+
+    const res = optimizePackaging(organizer, customBoxes, {
+      ...DEFAULT_SETTINGS,
+      preferReusable: true,
+    });
+
+    const damaged = res.evaluations.find((e) => e.box.id === 'damaged-reusable');
+    expect(damaged?.status).toBe('rejected');
+    expect(damaged?.rejectionReason).toContain('Unsafe packaging excluded');
+
+    // Clean reusable box fits within 1.45x area of New Tight Box and should be recommended first
+    expect(res.recommended?.box.id).toBe('clean-reusable');
+  });
+
+  it('adjusts protection priority in Maximum Product Protection mode and returns unique smart alternatives', () => {
+    const glassBottle: ProductSpec = {
+      name: 'Glass Vase',
+      length: 15,
+      width: 12,
+      height: 12,
+      dimensionUnit: 'cm',
+      weight: 800,
+      weightUnit: 'g',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: true,
+    };
+
+    const res = optimizePackaging(
+      glassBottle,
+      STARTER_BOXES,
+      { ...DEFAULT_SETTINGS, decisionMode: 'max-protection' },
+      'box-oversized-lg',
+      20
+    );
+
+    expect(res.valid).toBe(true);
+    // Max protection adds +10 mm to fragile 20 mm = 30 mm/side (6 cm total), requiring 21 x 18 x 18
+    // CushionGuard Double-Wall M (26x22x18) fits and is double-wall!
+    expect(res.recommended?.box.materialType).toBe('double-wall');
+    expect(res.alternatives.length).toBeGreaterThanOrEqual(2);
+    const ids = res.alternatives.map((a) => a.evaluation.box.id);
+    expect(new Set(ids).size).toBe(ids.length); // Strictly deduplicated alternatives
+  });
+
+  it('tracks inventory shortages, allocates safe fallbacks, and groups compatible SKUs in batch mode', () => {
+    const productA: ProductSpec = {
+      name: 'Desk Organizer A',
+      length: 19,
+      width: 14,
+      height: 9,
+      dimensionUnit: 'cm',
+      weight: 0.5,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+    const productB: ProductSpec = {
+      name: 'Desk Organizer B',
+      length: 18,
+      width: 13,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 0.45,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    // Reclaimed Returnable Carton M has 40 in stock in STARTER_BOXES.
+    // Requesting 30 of A and 30 of B (60 total) triggers a shortage of 20 units on B and assigns Standard Retail Carton M!
+    const batch = runBatchOptimization(
+      [
+        { id: 'a', product: productA, baselineBoxId: 'box-oversized-lg', orderQty: 30 },
+        { id: 'b', product: productB, baselineBoxId: 'box-oversized-lg', orderQty: 30 },
+      ],
+      STARTER_BOXES,
+      DEFAULT_SETTINGS
+    );
+
+    expect(batch.totalOrders).toBe(60);
+    expect(batch.reusableUnitsUsed).toBe(40);
+    expect(batch.newUnitsUsed).toBe(20);
+    expect(batch.shortages.length).toBe(1);
+    expect(batch.shortages[0].shortfallQty).toBe(20);
+    expect(batch.shortages[0].alternativeBox).not.toBeNull();
+    expect(batch.groups.length).toBe(1); // Both compatible SKUs grouped onto the same box & tier
+    expect(batch.areaSavedCm2).toBeGreaterThan(0);
+  });
+});

@@ -1,0 +1,619 @@
+import React, { useMemo, useState } from 'react';
+import { Copy, Edit2, PackagePlus, Recycle, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+  BoxOption,
+  DimensionUnit,
+  MaterialType,
+  PackagingCondition,
+} from '../types/packaging';
+import {
+  MATERIAL_PRESETS,
+  formatArea,
+  formatDimsTriple,
+  formatMass,
+  formatVolume,
+  toMm,
+} from '../engine/units';
+import { SECURITY_LIMITS, sanitizeText } from '../security/sanitize';
+import {
+  calcExternalSurfaceAreaCm2,
+  calcVolumeCm3,
+  resolveBoxDimensionsMm,
+} from '../engine/optimizer';
+
+interface LibraryViewProps {
+  boxes: BoxOption[];
+  onSaveBox: (box: BoxOption) => void;
+  onDeleteBox: (id: string) => void;
+  onResetDefaults: () => void;
+}
+
+interface BoxFormState {
+  id: string | null;
+  name: string;
+  length: string;
+  width: string;
+  height: string;
+  dimensionUnit: DimensionUnit;
+  dimensionBasis: 'internal' | 'external';
+  materialType: MaterialType;
+  wallThicknessMm: string;
+  boardGsm: string;
+  availableQty: string;
+  isReusable: boolean;
+  condition: PackagingCondition;
+  notes: string;
+}
+
+const EMPTY_FORM: BoxFormState = {
+  id: null,
+  name: '',
+  length: '28',
+  width: '20',
+  height: '14',
+  dimensionUnit: 'cm',
+  dimensionBasis: 'internal',
+  materialType: 'single-wall',
+  wallThicknessMm: String(MATERIAL_PRESETS['single-wall'].defaultWallThicknessMm),
+  boardGsm: String(MATERIAL_PRESETS['single-wall'].defaultBoardGsm),
+  availableQty: '',
+  isReusable: false,
+  condition: 'good',
+  notes: '',
+};
+
+export const LibraryView: React.FC<LibraryViewProps> = ({
+  boxes,
+  onSaveBox,
+  onDeleteBox,
+  onResetDefaults,
+}) => {
+  const [form, setForm] = useState<BoxFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleMaterialChange = (materialType: MaterialType) => {
+    const preset = MATERIAL_PRESETS[materialType];
+    setForm((prev) => ({
+      ...prev,
+      materialType,
+      wallThicknessMm: String(preset.defaultWallThicknessMm),
+      boardGsm: String(preset.defaultBoardGsm),
+    }));
+  };
+
+  const previewMetrics = useMemo(() => {
+    const l = parseFloat(form.length);
+    const w = parseFloat(form.width);
+    const h = parseFloat(form.height);
+    const wall = parseFloat(form.wallThicknessMm) || 0;
+    const gsm = parseFloat(form.boardGsm) || 0;
+
+    if (!Number.isFinite(l) || !Number.isFinite(w) || !Number.isFinite(h) || l <= 0 || w <= 0 || h <= 0) {
+      return null;
+    }
+
+    const tempBox: BoxOption = {
+      id: 'preview',
+      name: form.name || 'Preview',
+      length: l,
+      width: w,
+      height: h,
+      dimensionUnit: form.dimensionUnit,
+      dimensionBasis: form.dimensionBasis,
+      materialType: form.materialType,
+      wallThicknessMm: Math.max(0, wall),
+      boardGsm: Math.max(0, gsm),
+      availableQty: null,
+    };
+
+    const { internalMm, externalMm } = resolveBoxDimensionsMm(tempBox);
+    const internalValid =
+      internalMm.length > 0 && internalMm.width > 0 && internalMm.height > 0;
+    const surfaceCm2 = calcExternalSurfaceAreaCm2(externalMm);
+    const massG = (surfaceCm2 / 10000) * Math.max(0, gsm);
+    const volCm3 = internalValid ? calcVolumeCm3(internalMm) : 0;
+
+    return { internalMm, externalMm, internalValid, surfaceCm2, massG, volCm3 };
+  }, [form]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const l = parseFloat(form.length);
+    const w = parseFloat(form.width);
+    const h = parseFloat(form.height);
+    const wall = parseFloat(form.wallThicknessMm);
+    const gsm = parseFloat(form.boardGsm);
+    const qtyRaw = form.availableQty.trim();
+    const qty = qtyRaw === '' ? null : parseInt(qtyRaw, 10);
+
+    const cleanName = sanitizeText(form.name, SECURITY_LIMITS.MAX_NAME_LENGTH);
+    if (!cleanName) {
+      setFormError('Please enter a box name.');
+      return;
+    }
+    if (![l, w, h].every((v) => Number.isFinite(v) && v > 0)) {
+      setFormError('Length, width, and height must be positive numbers.');
+      return;
+    }
+    if (
+      [l, w, h].some((v) => {
+        const mm = toMm(v, form.dimensionUnit);
+        return !Number.isFinite(mm) || mm > SECURITY_LIMITS.MAX_DIM_MM;
+      })
+    ) {
+      setFormError('Box dimensions cannot exceed 10 meters (10,000 mm) per side.');
+      return;
+    }
+    if (!Number.isFinite(wall) || wall < 0 || wall > SECURITY_LIMITS.MAX_WALL_MM) {
+      setFormError(`Wall thickness must be between 0 and ${SECURITY_LIMITS.MAX_WALL_MM} mm.`);
+      return;
+    }
+    if (
+      !Number.isFinite(gsm) ||
+      gsm < SECURITY_LIMITS.MIN_BOARD_GSM ||
+      gsm > SECURITY_LIMITS.MAX_BOARD_GSM
+    ) {
+      setFormError(
+        `Board weight (GSM) must be between ${SECURITY_LIMITS.MIN_BOARD_GSM} and ${SECURITY_LIMITS.MAX_BOARD_GSM}.`
+      );
+      return;
+    }
+    if (
+      qty !== null &&
+      (!Number.isFinite(qty) || qty < 0 || qty > SECURITY_LIMITS.MAX_QUANTITY)
+    ) {
+      setFormError(
+        `Available quantity must be between 0 and ${SECURITY_LIMITS.MAX_QUANTITY.toLocaleString()} (or leave blank).`
+      );
+      return;
+    }
+    if (previewMetrics && !previewMetrics.internalValid) {
+      setFormError('Wall thickness is too large for these external dimensions.');
+      return;
+    }
+
+    const cleanNotes = sanitizeText(form.notes, SECURITY_LIMITS.MAX_NOTES_LENGTH);
+    setFormError(null);
+    onSaveBox({
+      id: form.id ?? `box-${Date.now()}`,
+      name: cleanName,
+      length: l,
+      width: w,
+      height: h,
+      dimensionUnit: form.dimensionUnit,
+      dimensionBasis: form.dimensionBasis,
+      materialType: form.materialType,
+      wallThicknessMm: wall,
+      boardGsm: gsm,
+      availableQty: qty,
+      isReusable: form.isReusable,
+      condition: form.condition,
+      notes: cleanNotes || undefined,
+    });
+    setForm(EMPTY_FORM);
+  };
+
+  const startEdit = (box: BoxOption) => {
+    setFormError(null);
+    setForm({
+      id: box.id,
+      name: box.name,
+      length: String(box.length),
+      width: String(box.width),
+      height: String(box.height),
+      dimensionUnit: box.dimensionUnit,
+      dimensionBasis: box.dimensionBasis,
+      materialType: box.materialType,
+      wallThicknessMm: String(box.wallThicknessMm),
+      boardGsm: String(box.boardGsm),
+      availableQty: box.availableQty === null ? '' : String(box.availableQty),
+      isReusable: Boolean(box.isReusable),
+      condition: box.condition ?? 'good',
+      notes: box.notes ?? '',
+    });
+  };
+
+  const duplicateBox = (box: BoxOption) => {
+    onSaveBox({
+      ...box,
+      id: `box-${Date.now()}`,
+      name: `${box.name} (Copy)`,
+    });
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Add / Edit Box Form */}
+      <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <PackagePlus className="w-4 h-4 text-emerald-700" />
+            {form.id ? 'Edit Packaging Option' : 'Add Packaging Option'}
+          </h2>
+          {form.id && (
+            <button
+              type="button"
+              onClick={() => {
+                setForm(EMPTY_FORM);
+                setFormError(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Cancel Edit
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Box Name</label>
+            <input
+              type="text"
+              maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="e.g., Medium E-Commerce Carton"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>
+              <select
+                value={form.dimensionUnit}
+                onChange={(e) =>
+                  setForm({ ...form, dimensionUnit: e.target.value as DimensionUnit })
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="cm">Centimeters (cm)</option>
+                <option value="mm">Millimeters (mm)</option>
+                <option value="in">Inches (in)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Dimensions Are
+              </label>
+              <select
+                value={form.dimensionBasis}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    dimensionBasis: e.target.value as 'internal' | 'external',
+                  })
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="internal">Internal (Usable)</option>
+                <option value="external">External (Outer)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Length ({form.dimensionUnit})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={form.length}
+                onChange={(e) => setForm({ ...form, length: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Width ({form.dimensionUnit})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={form.width}
+                onChange={(e) => setForm({ ...form, width: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Height ({form.dimensionUnit})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={form.height}
+                onChange={(e) => setForm({ ...form, height: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Material Type</label>
+            <select
+              value={form.materialType}
+              onChange={(e) => handleMaterialChange(e.target.value as MaterialType)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+            >
+              {Object.values(MATERIAL_PRESETS).map((preset) => (
+                <option key={preset.type} value={preset.type}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Wall (mm)
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                value={form.wallThicknessMm}
+                onChange={(e) => setForm({ ...form, wallThicknessMm: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Board (gsm)
+              </label>
+              <input
+                type="number"
+                step="10"
+                min="50"
+                value={form.boardGsm}
+                onChange={(e) => setForm({ ...form, boardGsm: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Stock Qty
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={form.availableQty}
+                onChange={(e) => setForm({ ...form, availableQty: e.target.value })}
+                placeholder="Any"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-5">
+              <input
+                type="checkbox"
+                checked={form.isReusable}
+                onChange={(e) => setForm({ ...form, isReusable: e.target.checked })}
+                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+              />
+              <span className="font-medium">Reusable Packaging</span>
+            </label>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Condition</label>
+              <select
+                value={form.condition}
+                onChange={(e) =>
+                  setForm({ ...form, condition: e.target.value as PackagingCondition })
+                }
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="good">Good (Safe)</option>
+                <option value="fair">Fair (Usable)</option>
+                <option value="damaged">Damaged (Exclude)</option>
+                <option value="contaminated">Contaminated (Exclude)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Notes (optional)
+            </label>
+            <input
+              type="text"
+              maxLength={SECURITY_LIMITS.MAX_NOTES_LENGTH}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="e.g., Supplier SKU or best use case"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+            />
+          </div>
+
+          {previewMetrics && (
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <div className="font-semibold text-slate-700">Live Material Estimate</div>
+              <div className="flex justify-between text-slate-600">
+                <span>Usable Internal:</span>
+                <span className="font-mono text-slate-900">
+                  {previewMetrics.internalValid
+                    ? formatDimsTriple(previewMetrics.internalMm, form.dimensionUnit)
+                    : 'Invalid'}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Est. Surface Area:</span>
+                <span className="font-mono text-slate-900">
+                  {formatArea(previewMetrics.surfaceCm2)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Est. Cardboard Mass:</span>
+                <span className="font-mono text-slate-900">
+                  {formatMass(previewMetrics.massG)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {formError && (
+            <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+              {formError}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="w-full rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white py-2.5 text-sm font-semibold transition-colors cursor-pointer"
+          >
+            {form.id ? 'Update Box in Library' : 'Add Box to Library'}
+          </button>
+        </form>
+      </div>
+
+      {/* Saved Packaging Library List */}
+      <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Reusable Packaging Library ({boxes.length})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Saved locally in your browser. All options here are automatically tested during optimization.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 cursor-pointer self-start"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Restore Starter Boxes
+          </button>
+        </div>
+
+        {boxes.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-10 text-center space-y-2">
+            <div className="text-sm font-medium text-slate-800">Your packaging library is empty</div>
+            <p className="text-xs text-slate-500">
+              Add a box on the left or restore starter boxes to start optimizing.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {boxes.map((box) => {
+              const { internalMm } = resolveBoxDimensionsMm(box);
+              const { externalMm } = resolveBoxDimensionsMm(box);
+              const area = calcExternalSurfaceAreaCm2(externalMm);
+              const mass = (area / 10000) * box.boardGsm;
+              const vol = calcVolumeCm3(internalMm);
+              const preset = MATERIAL_PRESETS[box.materialType];
+
+              return (
+                <div
+                  key={box.id}
+                  className="rounded-lg border border-slate-200 p-4 hover:border-slate-300 transition-colors flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="text-sm font-semibold text-slate-900">{box.name}</h3>
+                          {box.isReusable && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              <Recycle className="w-2.5 h-2.5" /> Reusable
+                            </span>
+                          )}
+                          {(box.condition === 'damaged' || box.condition === 'contaminated') && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                              <ShieldAlert className="w-2.5 h-2.5" /> {box.condition}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-500">{preset.label}</span>
+                      </div>
+                      {box.availableQty !== null && (
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                            box.availableQty === 0
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {box.availableQty === 0 ? 'Out of stock' : `${box.availableQty} in stock`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-md p-2.5 border border-slate-100">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Usable Internal</div>
+                        <div className="font-mono font-medium text-slate-800">
+                          {formatDimsTriple(internalMm, box.dimensionUnit)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Internal Volume</div>
+                        <div className="font-mono font-medium text-slate-800">
+                          {formatVolume(vol)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Est. Cardboard Area</div>
+                        <div className="font-mono font-medium text-slate-800">
+                          {formatArea(area)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">
+                          Est. Mass ({box.boardGsm} gsm)
+                        </div>
+                        <div className="font-mono font-medium text-slate-800">
+                          {formatMass(mass)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {box.notes && (
+                      <p className="text-xs text-slate-500 leading-snug">{box.notes}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => startEdit(box)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateBox(box)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteBox(box.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,271 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { optimizePackaging } from '../engine/optimizer';
+import { generateBatchCsv, runBatchOptimization } from '../engine/batchOptimizer';
+import { calculateMultiOrderImpact, generateImpactCsv } from '../engine/impact';
+import { DEFAULT_SETTINGS, STARTER_BOXES } from '../data/presets';
+import {
+  SECURITY_LIMITS,
+  sanitizeBoxOption,
+  sanitizeCsvCell,
+  sanitizeExportFilename,
+  sanitizeSavedOptimization,
+  sanitizeSettings,
+  sanitizeSimulationCounts,
+  sanitizeText,
+} from './sanitize';
+import {
+  loadBoxes,
+  loadSavedOptimizations,
+  loadSettings,
+  loadSimulationCounts,
+} from '../storage/localStore';
+import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
+
+describe('PackLess Security & Input Hardening', () => {
+  it('rejects NaN, Infinity, negative, and oversized dimensions/weights in optimizer', () => {
+    const maliciousProduct: ProductSpec = {
+      name: 'Oversized Extreme Item',
+      length: 50000, // 500 meters in cm (> 10,000 mm limit)
+      width: Infinity,
+      height: -10,
+      dimensionUnit: 'cm',
+      weight: 999999, // > 50,000 kg limit
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const res = optimizePackaging(maliciousProduct, STARTER_BOXES, DEFAULT_SETTINGS);
+    expect(res.valid).toBe(false);
+    expect(res.recommended).toBeNull();
+    expect(res.validationErrors.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('rejects boxes with extreme dimensions, invalid GSM, or excessive wall thickness', () => {
+    const normalProduct: ProductSpec = {
+      name: 'Standard Item',
+      length: 15,
+      width: 10,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 1,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const badBoxes: BoxOption[] = [
+      {
+        id: 'bad-gsm',
+        name: 'Corrupt GSM Box',
+        length: 20,
+        width: 20,
+        height: 20,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 999999, // Exceeds MAX_BOARD_GSM
+        availableQty: 10,
+      },
+      {
+        id: 'overflow-dim',
+        name: 'Overflow Box',
+        length: 1e12,
+        width: 20,
+        height: 20,
+        dimensionUnit: 'cm',
+        dimensionBasis: 'internal',
+        materialType: 'single-wall',
+        wallThicknessMm: 3,
+        boardGsm: 450,
+        availableQty: 10,
+      },
+    ];
+
+    const res = optimizePackaging(normalProduct, badBoxes, DEFAULT_SETTINGS);
+    expect(res.valid).toBe(true);
+    expect(res.recommended).toBeNull();
+    expect(res.evaluations.every((e) => e.status === 'rejected')).toBe(true);
+  });
+
+  it('prevents CSV formula injection across product and box names', () => {
+    const payloads = ['=CMD("calc")', '+1+1', '-2+3', '@SUM(A1:A2)', '\t=1', '  +HYPERLINK("x")'];
+    for (const payload of payloads) {
+      const cell = sanitizeCsvCell(payload);
+      // Must be quoted and start with single quote after opening quote
+      expect(cell.startsWith('"\'')).toBe(true);
+    }
+
+    const maliciousSaved: SavedOptimization = {
+      id: 'opt-xss',
+      createdAt: '2026-12-08T10:00:00Z',
+      product: {
+        name: '=cmd|"/C calc"!A0',
+        length: 15,
+        width: 10,
+        height: 5,
+        dimensionUnit: 'cm',
+        weight: 0.5,
+        weightUnit: 'kg',
+        fragile: false,
+        allowRotation: true,
+        keepUpright: false,
+      },
+      settings: DEFAULT_SETTINGS,
+      baselineBoxId: 'b1',
+      recommendedBoxId: 'b2',
+      baselineBoxName: '+SUM(1,2)',
+      recommendedBoxName: '@IMPORTXML("http://evil")',
+      productVolumeCm3: 750,
+      baselineSurfaceAreaCm2: 2000,
+      recommendedSurfaceAreaCm2: 1000,
+      baselineCardboardMassG: 100,
+      recommendedCardboardMassG: 50,
+      baselineInternalVolumeCm3: 3000,
+      recommendedInternalVolumeCm3: 1500,
+      surfaceAreaSavedCm2: 1000,
+      cardboardMassSavedG: 50,
+      volumeReducedCm3: 1500,
+      emptySpaceReducedCm3: 1500,
+      explanationSummary: 'Test',
+    };
+
+    const impact = calculateMultiOrderImpact([{ optimization: maliciousSaved, orderCount: 10 }]);
+    const impactCsv = generateImpactCsv([{ optimization: maliciousSaved, orderCount: 10 }], impact);
+    expect(impactCsv).toContain('"\'=cmd|""/C calc""!A0"');
+    expect(impactCsv).toContain('"\'+SUM(1,2)"');
+    expect(impactCsv).toContain('"\'@IMPORTXML(""http://evil"")"');
+
+    const batch = runBatchOptimization(
+      [
+        {
+          id: 'b1',
+          product: { ...maliciousSaved.product, name: '-1+1<script>alert(1)</script>' },
+          baselineBoxId: 'box-oversized-lg',
+          orderQty: 5,
+        },
+      ],
+      STARTER_BOXES,
+      DEFAULT_SETTINGS
+    );
+    const batchCsv = generateBatchCsv(batch, DEFAULT_SETTINGS);
+    expect(batchCsv).toContain('"\'-1+1<script>alert(1)</script>"');
+  });
+
+  it('sanitizes export filenames against path traversal and special characters', () => {
+    expect(sanitizeExportFilename('../../etc/passwd', 'csv')).toBe('etc-passwd.csv');
+    expect(sanitizeExportFilename('   ', 'txt')).toBe('packless-export.txt');
+    expect(sanitizeExportFilename('My Product: <script>alert(1)</script>', 'csv')).toBe(
+      'my-product-script-alert-1-script.csv'
+    );
+  });
+
+  it('strips control characters and enforces string length limits', () => {
+    const dirty = 'Hello\x00\x07\x1FWorld' + 'A'.repeat(500);
+    const clean = sanitizeText(dirty, SECURITY_LIMITS.MAX_NAME_LENGTH);
+    expect(clean.length).toBe(SECURITY_LIMITS.MAX_NAME_LENGTH);
+    expect(clean).not.toMatch(/[\u0000-\u001F\u007F]/);
+  });
+
+  it('clamps manipulated batch and impact order quantities safely', () => {
+    const normalProduct: ProductSpec = {
+      name: 'Keyboard',
+      length: 15,
+      width: 33,
+      height: 5,
+      dimensionUnit: 'cm',
+      weight: 0.85,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    };
+
+    const batch = runBatchOptimization(
+      [{ id: 'x', product: normalProduct, baselineBoxId: 'box-oversized-lg', orderQty: 1e15 }],
+      STARTER_BOXES,
+      DEFAULT_SETTINGS
+    );
+    expect(batch.totalOrders).toBe(SECURITY_LIMITS.MAX_QUANTITY);
+    expect(Number.isFinite(batch.areaSavedCm2)).toBe(true);
+  });
+
+  it('validates and recovers safely from corrupted localStorage data', () => {
+    // Reject corrupted objects & __proto__ gadgets
+    expect(sanitizeBoxOption(null)).toBeNull();
+    expect(sanitizeBoxOption({ name: '', length: -5 })).toBeNull();
+    expect(sanitizeSavedOptimization({ product: null, surfaceAreaSavedCm2: NaN })).toBeNull();
+
+    const sanitizedBox = sanitizeBoxOption({
+      id: '../bad id!',
+      name: 'Safe Box',
+      length: 25,
+      width: 20,
+      height: 15,
+      dimensionUnit: 'invalid_unit',
+      materialType: 'unknown_material',
+      wallThicknessMm: 9999,
+      boardGsm: -50,
+      availableQty: 1e12,
+      condition: 'evil_condition',
+    });
+
+    expect(sanitizedBox).not.toBeNull();
+    expect(sanitizedBox?.id).toBe('badid');
+    expect(sanitizedBox?.dimensionUnit).toBe('cm');
+    expect(sanitizedBox?.materialType).toBe('single-wall');
+    expect(sanitizedBox?.wallThicknessMm).toBe(SECURITY_LIMITS.MAX_WALL_MM);
+    expect(sanitizedBox?.boardGsm).toBe(SECURITY_LIMITS.MIN_BOARD_GSM);
+    expect(sanitizedBox?.availableQty).toBe(SECURITY_LIMITS.MAX_QUANTITY);
+    expect(sanitizedBox?.condition).toBe('good');
+
+    const safeSettings = sanitizeSettings({
+      decisionMode: 'hacked',
+      nonFragileClearanceMm: -100,
+      fragileClearanceMm: 99999,
+    });
+    expect(safeSettings.decisionMode).toBe('balanced');
+    expect(safeSettings.nonFragileClearanceMm).toBe(0);
+    expect(safeSettings.fragileClearanceMm).toBe(SECURITY_LIMITS.MAX_CLEARANCE_MM);
+
+    const parsedCounts = JSON.parse('{"__proto__": 5, "opt1": 999999999, "opt2": "bad"}');
+    const safeCounts = sanitizeSimulationCounts(parsedCounts);
+    expect(Object.prototype.hasOwnProperty.call(safeCounts, '__proto__')).toBe(false);
+    expect(safeCounts.opt1).toBe(SECURITY_LIMITS.MAX_QUANTITY);
+    expect(safeCounts.opt2).toBeUndefined();
+  });
+
+  describe('Browser localStorage corruption handling', () => {
+    const store = new Map<string, string>();
+    const originalWindow = globalThis.window;
+
+    beforeEach(() => {
+      store.clear();
+      (globalThis as unknown as { window: unknown }).window = {
+        localStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => store.set(k, v),
+        },
+      };
+    });
+
+    afterEach(() => {
+      (globalThis as unknown as { window: unknown }).window = originalWindow;
+    });
+
+    it('falls back safely when localStorage contains malformed JSON or wrong types', () => {
+      store.set('packless_boxes_v1', '{not valid json!!!');
+      store.set('packless_saved_optimizations_v1', '{"unexpected": true}');
+      store.set('packless_settings_v1', 'null');
+      store.set('packless_simulation_counts_v1', '[1,2,3]');
+
+      expect(loadBoxes().length).toBe(STARTER_BOXES.length);
+      expect(loadSavedOptimizations()).toEqual([]);
+      expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+      expect(loadSimulationCounts()).toEqual({});
+    });
+  });
+});

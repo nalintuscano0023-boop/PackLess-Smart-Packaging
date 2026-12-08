@@ -1,0 +1,249 @@
+export type DimensionUnit = 'cm' | 'mm' | 'in';
+export type WeightUnit = 'g' | 'kg' | 'lb';
+
+export type MaterialType =
+  | 'single-wall'
+  | 'double-wall'
+  | 'heavy-duty'
+  | 'kraft-mailer';
+
+export interface MaterialPreset {
+  type: MaterialType;
+  label: string;
+  shortLabel: string;
+  defaultWallThicknessMm: number;
+  defaultBoardGsm: number;
+  description: string;
+}
+
+export interface ProductSpec {
+  name: string;
+  length: number;
+  width: number;
+  height: number;
+  dimensionUnit: DimensionUnit;
+  weight: number;
+  weightUnit: WeightUnit;
+  fragile: boolean;
+  allowRotation: boolean;
+  keepUpright: boolean;
+}
+
+export type DecisionMode = 'balanced' | 'material-savings' | 'max-protection';
+export type PackagingCondition = 'good' | 'fair' | 'damaged' | 'contaminated';
+
+export interface BoxOption {
+  id: string;
+  name: string;
+  length: number;
+  width: number;
+  height: number;
+  dimensionUnit: DimensionUnit;
+  dimensionBasis: 'internal' | 'external';
+  materialType: MaterialType;
+  wallThicknessMm: number;
+  boardGsm: number;
+  availableQty: number | null;
+  isReusable?: boolean;
+  condition?: PackagingCondition;
+  notes?: string;
+}
+
+export interface SavedProduct extends ProductSpec {
+  id: string;
+  preferredBaselineBoxId: string;
+  defaultOrderQty: number;
+  updatedAt: string;
+}
+
+export interface UserPreferences {
+  defaultDimensionUnit: DimensionUnit;
+  defaultWeightUnit: WeightUnit;
+  defaultDecisionMode: DecisionMode;
+}
+
+export type OptimizationObjective = 'surface-area' | 'cardboard-mass';
+
+export interface OptimizationSettings {
+  decisionMode: DecisionMode;
+  preferReusable: boolean;
+  nonFragileClearanceMm: number;
+  fragileClearanceMm: number;
+  optimizeBy: OptimizationObjective;
+  ignoreOutOfStock: boolean;
+}
+
+export interface DimensionsMm {
+  length: number;
+  width: number;
+  height: number;
+}
+
+export interface OrientedProduct {
+  dimsMm: DimensionsMm;
+  orientationLabel: string;
+  wasRotated: boolean;
+  axesMapping: [string, string, string];
+}
+
+export interface BoxEvaluation {
+  box: BoxOption;
+  internalMm: DimensionsMm;
+  externalMm: DimensionsMm;
+  internalVolumeCm3: number;
+  externalVolumeCm3: number;
+  externalSurfaceAreaCm2: number;
+  estimatedCardboardMassG: number;
+  status: 'recommended' | 'suitable' | 'rejected';
+  rejectionReason?: string;
+  bestOrientation?: OrientedProduct;
+  totalSlackMm?: DimensionsMm;
+  sideClearanceMm?: DimensionsMm;
+  emptyVoidVolumeCm3?: number;
+  cushioningVolumeCm3?: number;
+  unfilledVoidVolumeCm3?: number;
+  spaceUtilizationPct?: number;
+  warnings: string[];
+}
+
+export interface OptimizationComparison {
+  baselineEval: BoxEvaluation;
+  recommendedEval: BoxEvaluation;
+  surfaceAreaSavedCm2: number;
+  surfaceAreaSavedPct: number;
+  cardboardMassSavedG: number;
+  cardboardMassSavedPct: number;
+  volumeReducedCm3: number;
+  volumeReducedPct: number;
+  emptySpaceReducedCm3: number;
+  emptySpaceReducedPct: number;
+}
+
+export type SmartAlternativeRole =
+  | 'material-efficiency'
+  | 'product-protection'
+  | 'available-inventory';
+
+export interface SmartAlternative {
+  role: SmartAlternativeRole;
+  title: string;
+  evaluation: BoxEvaluation;
+  reason: string;
+  tradeOff: string;
+  isReusableMatch: boolean;
+}
+
+export interface OptimizationResult {
+  valid: boolean;
+  validationErrors: string[];
+  productDimsMm: DimensionsMm;
+  productWeightG: number;
+  productVolumeCm3: number;
+  requiredClearancePerSideMm: number;
+  requiredEnvelopeMm: DimensionsMm;
+  evaluations: BoxEvaluation[];
+  recommended: BoxEvaluation | null;
+  alternatives: SmartAlternative[];
+  baseline: BoxEvaluation | null;
+  comparison: OptimizationComparison | null;
+  explanation: string[];
+  minimumNeededInternalMm: DimensionsMm;
+}
+
+export interface BatchItemInput {
+  id: string;
+  product: ProductSpec;
+  baselineBoxId: string;
+  orderQty: number;
+}
+
+export interface InventoryShortageInfo {
+  boxId: string;
+  boxName: string;
+  requiredQty: number;
+  availableQty: number;
+  shortfallQty: number;
+  alternativeBox: BoxEvaluation | null;
+  additionalAreaPerUnitCm2: number;
+  additionalMassPerUnitG: number;
+}
+
+export interface BatchItemResult {
+  input: BatchItemInput;
+  optimization: OptimizationResult;
+  primaryBox: BoxEvaluation | null;
+  fulfilledByPrimaryQty: number;
+  shortfallQty: number;
+  fallbackBox: BoxEvaluation | null;
+  fallbackQty: number;
+  reusableUnitsUsed: number;
+  newUnitsUsed: number;
+  baselineAreaTotalCm2: number;
+  optimizedAreaTotalCm2: number;
+  baselineMassTotalG: number;
+  optimizedMassTotalG: number;
+  baselineVolumeTotalCm3: number;
+  optimizedVolumeTotalCm3: number;
+  emptyVoidReducedTotalCm3: number;
+  shortage: InventoryShortageInfo | null;
+}
+
+export interface ProductGroup {
+  groupId: string;
+  label: string;
+  boxId: string | null;
+  boxName: string;
+  fragile: boolean;
+  isReusable: boolean;
+  totalOrders: number;
+  itemIds: string[];
+  combinedAreaSavedCm2: number;
+  combinedMassSavedG: number;
+}
+
+export interface BatchOptimizationResult {
+  items: BatchItemResult[];
+  groups: ProductGroup[];
+  shortages: InventoryShortageInfo[];
+  totalOrders: number;
+  reusableUnitsUsed: number;
+  newUnitsUsed: number;
+  totalBaselineAreaCm2: number;
+  totalOptimizedAreaCm2: number;
+  areaSavedCm2: number;
+  areaSavedPct: number;
+  totalBaselineMassG: number;
+  totalOptimizedMassG: number;
+  massSavedG: number;
+  massSavedPct: number;
+  totalBaselineVolumeCm3: number;
+  totalOptimizedVolumeCm3: number;
+  volumeReducedCm3: number;
+  volumeReducedPct: number;
+  emptyVoidReducedCm3: number;
+}
+
+export interface SavedOptimization {
+  id: string;
+  createdAt: string;
+  product: ProductSpec;
+  settings: OptimizationSettings;
+  baselineBoxId: string;
+  recommendedBoxId: string;
+  baselineBoxName: string;
+  recommendedBoxName: string;
+  productVolumeCm3: number;
+  baselineSurfaceAreaCm2: number;
+  recommendedSurfaceAreaCm2: number;
+  baselineCardboardMassG: number;
+  recommendedCardboardMassG: number;
+  baselineInternalVolumeCm3: number;
+  recommendedInternalVolumeCm3: number;
+  surfaceAreaSavedCm2: number;
+  cardboardMassSavedG: number;
+  volumeReducedCm3: number;
+  emptySpaceReducedCm3: number;
+  explanationSummary: string;
+}
+
+export type AppTab = 'overview' | 'optimize' | 'impact' | 'about';

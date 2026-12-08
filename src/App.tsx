@@ -1,0 +1,398 @@
+import React, { useEffect, useState } from 'react';
+import { BarChart3, Home, Info, Leaf, Sliders } from 'lucide-react';
+import {
+  AppTab,
+  BoxOption,
+  OptimizationSettings,
+  ProductSpec,
+  SavedOptimization,
+  SavedProduct,
+  UserPreferences,
+} from './types/packaging';
+import {
+  DEFAULT_SETTINGS,
+  SAMPLE_SCENARIOS,
+  STARTER_BOXES,
+  SampleProductScenario,
+} from './data/presets';
+import {
+  loadBoxes,
+  loadSavedOptimizations,
+  loadSavedProducts,
+  loadSettings,
+  loadSimulationCounts,
+  loadUserPreferences,
+  saveBoxes,
+  saveOptimizations,
+  saveSavedProducts,
+  saveSettings,
+  saveSimulationCounts,
+  saveUserPreferences,
+} from './storage/localStore';
+import { OverviewView } from './components/OverviewView';
+import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
+import { ImpactReportView } from './components/ImpactReportView';
+import { AboutView } from './components/AboutView';
+
+const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'overview', label: 'Home', icon: Home },
+  { id: 'optimize', label: 'Optimize', icon: Sliders },
+  { id: 'impact', label: 'Impact', icon: BarChart3 },
+  { id: 'about', label: 'About', icon: Info },
+];
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>('overview');
+  const [optimizeSubTab, setOptimizeSubTab] = useState<OptimizeSubTab>('single');
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+  const [boxes, setBoxes] = useState<BoxOption[]>(() => loadBoxes());
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>(() =>
+    loadUserPreferences()
+  );
+  const [settings, setSettings] = useState<OptimizationSettings>(() => {
+    const loaded = loadSettings();
+    const prefs = loadUserPreferences();
+    return {
+      ...loaded,
+      decisionMode: loaded.decisionMode ?? prefs.defaultDecisionMode,
+    };
+  });
+  const [savedProducts, setSavedProducts] = useState<SavedProduct[]>(() => loadSavedProducts());
+  const [savedOptimizations, setSavedOptimizations] = useState<SavedOptimization[]>(() =>
+    loadSavedOptimizations()
+  );
+  const [simulationCounts, setSimulationCounts] = useState<Record<string, number>>(() =>
+    loadSimulationCounts()
+  );
+
+  const [selectedProductId, setSelectedProductId] = useState<string>(
+    () => loadSavedProducts()[0]?.id ?? ''
+  );
+  const [product, setProduct] = useState<ProductSpec>(() => {
+    const first = loadSavedProducts()[0];
+    return first
+      ? {
+          name: first.name,
+          length: first.length,
+          width: first.width,
+          height: first.height,
+          dimensionUnit: first.dimensionUnit,
+          weight: first.weight,
+          weightUnit: first.weightUnit,
+          fragile: first.fragile,
+          allowRotation: first.allowRotation,
+          keepUpright: first.keepUpright,
+        }
+      : { ...SAMPLE_SCENARIOS[0].product };
+  });
+  const [baselineBoxId, setBaselineBoxId] = useState<string>(
+    () => loadSavedProducts()[0]?.preferredBaselineBoxId ?? SAMPLE_SCENARIOS[0].suggestedBaselineBoxId
+  );
+
+  useEffect(() => {
+    saveBoxes(boxes);
+  }, [boxes]);
+
+  useEffect(() => {
+    saveUserPreferences(userPreferences);
+  }, [userPreferences]);
+
+  useEffect(() => {
+    saveSavedProducts(savedProducts);
+  }, [savedProducts]);
+
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    saveOptimizations(savedOptimizations);
+  }, [savedOptimizations]);
+
+  useEffect(() => {
+    saveSimulationCounts(simulationCounts);
+  }, [simulationCounts]);
+
+  const handleSaveBox = (box: BoxOption) => {
+    setBoxes((prev) => {
+      const exists = prev.some((b) => b.id === box.id);
+      return exists ? prev.map((b) => (b.id === box.id ? box : b)) : [box, ...prev];
+    });
+  };
+
+  const handleDeleteBox = (id: string) => {
+    setBoxes((prev) => prev.filter((b) => b.id !== id));
+    if (baselineBoxId === id) {
+      setBaselineBoxId('');
+    }
+  };
+
+  const handleResetBoxes = () => {
+    setBoxes(STARTER_BOXES);
+    setBaselineBoxId('box-oversized-lg');
+  };
+
+  const handleSaveOptimization = (record: SavedOptimization) => {
+    setSavedOptimizations((prev) => [record, ...prev]);
+    setSimulationCounts((prev) => ({
+      ...prev,
+      [record.id]: prev[record.id] ?? 100,
+    }));
+  };
+
+  const handleDeleteSaved = (id: string) => {
+    setSavedOptimizations((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleLoadScenario = (scenario: SampleProductScenario) => {
+    setIsDemoMode(true);
+    setSelectedProductId('');
+    setProduct({ ...scenario.product });
+    setBaselineBoxId(scenario.suggestedBaselineBoxId);
+    setOptimizeSubTab('single');
+    setActiveTab('optimize');
+  };
+
+  const handleStartDemo = () => {
+    // Load the rotation demo (Wireless Keyboard) with clean starter settings & boxes
+    const defaultScenario = SAMPLE_SCENARIOS[1] ?? SAMPLE_SCENARIOS[0];
+    setIsDemoMode(true);
+    setSelectedProductId('');
+    setProduct({ ...defaultScenario.product });
+    setSettings({ ...DEFAULT_SETTINGS });
+    setBaselineBoxId(defaultScenario.suggestedBaselineBoxId);
+    setOptimizeSubTab('single');
+    setActiveTab('optimize');
+  };
+
+  const handleExitDemo = () => {
+    setIsDemoMode(false);
+    setSelectedProductId('');
+    setProduct({
+      name: '',
+      length: 0,
+      width: 0,
+      height: 0,
+      dimensionUnit: userPreferences.defaultDimensionUnit,
+      weight: 0,
+      weightUnit: userPreferences.defaultWeightUnit,
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    });
+    setBaselineBoxId(boxes[boxes.length - 1]?.id ?? '');
+    setOptimizeSubTab('single');
+    setActiveTab('optimize');
+  };
+
+  const handleLoadSaved = (item: SavedOptimization) => {
+    setIsDemoMode(false);
+    setSelectedProductId('');
+    setProduct({ ...item.product });
+    setSettings((prev) => ({ ...prev, ...item.settings }));
+    setBaselineBoxId(boxes.some((b) => b.id === item.baselineBoxId) ? item.baselineBoxId : '');
+    setOptimizeSubTab('single');
+    setActiveTab('optimize');
+  };
+
+  const handleSelectSavedProduct = (item: SavedProduct) => {
+    setSelectedProductId(item.id);
+    setProduct({
+      name: item.name,
+      length: item.length,
+      width: item.width,
+      height: item.height,
+      dimensionUnit: item.dimensionUnit,
+      weight: item.weight,
+      weightUnit: item.weightUnit,
+      fragile: item.fragile,
+      allowRotation: item.allowRotation,
+      keepUpright: item.keepUpright,
+    });
+    setBaselineBoxId(
+      boxes.some((b) => b.id === item.preferredBaselineBoxId)
+        ? item.preferredBaselineBoxId
+        : ''
+    );
+  };
+
+  const handleSaveProduct = (item: SavedProduct) => {
+    setSelectedProductId(item.id);
+    setSavedProducts((prev) => {
+      const exists = prev.some((p) => p.id === item.id);
+      return exists ? prev.map((p) => (p.id === item.id ? item : p)) : [item, ...prev];
+    });
+  };
+
+  const handleDuplicateProduct = (item: SavedProduct) => {
+    const copy: SavedProduct = {
+      ...item,
+      id: `prod-${Date.now()}`,
+      name: `${item.name} (Copy)`,
+      updatedAt: new Date().toISOString(),
+    };
+    setSavedProducts((prev) => [copy, ...prev]);
+    handleSelectSavedProduct(copy);
+  };
+
+  const handleNewBlankProduct = () => {
+    setSelectedProductId('');
+    setProduct({
+      name: '',
+      length: 0,
+      width: 0,
+      height: 0,
+      dimensionUnit: userPreferences.defaultDimensionUnit,
+      weight: 0,
+      weightUnit: userPreferences.defaultWeightUnit,
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+    });
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#f7f6f2] text-[#181a18]">
+      {/* Top Navigation */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-[#e6e3dc] no-print">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
+          >
+            <div className="w-8 h-8 rounded-lg bg-[#14532d] text-white flex items-center justify-center shadow-xs">
+              <Leaf className="w-4 h-4" />
+            </div>
+            <div>
+              <span className="text-base font-bold tracking-tight text-[#181a18] block leading-none">
+                PackLess
+              </span>
+              <span className="text-[11px] text-[#5c645e] font-medium">
+                Smart Packaging Optimizer
+              </span>
+            </div>
+          </button>
+
+          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary navigation">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#eef3ef] text-[#14532d] border border-[#cfe0d3] font-semibold'
+                      : 'text-[#5c645e] hover:text-[#181a18] hover:bg-[#f7f6f2] border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{label}</span>
+                  {id === 'impact' && savedOptimizations.length > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#14532d] text-white text-[10px] font-mono">
+                      {savedOptimizations.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'overview' && (
+          <OverviewView
+            boxes={boxes}
+            savedOptimizations={savedOptimizations}
+            onNavigate={setActiveTab}
+            onStartDemo={handleStartDemo}
+            onOpenLibrary={() => {
+              setOptimizeSubTab('library');
+              setActiveTab('optimize');
+            }}
+            onLoadScenario={handleLoadScenario}
+            onLoadSaved={handleLoadSaved}
+          />
+        )}
+
+        {activeTab === 'optimize' && (
+          <OptimizeView
+            subTab={optimizeSubTab}
+            onChangeSubTab={setOptimizeSubTab}
+            isDemoMode={isDemoMode}
+            onLoadDemoScenario={handleLoadScenario}
+            onResetDemo={handleStartDemo}
+            onExitDemo={handleExitDemo}
+            product={product}
+            onChangeProduct={(next) => {
+              setProduct(next);
+            }}
+            selectedProductId={selectedProductId}
+            onSelectSavedProduct={(item) => {
+              setIsDemoMode(false);
+              handleSelectSavedProduct(item);
+            }}
+            savedProducts={savedProducts}
+            onSaveProduct={handleSaveProduct}
+            onDuplicateProduct={handleDuplicateProduct}
+            onNewBlankProduct={() => {
+              setIsDemoMode(false);
+              handleNewBlankProduct();
+            }}
+            boxes={isDemoMode ? STARTER_BOXES : boxes}
+            onSaveBox={(b) => {
+              setIsDemoMode(false);
+              handleSaveBox(b);
+            }}
+            onDeleteBox={(id) => {
+              setIsDemoMode(false);
+              handleDeleteBox(id);
+            }}
+            onResetBoxes={() => {
+              setIsDemoMode(false);
+              handleResetBoxes();
+            }}
+            settings={settings}
+            onChangeSettings={setSettings}
+            userPreferences={userPreferences}
+            onChangeUserPreferences={setUserPreferences}
+            baselineBoxId={baselineBoxId}
+            onChangeBaselineBoxId={setBaselineBoxId}
+            onSaveOptimization={handleSaveOptimization}
+          />
+        )}
+
+        {activeTab === 'impact' && (
+          <ImpactReportView
+            savedOptimizations={savedOptimizations}
+            simulationCounts={simulationCounts}
+            onChangeSimulationCounts={setSimulationCounts}
+            onDeleteSaved={handleDeleteSaved}
+            onLoadSaved={handleLoadSaved}
+            onNavigate={setActiveTab}
+          />
+        )}
+
+        {activeTab === 'about' && (
+          <AboutView onNavigate={setActiveTab} onStartDemo={handleStartDemo} />
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-200 bg-white py-4 px-4 sm:px-6 no-print">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <span>PackLess · Built for Green Shift Hacks 2026 · 100% Client-Side Local Storage</span>
+          <span>
+            Savings & material metrics are simulated estimates based on user-entered box dimensions and board GSM.
+          </span>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+export default App;
