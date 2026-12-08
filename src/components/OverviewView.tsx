@@ -11,7 +11,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import { AppTab, BoxOption, SavedOptimization } from '../types/packaging';
-import { SAMPLE_SCENARIOS, SampleProductScenario } from '../data/presets';
+import { DEMO_BOX_PRESETS, SAMPLE_SCENARIOS, SampleProductScenario } from '../data/presets';
 import { isWebGLAvailable } from '../utils/webgl';
 import { useTheme } from '../theme/useTheme';
 import { WebGLErrorBoundary } from './WebGLErrorBoundary';
@@ -278,16 +278,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </section>
 
-      {/* Judge-Friendly Interactive Demo Quick Start */}
-      <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-6 shadow-xs space-y-4">
+      {/* Judge-Friendly Interactive Demo Collection (3 Products + 3 Boxes) */}
+      <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-6 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--brand-text)]" />
-              Try Interactive Demo Products
+              Interactive Demo Collection
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Click any sample product below to open live optimization with our 5 demo boxes.
+              Select a sample product to test real fit &amp; savings across our 3 demo cardboard boxes.
             </p>
           </div>
           <button
@@ -296,7 +296,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             className="text-xs font-semibold text-[var(--brand-text)] hover:underline inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
           >
             <Package className="w-3.5 h-3.5" />
-            Open Full Interactive Demo <ArrowRight className="w-3.5 h-3.5" />
+            Try Interactive Demo <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
@@ -306,32 +306,60 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               key={scenario.id}
               type="button"
               onClick={() => onLoadScenario(scenario)}
-              className="text-left rounded-xl border border-[var(--border-default)] hover:border-[var(--brand-text)] hover:bg-[var(--bg-sage)] p-4 transition-colors group cursor-pointer flex flex-col justify-between gap-3"
+              className="text-left rounded-xl border border-[var(--border-default)] hover:border-[var(--brand-text)] hover:bg-[var(--bg-sage)] p-3.5 transition-colors group cursor-pointer flex flex-col justify-between gap-3"
             >
-              <div className="space-y-1.5">
+              <div className="space-y-2.5">
+                <img
+                  src={scenario.imagePath}
+                  alt={scenario.label}
+                  className="w-full h-32 object-cover rounded-lg border border-[var(--border-default)] bg-[#eef3ef]"
+                />
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--brand-text)]">
                     {scenario.label}
                   </span>
-                  <span
-                    className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
-                      scenario.product.fragile
-                        ? 'bg-[var(--amber-bg)] text-[var(--amber-text)]'
-                        : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)]'
-                    }`}
-                  >
-                    {scenario.product.fragile ? 'Fragile' : 'Standard'}
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] shrink-0">
+                    Demo Product
                   </span>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                <p className="text-xs text-[var(--text-secondary)] leading-snug">
                   {scenario.description}
                 </p>
               </div>
               <div className="text-xs font-semibold text-[var(--brand-text)] inline-flex items-center gap-1">
-                Test in Optimizer <ArrowRight className="w-3.5 h-3.5" />
+                Load Demo Product <ArrowRight className="w-3.5 h-3.5" />
               </div>
             </button>
           ))}
+        </div>
+
+        <div className="pt-3 border-t border-[var(--border-default)] space-y-2.5">
+          <div className="text-xs font-semibold text-[var(--text-secondary)]">
+            Included Demo Packaging Boxes
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {DEMO_BOX_PRESETS.map((preset) => (
+              <div
+                key={preset.id}
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2.5 flex items-center gap-2.5"
+              >
+                <img
+                  src={preset.imagePath}
+                  alt={preset.label}
+                  className="w-12 h-10 rounded object-cover border border-[var(--border-default)] bg-[#f5f3ee] shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {preset.label}{' '}
+                    <span className="text-[10px] font-normal text-[var(--brand-text)]">(Demo)</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                    {preset.box.length}×{preset.box.width}×{preset.box.height} {preset.box.dimensionUnit}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
     </div>

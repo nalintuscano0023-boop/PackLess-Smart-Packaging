@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -79,7 +79,6 @@ interface OptimizeViewProps {
   onNewBlankProduct: () => void;
   boxes: BoxOption[];
   boxPhotos?: Record<string, string>;
-  demoBoxSignal?: number;
   onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
   onDeleteBox: (id: string) => void;
   onResetBoxes: () => void;
@@ -146,7 +145,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onNewBlankProduct,
   boxes,
   boxPhotos = {},
-  demoBoxSignal = 0,
   onSaveBox,
   onDeleteBox,
   onResetBoxes,
@@ -166,11 +164,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [showQuickAddBox, setShowQuickAddBox] = useState(false);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
 
-  useEffect(() => {
-    if (demoBoxSignal > 0) {
-      setShowQuickAddBox(true);
-    }
-  }, [demoBoxSignal]);
+  const activeDemoScenario = useMemo(
+    () => SAMPLE_SCENARIOS.find((s) => s.product.name === product.name) ?? null,
+    [product.name]
+  );
 
   const getBoxThumb = (box: BoxOption): string | undefined =>
     boxPhotos[box.id] ?? box.photoAssetPath;
@@ -390,63 +387,39 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     <div className="space-y-5 animate-fade-up">
       {/* Interactive Demo Mode Banner */}
       {isDemoMode && (
-        <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-sage)] p-4 shadow-xs space-y-3 no-print">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--brand-text)]">
-                <Sparkles className="w-3.5 h-3.5" />
-                Live Demo · Sample Data
-              </div>
-              <p className="text-xs text-[var(--text-primary)]">
-                Previewing real engine results on sample products. Enter your own product anytime.
-              </p>
+        <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-sage)] px-4 py-3 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
+          <div className="space-y-0.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--brand-text)]">
+              <Sparkles className="w-3.5 h-3.5" />
+              Interactive Demo · Sample Data
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setJustSavedOpt(false);
-                  setOrderQty(1);
-                  onResetDemo();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-sage)] hover:bg-[var(--bg-surface-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Demo
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setJustSavedOpt(false);
-                  onExitDemo();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
-              >
-                Enter My Own Product
-              </button>
-            </div>
+            <p className="text-xs text-[var(--text-primary)]">
+              Using the 3 sample products and 3 sample boxes. Switch anytime below or enter your own item.
+            </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-sage)]">
-            <span className="text-[11px] font-semibold text-[var(--brand-text)]">Try Sample Product:</span>
-            {SAMPLE_SCENARIOS.map((sc) => (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => {
-                  setJustSavedOpt(false);
-                  setOrderQty(1);
-                  onLoadDemoScenario(sc);
-                }}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                  product.name === sc.product.name
-                    ? 'bg-[var(--brand-primary)] border-[var(--brand-primary)] text-white'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-sage)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]'
-                }`}
-              >
-                {sc.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setJustSavedOpt(false);
+                setOrderQty(1);
+                onResetDemo();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-sage)] hover:bg-[var(--bg-surface-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setJustSavedOpt(false);
+                onExitDemo();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+            >
+              Enter My Own Product
+            </button>
           </div>
         </div>
       )}
@@ -531,7 +504,71 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </button>
               </div>
 
-              {savedProducts.length > 0 && (
+              {/* Quick Demo Product Collection (3 sample items with photos) */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Try a Demo Product
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {SAMPLE_SCENARIOS.map((sc) => {
+                    const isSelected = activeDemoScenario?.id === sc.id;
+                    return (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => {
+                          setJustSavedOpt(false);
+                          setJustSavedProduct(false);
+                          setOrderQty(1);
+                          onLoadDemoScenario(sc);
+                        }}
+                        className={`rounded-lg border p-1.5 text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
+                            : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:border-[var(--border-sage)]'
+                        }`}
+                      >
+                        <img
+                          src={sc.imagePath}
+                          alt={sc.label}
+                          className="w-full h-14 object-cover rounded border border-[var(--border-default)] bg-[#eef3ef]"
+                        />
+                        <div className="mt-1 text-[11px] font-semibold text-[var(--text-primary)] truncate">
+                          {sc.label}
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
+                          {sc.product.length}×{sc.product.width}×{sc.product.height} {sc.product.dimensionUnit}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeDemoScenario && (
+                <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-2.5 flex items-center gap-2.5">
+                  <img
+                    src={activeDemoScenario.imagePath}
+                    alt={activeDemoScenario.label}
+                    className="w-12 h-10 rounded object-cover border border-[var(--border-sage)] bg-[#eef3ef] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                        {activeDemoScenario.label}
+                      </span>
+                      <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] border border-[var(--border-sage)]">
+                        Demo Product
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      Photo and sample dimensions loaded automatically
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {savedProducts.length > 0 && !isDemoMode && (
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                     Or pick a saved example

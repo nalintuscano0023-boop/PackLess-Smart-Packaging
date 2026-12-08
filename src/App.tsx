@@ -12,6 +12,7 @@ import {
 } from './types/packaging';
 import {
   DEFAULT_SETTINGS,
+  DEMO_BOX_PRESETS,
   SAMPLE_SCENARIOS,
   STARTER_BOXES,
   SampleProductScenario,
@@ -57,6 +58,9 @@ export function App() {
   const [optimizeSubTab, setOptimizeSubTab] = useState<OptimizeSubTab>('single');
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
   const [boxes, setBoxes] = useState<BoxOption[]>(() => loadBoxes());
+  const [demoBoxes, setDemoBoxes] = useState<BoxOption[]>(() =>
+    DEMO_BOX_PRESETS.map((p) => ({ ...p.box }))
+  );
   const [userPreferences, setUserPreferences] = useState<UserPreferences>(() =>
     loadUserPreferences()
   );
@@ -77,7 +81,6 @@ export function App() {
   );
   const [allocations, setAllocations] = useState<AllocationRecord[]>(() => loadAllocations());
   const [boxPhotos, setBoxPhotos] = useState<Record<string, string>>({});
-  const [demoBoxSignal, setDemoBoxSignal] = useState<number>(0);
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => loadSavedProducts()[0]?.id ?? ''
@@ -235,6 +238,7 @@ export function App() {
 
   const handleLoadScenario = (scenario: SampleProductScenario) => {
     setIsDemoMode(true);
+    setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
     setSelectedProductId('');
     setProduct({ ...scenario.product });
     setBaselineBoxId(scenario.suggestedBaselineBoxId);
@@ -243,15 +247,15 @@ export function App() {
   };
 
   const handleStartDemo = () => {
-    // Load the rotation demo (Wireless Keyboard) with clean starter settings & boxes
+    // Load Water Bottle demo scenario (rejects Small Box, selects Medium Box) alongside the 3 Demo Boxes
     const defaultScenario = SAMPLE_SCENARIOS[1] ?? SAMPLE_SCENARIOS[0];
     setIsDemoMode(true);
+    setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
     setSelectedProductId('');
     setProduct({ ...defaultScenario.product });
     setSettings({ ...DEFAULT_SETTINGS });
     setBaselineBoxId(defaultScenario.suggestedBaselineBoxId);
     setOptimizeSubTab('single');
-    setDemoBoxSignal((n) => n + 1);
     setActiveTab('optimize');
   };
 
@@ -437,20 +441,36 @@ export function App() {
               setIsDemoMode(false);
               handleNewBlankProduct();
             }}
-            boxes={isDemoMode ? STARTER_BOXES : boxes}
-            boxPhotos={isDemoMode ? {} : boxPhotos}
-            demoBoxSignal={demoBoxSignal}
+            boxes={isDemoMode ? demoBoxes : boxes}
+            boxPhotos={boxPhotos}
             onSaveBox={(b, photoUrl) => {
-              setIsDemoMode(false);
-              handleSaveBox(b, photoUrl);
+              if (isDemoMode) {
+                setDemoBoxes((prev) => {
+                  const exists = prev.some((x) => x.id === b.id);
+                  return exists ? prev.map((x) => (x.id === b.id ? b : x)) : [b, ...prev];
+                });
+                if (photoUrl) {
+                  setBoxPhotos((prev) => ({ ...prev, [b.id]: photoUrl }));
+                }
+              } else {
+                handleSaveBox(b, photoUrl);
+              }
             }}
             onDeleteBox={(id) => {
-              setIsDemoMode(false);
-              handleDeleteBox(id);
+              if (isDemoMode) {
+                setDemoBoxes((prev) => prev.filter((x) => x.id !== id));
+                if (baselineBoxId === id) setBaselineBoxId('');
+              } else {
+                handleDeleteBox(id);
+              }
             }}
             onResetBoxes={() => {
-              setIsDemoMode(false);
-              handleResetBoxes();
+              if (isDemoMode) {
+                setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
+                setBaselineBoxId('demo-box-large');
+              } else {
+                handleResetBoxes();
+              }
             }}
             settings={settings}
             onChangeSettings={setSettings}

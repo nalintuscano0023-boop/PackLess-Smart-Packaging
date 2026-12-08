@@ -154,15 +154,13 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(result.comparison?.surfaceAreaSavedCm2).toBeGreaterThan(0);
   });
 
-  it('provides 5 distinct predefined Demo Boxes that work accurately with optimizePackaging', () => {
-    expect(DEMO_BOX_PRESETS).toHaveLength(5);
+  it('provides 3 Demo Products and 3 Demo Boxes that produce meaningful real optimization results', () => {
+    expect(SAMPLE_SCENARIOS.map((s) => s.label)).toEqual(['Shoes', 'Water Bottle', 'Smartphone']);
+    expect(DEMO_BOX_PRESETS.map((b) => b.label)).toEqual(['Small Box', 'Medium Box', 'Large Box']);
 
-    const uniqueDims = new Set(
-      DEMO_BOX_PRESETS.map((p) => `${p.box.length}x${p.box.width}x${p.box.height}`)
-    );
-    const uniqueImgs = new Set(DEMO_BOX_PRESETS.map((p) => p.imagePath));
-    expect(uniqueDims.size).toBe(5);
-    expect(uniqueImgs.size).toBe(5);
+    for (const sc of SAMPLE_SCENARIOS) {
+      expect(sc.imagePath).toMatch(/^\/demo-products\/[a-z0-9-]+\.png$/);
+    }
 
     for (const preset of DEMO_BOX_PRESETS) {
       expect(preset.box.isDemo).toBe(true);
@@ -171,50 +169,23 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     }
 
     const demoBoxes = DEMO_BOX_PRESETS.map((p) => p.box);
-    const largeDemo = DEMO_BOX_PRESETS.find((p) => p.id === 'demo-box-large')!;
-    const keyboard = SAMPLE_SCENARIOS.find((s) => s.id === 'keyboard')!.product;
+    const largeDemoId = 'demo-box-large';
 
-    // Flat rotated keyboard (15x33x5 cm) should select Demo Wide & Flat Box (40x30x10 cm) over Medium/Large/Tall
-    const resKeyboard = optimizePackaging(
-      keyboard,
-      demoBoxes,
-      DEFAULT_SETTINGS,
-      largeDemo.box.id
-    );
-    expect(resKeyboard.valid).toBe(true);
-    expect(resKeyboard.recommended?.box.id).toBe('demo-box-wide-flat');
-    expect(resKeyboard.comparison?.surfaceAreaSavedPct).toBeGreaterThan(0);
+    const smartphone = SAMPLE_SCENARIOS.find((s) => s.id === 'smartphone')!.product;
+    const resPhone = optimizePackaging(smartphone, demoBoxes, DEFAULT_SETTINGS, largeDemoId);
+    expect(resPhone.recommended?.box.id).toBe('demo-box-small');
+    expect(resPhone.comparison?.surfaceAreaSavedPct).toBeGreaterThan(50);
 
-    // Tall fragile vase (14x14x30 cm upright) should fit ONLY Demo Tall Box (22x20x36 cm)
-    const tallVase: ProductSpec = {
-      name: 'Tall Glass Vase',
-      length: 14,
-      width: 14,
-      height: 30,
-      dimensionUnit: 'cm',
-      weight: 1.2,
-      weightUnit: 'kg',
-      fragile: true,
-      allowRotation: true,
-      keepUpright: true,
-    };
-    const resTall = optimizePackaging(tallVase, demoBoxes, DEFAULT_SETTINGS, largeDemo.box.id);
-    expect(resTall.recommended?.box.id).toBe('demo-box-tall');
+    const bottle = SAMPLE_SCENARIOS.find((s) => s.id === 'water-bottle')!.product;
+    const resBottle = optimizePackaging(bottle, demoBoxes, DEFAULT_SETTINGS, largeDemoId);
+    expect(resBottle.recommended?.box.id).toBe('demo-box-medium');
+    expect(resBottle.evaluations.find((e) => e.box.id === 'demo-box-small')?.status).toBe('rejected');
+    expect(resBottle.comparison?.surfaceAreaSavedPct).toBeGreaterThan(20);
 
-    // Small accessory (12x10x7 cm) should select Demo Small Box (20x15x12 cm)
-    const smallAccessory: ProductSpec = {
-      name: 'USB Hub',
-      length: 12,
-      width: 10,
-      height: 7,
-      dimensionUnit: 'cm',
-      weight: 220,
-      weightUnit: 'g',
-      fragile: false,
-      allowRotation: true,
-      keepUpright: false,
-    };
-    const resSmall = optimizePackaging(smallAccessory, demoBoxes, DEFAULT_SETTINGS, largeDemo.box.id);
-    expect(resSmall.recommended?.box.id).toBe('demo-box-small');
+    const shoes = SAMPLE_SCENARIOS.find((s) => s.id === 'shoes')!.product;
+    const resShoes = optimizePackaging(shoes, demoBoxes, DEFAULT_SETTINGS, largeDemoId);
+    expect(resShoes.recommended?.box.id).toBe('demo-box-large');
+    expect(resShoes.evaluations.find((e) => e.box.id === 'demo-box-small')?.status).toBe('rejected');
+    expect(resShoes.evaluations.find((e) => e.box.id === 'demo-box-medium')?.status).toBe('rejected');
   });
 });
