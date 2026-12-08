@@ -651,10 +651,10 @@ export const BoxComparisonVisual: React.FC<BoxComparisonVisualProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-[var(--text-primary)]">
-            Before &amp; After View
+            Product Inside Box
           </h3>
           <p className="text-xs text-[var(--text-secondary)]">
-            True-to-scale fit for{' '}
+            Visual comparison for{' '}
             <span className="font-medium text-[var(--text-primary)]">{productName || 'your product'}</span>
             {!webglSupported && ' · 2D View'}
           </p>

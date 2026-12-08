@@ -48,8 +48,8 @@ import { ThemeToggle } from './components/ThemeToggle';
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', icon: Home },
-  { id: 'optimize', label: 'Find Best Box', icon: Sliders },
-  { id: 'impact', label: 'Saved Impact', icon: BarChart3 },
+  { id: 'optimize', label: 'Optimize', icon: Sliders },
+  { id: 'impact', label: 'Impact', icon: BarChart3 },
 ];
 
 export function App() {
@@ -410,7 +410,6 @@ export function App() {
               setActiveTab('optimize');
             }}
             onLoadScenario={handleLoadScenario}
-            onLoadSaved={handleLoadSaved}
           />
         )}
 

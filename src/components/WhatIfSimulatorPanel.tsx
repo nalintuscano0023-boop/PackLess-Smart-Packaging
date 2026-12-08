@@ -401,7 +401,7 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
                 >
                   {showCalcDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  More details
+                  View calculation details
                 </button>
                 {showCalcDetails && (
                   <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-[var(--bg-surface-subtle)] rounded-lg border border-[var(--border-default)] p-3">

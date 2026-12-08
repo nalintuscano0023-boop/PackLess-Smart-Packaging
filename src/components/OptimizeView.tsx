@@ -510,11 +510,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                    1
+                  <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] shrink-0">
+                    Step 1
                   </span>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    Add your product
+                    What are you shipping?
                   </h2>
                 </div>
                 <button
@@ -680,20 +680,20 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                    2
+                  <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] shrink-0">
+                    Step 2
                   </span>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    Select available boxes ({activeBoxes.length})
+                    Which boxes are available?
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowQuickAddBox((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] text-xs font-semibold text-[var(--brand-text)] hover:bg-[var(--bg-sage-strong)] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] text-xs font-semibold text-[var(--brand-text)] hover:bg-[var(--bg-sage-strong)] transition-colors cursor-pointer shrink-0"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  {showQuickAddBox ? 'Close' : 'Upload Box Photo'}
+                  {showQuickAddBox ? 'Close' : 'Photo / Demo Boxes'}
                 </button>
               </div>
 
@@ -815,7 +815,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
             >
               <Package className="w-5 h-5" />
-              {isCalculating ? 'Checking Boxes...' : '3. Find My Best Box'}
+              {isCalculating ? 'Checking Boxes...' : 'Find My Best Box'}
             </button>
           </div>
 
@@ -842,10 +842,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             )}
 
-            {/* Important Safety / Fit / Stock Warnings */}
-            {result.valid && activeBoxes.length > 0 && result.alerts.length > 0 && (
+            {/* Important Actionable Warnings (suppress redundant baseline-oversized info card since Results shows comparison directly) */}
+            {result.valid &&
+              activeBoxes.length > 0 &&
+              result.alerts.some((a) => a.id !== 'alert-oversized-base') && (
               <div className="space-y-2 no-print">
-                {result.alerts.map((alert) => {
+                {result.alerts
+                  .filter((a) => a.id !== 'alert-oversized-base')
+                  .map((alert) => {
                   const isError = alert.severity === 'error';
                   const isWarn = alert.severity === 'warning';
                   return (
@@ -894,9 +898,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     )}
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="w-5 h-5 rounded-full bg-[var(--brand-primary)] text-white text-[11px] font-bold flex items-center justify-center">
-                          4
-                        </span>
                         <span className="text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
                           Recommended Box
                         </span>
@@ -1033,10 +1034,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </div>
                 )}
 
-                {/* One Short Explanation */}
+                {/* One or Two Simple Sentences Explaining Why Selected */}
                 <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
                   <strong className="text-[var(--text-primary)]">Why this box: </strong>
-                  {result.structuredExplanation?.whySelected ?? result.explanation[0]}
+                  {result.recommended.bestOrientation?.wasRotated
+                    ? 'By gently rotating your product, this smaller box fits cleanly with the required protection space.'
+                    : 'This is the smallest available box that safely fits your product with the required protection space.'}{' '}
+                  {pctSaved > 0 && result.baseline && result.baseline.box.id !== result.recommended.box.id
+                    ? 'Replacing your larger box cuts empty air and reduces estimated cardboard waste.'
+                    : result.recommended.box.isReusable
+                      ? 'Choosing a clean reusable box avoids extra packaging material.'
+                      : ''}
                 </p>
 
                 {result.recommended.warnings.length > 0 && (
@@ -1109,10 +1117,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <SlidersHorizontal className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
                   <div>
                     <div className="text-sm font-semibold text-[var(--text-primary)]">
-                      More details
+                      View calculation details
                     </div>
                     <div className="text-xs text-[var(--text-secondary)]">
-                      Weight &amp; protection options, calculation details, batch orders, and box library
+                      Exact measurements, fit checks, all boxes, protection options &amp; batch tools
                     </div>
                   </div>
                 </div>

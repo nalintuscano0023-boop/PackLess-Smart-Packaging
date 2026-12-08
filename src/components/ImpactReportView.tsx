@@ -476,7 +476,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
       <details className="bg-[var(--bg-surface-subtle)] rounded-xl border border-[var(--border-default)] p-4">
         <summary className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2 cursor-pointer select-none">
           <Info className="w-4 h-4 text-[var(--brand-text)] shrink-0" />
-          <span>More details</span>
+          <span>View calculation details</span>
           <span className="ml-auto font-normal text-[var(--text-secondary)]">
             Simulated estimates · Saved locally in your browser
           </span>
