@@ -149,6 +149,48 @@ function allocateFallbackBoxes(
   };
 }
 
+function compareStringsDeterministic(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * Deterministic allocation priority for batch items competing for shared inventory:
+ * 1. Fragile products first (stricter protection & higher breakage risk).
+ * 2. Keep-upright products next (stricter orientation constraint).
+ * 3. Smaller order quantity first (maximizes completely fulfilled SKUs under scarcity).
+ * 4. Stable identifier (`input.id`), then product name and dimensions for deterministic tie-breaking.
+ */
+function compareAllocationPriority(
+  a: { input: BatchItemInput; qty: number },
+  b: { input: BatchItemInput; qty: number }
+): number {
+  if (a.input.product.fragile !== b.input.product.fragile) {
+    return a.input.product.fragile ? -1 : 1;
+  }
+  if (a.input.product.keepUpright !== b.input.product.keepUpright) {
+    return a.input.product.keepUpright ? -1 : 1;
+  }
+  if (a.qty !== b.qty) {
+    return a.qty - b.qty;
+  }
+  const idDiff = compareStringsDeterministic(a.input.id ?? '', b.input.id ?? '');
+  if (idDiff !== 0) return idDiff;
+  const nameDiff = compareStringsDeterministic(
+    a.input.product.name ?? '',
+    b.input.product.name ?? ''
+  );
+  if (nameDiff !== 0) return nameDiff;
+  if (a.input.product.length !== b.input.product.length) {
+    return a.input.product.length - b.input.product.length;
+  }
+  if (a.input.product.width !== b.input.product.width) {
+    return a.input.product.width - b.input.product.width;
+  }
+  return a.input.product.height - b.input.product.height;
+}
+
 /**
  * Runs multi-product & batch-repeat optimization with shared inventory tracking,
  * shortage detection, safe single/multi-box fallback allocation, and smart product grouping.
@@ -308,11 +350,16 @@ export function runBatchOptimization(
     });
   }
 
+  // Order valid items by explicit deterministic allocation priority so shared-stock primary
+  // and fallback allocations never depend on product input order.
+  const prioritizedEntries = prepared
+    .filter((entry) => entry.isValid && entry.primaryBox !== null)
+    .sort(compareAllocationPriority);
+
   // Pass 1: Allocate all valid primary recommendations first so later products' primary stock is protected
   // before any fallback allocation consumes surplus inventory.
-  for (const entry of prepared) {
-    if (!entry.isValid || !entry.primaryBox) continue;
-    const primaryId = entry.primaryBox.box.id;
+  for (const entry of prioritizedEntries) {
+    const primaryId = entry.primaryBox!.box.id;
     const availablePrimary = getRemainingStock(stockMap, primaryId);
     const wantedPrimary = Math.min(entry.qty, availablePrimary);
     const fulfilledByPrimaryQty = consumeStock(stockMap, primaryId, wantedPrimary);
@@ -332,10 +379,10 @@ export function runBatchOptimization(
     );
   }
 
-  // Pass 2: Allocate fallback boxes strictly from remaining surplus stock left after Pass 1.
-  for (const entry of prepared) {
-    if (!entry.isValid || !entry.primaryBox || entry.shortfallQty <= 0) continue;
-    const primaryBox = entry.primaryBox;
+  // Pass 2: Allocate fallback boxes in the same deterministic priority order strictly from surplus left after Pass 1.
+  for (const entry of prioritizedEntries) {
+    if (entry.shortfallQty <= 0) continue;
+    const primaryBox = entry.primaryBox!;
 
     const fallbackRes = allocateFallbackBoxes(
       entry.suitableList,
@@ -567,25 +614,32 @@ export function runBatchOptimization(
     });
   }
 
-  for (const [boxId, requestedAsPrimary] of primaryDemandMap.entries()) {
-    const initialQty = initialStockMap.get(boxId) ?? null;
-    const consumedQty = consumedByBoxMap.get(boxId) ?? 0;
-    const fulfilledAsPrimary = primaryFulfilledMap.get(boxId) ?? 0;
+  const seenShortageBoxIds = new Set<string>();
+  for (const box of boxes) {
+    if (seenShortageBoxIds.has(box.id)) continue;
+    seenShortageBoxIds.add(box.id);
+
+    const requestedAsPrimary = primaryDemandMap.get(box.id) ?? 0;
+    if (requestedAsPrimary <= 0) continue;
+
+    const initialQty = initialStockMap.get(box.id) ?? null;
+    const consumedQty = consumedByBoxMap.get(box.id) ?? 0;
+    const fulfilledAsPrimary = primaryFulfilledMap.get(box.id) ?? 0;
     const combinedShortfall = Math.max(0, requestedAsPrimary - fulfilledAsPrimary);
 
     if (combinedShortfall > 0 && initialQty !== null) {
-      const fallbackBoxes = fallbacksByPrimaryMap.get(boxId) ?? [];
+      const fallbackBoxes = fallbacksByPrimaryMap.get(box.id) ?? [];
       const primaryFallback = fallbackBoxes[0] ?? null;
       shortages.push({
-        boxId,
-        boxName: boxNameMap.get(boxId) ?? boxId,
+        boxId: box.id,
+        boxName: boxNameMap.get(box.id) ?? box.name,
         initialStockQty: initialQty,
         requiredQty: requestedAsPrimary,
         availableQty: initialQty,
         consumedQty,
         remainingQty: Math.max(0, initialQty - consumedQty),
         shortfallQty: combinedShortfall,
-        unfulfilledAfterFallbackQty: unfulfilledByPrimaryMap.get(boxId) ?? 0,
+        unfulfilledAfterFallbackQty: unfulfilledByPrimaryMap.get(box.id) ?? 0,
         alternativeBox: primaryFallback?.box ?? null,
         additionalAreaPerUnitCm2: primaryFallback?.additionalAreaPerUnitCm2 ?? 0,
         additionalMassPerUnitG: primaryFallback?.additionalMassPerUnitG ?? 0,

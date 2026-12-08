@@ -1613,3 +1613,206 @@ describe('Batch Packaging Optimization & Inventory Reporting', () => {
     ]);
   });
 });
+
+describe('Shared Primary Inventory Allocation Priority', () => {
+  const makeProduct = (
+    name: string,
+    lengthCm = 18,
+    widthCm = 12,
+    heightCm = 8,
+    fragile = false
+  ): ProductSpec => ({
+    name,
+    length: lengthCm,
+    width: widthCm,
+    height: heightCm,
+    dimensionUnit: 'cm',
+    weight: 0.4,
+    weightUnit: 'kg',
+    fragile,
+    allowRotation: true,
+    keepUpright: false,
+  });
+
+  const makeBox = (
+    id: string,
+    name: string,
+    l: number,
+    w: number,
+    h: number,
+    availableQty: number | null
+  ): BoxOption => ({
+    id,
+    name,
+    length: l,
+    width: w,
+    height: h,
+    dimensionUnit: 'cm',
+    dimensionBasis: 'internal',
+    materialType: 'single-wall',
+    wallThicknessMm: 3,
+    boardGsm: 450,
+    availableQty,
+    isReusable: false,
+    notes: '',
+  });
+
+  it('A. allocates shared limited primary stock accurately across two competing products', () => {
+    const boxes: BoxOption[] = [makeBox('box-a', 'Box A', 20, 14, 10, 12)];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'prod-a', product: makeProduct('Product A'), baselineBoxId: '', orderQty: 10 },
+        { id: 'prod-b', product: makeProduct('Product B'), baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const a = res.items.find((i) => i.input.id === 'prod-a')!;
+    const b = res.items.find((i) => i.input.id === 'prod-b')!;
+
+    expect(a.fulfilledByPrimaryQty + b.fulfilledByPrimaryQty).toBe(12);
+    expect(a.fulfilledByPrimaryQty).toBe(10);
+    expect(a.unfulfilledQty).toBe(0);
+    expect(b.fulfilledByPrimaryQty).toBe(2);
+    expect(b.unfulfilledQty).toBe(8);
+    expect(res.totalOrders).toBe(20);
+    expect(res.fulfilledOrders).toBe(12);
+    expect(res.unfulfilledOrders).toBe(8);
+  });
+
+  it('B. guarantees identical per-product allocation when competing products are reversed', () => {
+    const boxes: BoxOption[] = [makeBox('box-a', 'Box A', 20, 14, 10, 12)];
+    const prodA = { id: 'prod-a', product: makeProduct('Product A'), baselineBoxId: '', orderQty: 10 };
+    const prodB = { id: 'prod-b', product: makeProduct('Product B'), baselineBoxId: '', orderQty: 10 };
+
+    const forward = runBatchOptimization([prodA, prodB], boxes, DEFAULT_SETTINGS);
+    const reversed = runBatchOptimization([prodB, prodA], boxes, DEFAULT_SETTINGS);
+
+    const fwdA = forward.items.find((i) => i.input.id === 'prod-a')!;
+    const fwdB = forward.items.find((i) => i.input.id === 'prod-b')!;
+    const revA = reversed.items.find((i) => i.input.id === 'prod-a')!;
+    const revB = reversed.items.find((i) => i.input.id === 'prod-b')!;
+
+    expect(revA.fulfilledByPrimaryQty).toBe(fwdA.fulfilledByPrimaryQty);
+    expect(revA.unfulfilledQty).toBe(fwdA.unfulfilledQty);
+    expect(revB.fulfilledByPrimaryQty).toBe(fwdB.fulfilledByPrimaryQty);
+    expect(revB.unfulfilledQty).toBe(fwdB.unfulfilledQty);
+    expect(reversed.shortages).toEqual(forward.shortages);
+    expect(reversed.boxInventorySummary).toEqual(forward.boxInventorySummary);
+  });
+
+  it('C. handles three or more competing products deterministically under insufficient stock', () => {
+    const boxes: BoxOption[] = [makeBox('box-a', 'Box A', 20, 14, 10, 10)];
+    const p1 = { id: 'sku-1', product: makeProduct('SKU 1'), baselineBoxId: '', orderQty: 6 };
+    const p2 = { id: 'sku-2', product: makeProduct('SKU 2'), baselineBoxId: '', orderQty: 6 };
+    const p3 = { id: 'sku-3', product: makeProduct('SKU 3'), baselineBoxId: '', orderQty: 6 };
+
+    const forward = runBatchOptimization([p1, p2, p3], boxes, DEFAULT_SETTINGS);
+    const scrambled = runBatchOptimization([p3, p1, p2], boxes, DEFAULT_SETTINGS);
+
+    for (const run of [forward, scrambled]) {
+      expect(run.items.find((i) => i.input.id === 'sku-1')?.fulfilledByPrimaryQty).toBe(6);
+      expect(run.items.find((i) => i.input.id === 'sku-2')?.fulfilledByPrimaryQty).toBe(4);
+      expect(run.items.find((i) => i.input.id === 'sku-2')?.unfulfilledQty).toBe(2);
+      expect(run.items.find((i) => i.input.id === 'sku-3')?.fulfilledByPrimaryQty).toBe(0);
+      expect(run.items.find((i) => i.input.id === 'sku-3')?.unfulfilledQty).toBe(6);
+      expect(run.totalOrders).toBe(18);
+      expect(run.fulfilledOrders).toBe(10);
+      expect(run.unfulfilledOrders).toBe(8);
+    }
+  });
+
+  it('D. resolves equal-priority ties via stable identifiers regardless of input order', () => {
+    const boxes: BoxOption[] = [makeBox('box-a', 'Box A', 20, 14, 10, 12)];
+    const alpha = { id: 'id-alpha', product: makeProduct('Equal Item', 18, 12, 8, false), baselineBoxId: '', orderQty: 10 };
+    const beta = { id: 'id-beta', product: makeProduct('Equal Item', 18, 12, 8, false), baselineBoxId: '', orderQty: 10 };
+
+    const res = runBatchOptimization([beta, alpha], boxes, DEFAULT_SETTINGS);
+    expect(res.items.find((i) => i.input.id === 'id-alpha')?.fulfilledByPrimaryQty).toBe(10);
+    expect(res.items.find((i) => i.input.id === 'id-beta')?.fulfilledByPrimaryQty).toBe(2);
+
+    // Also verifies fragile handling protection takes priority over non-fragile regardless of ID
+    const fragileLateId = { id: 'z-fragile', product: makeProduct('Fragile Vase', 15, 10, 6, true), baselineBoxId: '', orderQty: 8 };
+    const stdEarlyId = { id: 'a-std', product: makeProduct('Standard Part', 15, 10, 6, false), baselineBoxId: '', orderQty: 8 };
+    const boxesFrag = [makeBox('box-frag', 'Shared Carton', 20, 15, 11, 10)];
+
+    const fragRun1 = runBatchOptimization([stdEarlyId, fragileLateId], boxesFrag, DEFAULT_SETTINGS);
+    const fragRun2 = runBatchOptimization([fragileLateId, stdEarlyId], boxesFrag, DEFAULT_SETTINGS);
+
+    for (const run of [fragRun1, fragRun2]) {
+      expect(run.items.find((i) => i.input.id === 'z-fragile')?.fulfilledByPrimaryQty).toBe(8);
+      expect(run.items.find((i) => i.input.id === 'a-std')?.fulfilledByPrimaryQty).toBe(2);
+    }
+  });
+
+  it('E. protects primary demand on Box B before shared Box A shortfalls draw fallback surplus', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 20, 14, 10, 12),
+      makeBox('box-b', 'Box B (Medium)', 26, 18, 14, 13), // 10 primary for Prod C + 3 genuine surplus
+    ];
+
+    const prodA = { id: 'p-a', product: makeProduct('Small A', 18, 12, 8), baselineBoxId: '', orderQty: 10 };
+    const prodB = { id: 'p-b', product: makeProduct('Small B', 18, 12, 8), baselineBoxId: '', orderQty: 10 };
+    const prodC = { id: 'p-c', product: makeProduct('Medium C', 24, 16, 12), baselineBoxId: '', orderQty: 10 };
+
+    const run1 = runBatchOptimization([prodA, prodB, prodC], boxes, DEFAULT_SETTINGS);
+    const run2 = runBatchOptimization([prodC, prodB, prodA], boxes, DEFAULT_SETTINGS);
+
+    for (const run of [run1, run2]) {
+      const c = run.items.find((i) => i.input.id === 'p-c')!;
+      const a = run.items.find((i) => i.input.id === 'p-a')!;
+      const b = run.items.find((i) => i.input.id === 'p-b')!;
+
+      expect(c.fulfilledByPrimaryQty).toBe(10);
+      expect(c.unfulfilledQty).toBe(0);
+      expect(a.fulfilledByPrimaryQty).toBe(10);
+      expect(b.fulfilledByPrimaryQty).toBe(2);
+      expect(b.fallbackAllocations.map((fa) => ({ id: fa.box.box.id, qty: fa.qty }))).toEqual([
+        { id: 'box-b', qty: 3 },
+      ]);
+      expect(b.unfulfilledQty).toBe(5);
+    }
+  });
+
+  it('F. maintains exact inventory and order reconciliation across shared primary + surplus fallback', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 20, 14, 10, 12),
+      makeBox('box-b', 'Box B (Medium)', 26, 18, 14, 13),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'p-b', product: makeProduct('Small B', 18, 12, 8), baselineBoxId: '', orderQty: 10 },
+        { id: 'p-c', product: makeProduct('Medium C', 24, 16, 12), baselineBoxId: '', orderQty: 10 },
+        { id: 'p-a', product: makeProduct('Small A', 18, 12, 8), baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    expect(res.totalOrders).toBe(30);
+    expect(res.fulfilledOrders).toBe(25);
+    expect(res.unfulfilledOrders).toBe(5);
+    expect(res.totalOrders - res.fulfilledOrders).toBe(res.unfulfilledOrders);
+
+    for (const summary of res.boxInventorySummary) {
+      expect(summary.initialQty).not.toBeNull();
+      expect(summary.remainingQty).toBeGreaterThanOrEqual(0);
+      expect(summary.consumedQty).toBeLessThanOrEqual(summary.initialQty!);
+      expect(summary.initialQty! - summary.consumedQty).toBe(summary.remainingQty);
+    }
+
+    expect(res.shortages).toHaveLength(1);
+    const s = res.shortages[0];
+    expect(s.boxId).toBe('box-a');
+    expect(s.initialStockQty - s.consumedQty).toBe(s.remainingQty);
+    expect(s.requiredQty - s.consumedQty).toBe(s.shortfallQty);
+    expect(s.shortfallQty).toBe(8);
+    expect(s.unfulfilledAfterFallbackQty).toBe(5);
+    expect(s.fallbackBoxes.map((fb) => ({ id: fb.box.box.id, qty: fb.qty }))).toEqual([
+      { id: 'box-b', qty: 3 },
+    ]);
+  });
+});
