@@ -1843,29 +1843,36 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               ev: alt.evaluation,
                               title: alt.title,
                               reason: alt.reason,
+                              tradeOff: alt.tradeOff,
                             }))
                         : result.evaluations
                             .filter((ev) => ev.status === 'rejected')
                             .slice(0, 3)
                             .map((ev) => ({
                               ev,
-                              title: 'Unsuitable',
+                              title: 'Not Suitable',
                               reason: ev.rejectionReason ?? 'Does not fit safely.',
+                              tradeOff: '',
                             }))
-                      ).map(({ ev, title, reason }) => (
+                      ).map(({ ev, title, reason, tradeOff }) => (
                         <li
                           key={ev.box.id}
-                          className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 space-y-0.5"
+                          className="rounded-md border border-[var(--rose-border)] bg-[var(--bg-surface-subtle)] p-2.5 space-y-1"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold text-[var(--text-primary)]">
                               {ev.box.name} ({formatDimsTriple(ev.internalMm, product.dimensionUnit)})
                             </span>
-                            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)]">
-                              {title}
+                            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--rose-bg)] border border-[var(--rose-border)] text-[var(--rose-text)]">
+                              Not Suitable · {title.replace(/\s*\(Unsuitable\)$/i, '')}
                             </span>
                           </div>
                           <div className="text-[var(--rose-text)]">{reason}</div>
+                          {tradeOff && (
+                            <div className="text-[11px] text-[var(--text-secondary)] pt-0.5 border-t border-[var(--border-default)]">
+                              {tradeOff}
+                            </div>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -2332,26 +2339,48 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       {result.alternatives.map((alt) => (
                         <div
                           key={`${alt.role}-${alt.evaluation.box.id}`}
-                          className={`rounded-lg border p-3 space-y-1 text-xs ${
+                          className={`rounded-lg border p-3 space-y-1.5 text-xs ${
                             alt.isUnsuitable
                               ? 'border-[var(--rose-border)] bg-[var(--rose-bg)]'
                               : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)]'
                           }`}
                         >
-                          <span
-                            className={`text-[10px] font-bold uppercase tracking-wider ${
-                              alt.isUnsuitable ? 'text-[var(--rose-text)]' : 'text-[var(--brand-text)]'
-                            }`}
-                          >
-                            {alt.title}
-                          </span>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span
+                              className={`text-[10px] font-bold uppercase tracking-wider ${
+                                alt.isUnsuitable ? 'text-[var(--rose-text)]' : 'text-[var(--brand-text)]'
+                              }`}
+                            >
+                              {alt.title}
+                            </span>
+                            {alt.isUnsuitable && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--rose-border)] text-[var(--rose-text)]">
+                                Not Suitable
+                              </span>
+                            )}
+                          </div>
                           <div className="font-semibold text-[var(--text-primary)]">
                             {alt.evaluation.box.name}
                           </div>
                           <div className="text-[11px] font-mono text-[var(--text-secondary)]">
-                            {formatMass(alt.evaluation.estimatedCardboardMassG)} ({formatArea(alt.evaluation.externalSurfaceAreaCm2)})
+                            {alt.isUnsuitable
+                              ? `Inside: ${formatDimsTriple(alt.evaluation.internalMm, product.dimensionUnit)} · ${formatMass(alt.evaluation.estimatedCardboardMassG)}`
+                              : `${formatMass(alt.evaluation.estimatedCardboardMassG)} (${formatArea(alt.evaluation.externalSurfaceAreaCm2)})`}
                           </div>
-                          <p className="text-[var(--text-secondary)]">{alt.reason}</p>
+                          <p
+                            className={
+                              alt.isUnsuitable
+                                ? 'text-[var(--rose-text)]'
+                                : 'text-[var(--text-secondary)]'
+                            }
+                          >
+                            {alt.reason}
+                          </p>
+                          {alt.isUnsuitable && alt.tradeOff && (
+                            <p className="pt-1 border-t border-[var(--rose-border)]/60 text-[11px] text-[var(--text-primary)]">
+                              {alt.tradeOff}
+                            </p>
+                          )}
                         </div>
                       ))}
                     </div>
