@@ -146,7 +146,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   subTab,
   onChangeSubTab,
   isDemoMode,
-  onLoadDemoScenario,
+  onLoadDemoScenario: _onLoadDemoScenario,
   onResetDemo,
   onExitDemo,
   product,
@@ -234,6 +234,24 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       ) ?? null
     );
   }, [product.name, selectedProductId, sortedSavedProducts]);
+
+  const activeProductPhoto = productPhotoUrl ?? activeDemoScenario?.imagePath ?? null;
+
+  const handleSelectDemoProduct = (sc: SampleProductScenario) => {
+    setJustSavedOpt(false);
+    setJustSavedProduct(false);
+    setSubmittedRun(null);
+    setSubmitError(null);
+    setHasEstimatedDims(false);
+    setProductPhotoUrl(null);
+    setProductPhotoSuggestion(null);
+    setProductPhotoError(null);
+    setOrderQty(1);
+    onChangeProduct({ ...sc.product, hasPhoto: true });
+    if (isDemoMode && boxes.some((b) => b.id === sc.suggestedBaselineBoxId)) {
+      onChangeBaselineBoxId(sc.suggestedBaselineBoxId);
+    }
+  };
 
   const handleSelectedProductPhoto = async (file: File | undefined | null) => {
     if (!file) return;
@@ -688,72 +706,222 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
               />
 
-              {/* Quick Demo Product Collection (3 sample items with photos) */}
-              <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-[var(--text-secondary)]">
-                  Try a Demo Product
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {SAMPLE_SCENARIOS.map((sc) => {
-                    const isSelected = activeDemoScenario?.id === sc.id;
-                    return (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        onClick={() => {
-                          setJustSavedOpt(false);
-                          setJustSavedProduct(false);
-                          setSubmittedRun(null);
-                          setSubmitError(null);
-                          setHasEstimatedDims(false);
-                          setOrderQty(1);
-                          onLoadDemoScenario(sc);
-                        }}
-                        className={`rounded-lg border p-1.5 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
-                            : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:border-[var(--border-sage)]'
-                        }`}
-                      >
-                        <img
-                          src={sc.imagePath}
-                          alt={sc.label}
-                          className="w-full h-14 object-cover rounded border border-[var(--border-default)] bg-[#eef3ef]"
-                        />
-                        <div className="mt-1 text-[11px] font-semibold text-[var(--text-primary)] truncate">
-                          {sc.label}
-                        </div>
-                        <div className="text-[10px] font-mono text-[var(--text-secondary)] truncate">
-                          {sc.product.length}×{sc.product.width}×{sc.product.height} {sc.product.dimensionUnit}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {activeDemoScenario && (
-                <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-2.5 flex items-center gap-2.5">
-                  <img
-                    src={activeDemoScenario.imagePath}
-                    alt={activeDemoScenario.label}
-                    className="w-12 h-10 rounded object-cover border border-[var(--border-sage)] bg-[#eef3ef] shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                        {activeDemoScenario.label}
-                      </span>
-                      <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] border border-[var(--border-sage)]">
-                        Demo Product
-                      </span>
+              {/* Smart Product Photo Upload & Exclusive Demo Product Selector */}
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-3">
+                {!activeProductPhoto ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      <span className="font-semibold text-[var(--text-primary)]">Upload product photo</span>{' '}
+                      <span className="text-[11px]">(JPG, PNG, WebP)</span>
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                      Photo and sample dimensions loaded automatically
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isAnalyzingProductPhoto}
+                        onClick={() => productFileRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        {isAnalyzingProductPhoto ? 'Checking...' : 'Choose Photo'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isAnalyzingProductPhoto}
+                        onClick={() => productCameraRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                        Camera
+                      </button>
                     </div>
                   </div>
+                ) : (
+                  <div className="space-y-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <img
+                        src={activeProductPhoto}
+                        alt={product.name || activeDemoScenario?.label || 'Product preview'}
+                        className="w-14 h-12 rounded-md object-cover border border-[var(--border-sage)] shrink-0 bg-[#eef3ef]"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            {activeDemoScenario ? activeDemoScenario.label : product.name || 'Uploaded product'}
+                          </span>
+                          {activeDemoScenario ? (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] border border-[var(--border-sage)]">
+                              Demo Product
+                            </span>
+                          ) : productPhotoSuggestion ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] text-[10px] font-semibold border border-[var(--border-sage)]">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              {productPhotoSuggestion.categoryLabel}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-[var(--text-secondary)]">Photo attached</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                          {activeDemoScenario
+                            ? 'Sample photo and dimensions populated into form below.'
+                            : productPhotoSuggestion
+                              ? productPhotoSuggestion.confidenceNote
+                              : 'Product photo ready.'}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => productFileRef.current?.click()}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" /> {activeDemoScenario ? 'Upload own photo' : 'Replace'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleClearProductPhoto();
+                              if (activeDemoScenario) {
+                                onChangeProduct({
+                                  ...product,
+                                  name: product.name.replace(/\s*\(Demo\)$/i, ''),
+                                  hasPhoto: false,
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" /> Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {productPhotoSuggestion && (
+                      <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-sage)] text-[11px]">
+                        <p className="text-[var(--text-secondary)] flex items-start gap-1">
+                          <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
+                          <span>{productPhotoSuggestion.dimensionsWarning}</span>
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {productPhotoSuggestion.matchedSavedProduct && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSelectSaved(productPhotoSuggestion.matchedSavedProduct!.id)
+                              }
+                              className="px-2.5 py-1 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white font-semibold cursor-pointer"
+                            >
+                              Reuse Saved: {productPhotoSuggestion.matchedSavedProduct.name}
+                            </button>
+                          )}
+                          {productPhotoSuggestion.suggestedFragile !== product.fragile && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChangeProduct({
+                                  ...product,
+                                  fragile: productPhotoSuggestion.suggestedFragile,
+                                  keepUpright: productPhotoSuggestion.suggestedKeepUpright,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)] font-semibold cursor-pointer"
+                            >
+                              {productPhotoSuggestion.suggestedFragile
+                                ? 'Set Fragile Protection'
+                                : 'Set Standard Protection'}
+                            </button>
+                          )}
+                          {productPhotoSuggestion.printedDims?.length !== null &&
+                            productPhotoSuggestion.printedDims?.width !== null &&
+                            productPhotoSuggestion.printedDims?.height !== null &&
+                            productPhotoSuggestion.printedDims && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pd = productPhotoSuggestion.printedDims!;
+                                  onChangeProduct({
+                                    ...product,
+                                    length: pd.length ?? product.length,
+                                    width: pd.width ?? product.width,
+                                    height: pd.height ?? product.height,
+                                    dimensionUnit: pd.unit ?? product.dimensionUnit,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-md border border-[var(--border-sage)] bg-[var(--bg-surface)] text-[var(--brand-text)] font-semibold cursor-pointer"
+                              >
+                                Apply Printed Sizes
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {productPhotoError && (
+                  <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
+                    {productPhotoError}
+                  </div>
+                )}
+
+                {/* 3 Product Demos exclusively in the Product Upload Section */}
+                <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Don&apos;t have a product photo? Try a Demo Product
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
+                      Sample Demo
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2">
+                    {SAMPLE_SCENARIOS.map((sc) => {
+                      const isSelected = activeDemoScenario?.id === sc.id;
+                      return (
+                        <div
+                          key={sc.id}
+                          className={`rounded-lg border p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 transition-colors ${
+                            isSelected
+                              ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-sage)]'
+                          }`}
+                        >
+                          <img
+                            src={sc.imagePath}
+                            alt={sc.label}
+                            className="w-14 h-11 rounded-md object-cover border border-[var(--border-default)] bg-[#eef3ef] shrink-0"
+                          />
+                          <div className="flex-1 min-w-[130px] space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                {sc.label}
+                              </span>
+                              <span className="text-[11px] font-mono text-[var(--brand-text)] whitespace-nowrap">
+                                {sc.product.length}×{sc.product.width}×{sc.product.height} {sc.product.dimensionUnit}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                              {sc.description}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectDemoProduct(sc)}
+                            className={`px-3 py-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[var(--brand-primary)] text-white'
+                                : 'bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] text-[var(--brand-text)]'
+                            }`}
+                          >
+                            {isSelected ? 'Selected' : 'Select Demo'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              )}
+              </div>
 
               {sortedSavedProducts.length > 0 && !isDemoMode && (
                 <div className="space-y-2">
@@ -816,150 +984,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
-
-              {/* Smart Product Photo Upload (Category & Saved Match without guessing exact physical LxWxH) */}
-              {!activeDemoScenario && (
-                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2.5 space-y-2">
-                  {!productPhotoUrl ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] text-[var(--text-secondary)]">
-                        <span className="font-semibold text-[var(--text-primary)]">Product photo</span>{' '}
-                        <span className="hidden sm:inline">(optional · suggests category &amp; matches saved items)</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={isAnalyzingProductPhoto}
-                          onClick={() => productFileRef.current?.click()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-sage)] hover:bg-[var(--bg-sage)] text-[11px] font-semibold text-[var(--brand-text)] cursor-pointer disabled:opacity-50"
-                        >
-                          <ImagePlus className="w-3 h-3" />
-                          {isAnalyzingProductPhoto ? 'Checking...' : 'Upload Photo'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isAnalyzingProductPhoto}
-                          onClick={() => productCameraRef.current?.click()}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
-                        >
-                          <Camera className="w-3 h-3" />
-                          Camera
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-start gap-2.5">
-                        <img
-                          src={productPhotoUrl}
-                          alt={product.name || 'Uploaded product preview'}
-                          className="w-12 h-12 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface)]"
-                        />
-                        <div className="flex-1 min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {productPhotoSuggestion && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[10px] font-semibold">
-                                <Sparkles className="w-2.5 h-2.5" />
-                                {productPhotoSuggestion.categoryLabel}
-                              </span>
-                            )}
-                            <span className="text-[10px] text-[var(--text-secondary)]">
-                              Photo attached
-                            </span>
-                          </div>
-                          {productPhotoSuggestion && (
-                            <p className="text-[11px] text-[var(--text-primary)] leading-snug">
-                              {productPhotoSuggestion.confidenceNote}
-                            </p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => productFileRef.current?.click()}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
-                            >
-                              <RefreshCw className="w-3 h-3" /> Replace
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleClearProductPhoto}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" /> Remove
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      {productPhotoSuggestion && (
-                        <div className="space-y-1.5 pt-1 border-t border-[var(--border-default)] text-[11px]">
-                          <p className="text-[var(--text-secondary)] flex items-start gap-1">
-                            <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
-                            <span>{productPhotoSuggestion.dimensionsWarning}</span>
-                          </p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {productPhotoSuggestion.matchedSavedProduct && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleSelectSaved(productPhotoSuggestion.matchedSavedProduct!.id)
-                                }
-                                className="px-2.5 py-1 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white font-semibold cursor-pointer"
-                              >
-                                Reuse Saved: {productPhotoSuggestion.matchedSavedProduct.name}
-                              </button>
-                            )}
-                            {productPhotoSuggestion.suggestedFragile !== product.fragile && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onChangeProduct({
-                                    ...product,
-                                    fragile: productPhotoSuggestion.suggestedFragile,
-                                    keepUpright: productPhotoSuggestion.suggestedKeepUpright,
-                                  })
-                                }
-                                className="px-2.5 py-1 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)] font-semibold cursor-pointer"
-                              >
-                                {productPhotoSuggestion.suggestedFragile
-                                  ? 'Set Fragile Protection'
-                                  : 'Set Standard Protection'}
-                              </button>
-                            )}
-                            {productPhotoSuggestion.printedDims?.length !== null &&
-                              productPhotoSuggestion.printedDims?.width !== null &&
-                              productPhotoSuggestion.printedDims?.height !== null &&
-                              productPhotoSuggestion.printedDims && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const pd = productPhotoSuggestion.printedDims!;
-                                    onChangeProduct({
-                                      ...product,
-                                      length: pd.length ?? product.length,
-                                      width: pd.width ?? product.width,
-                                      height: pd.height ?? product.height,
-                                      dimensionUnit: pd.unit ?? product.dimensionUnit,
-                                    });
-                                  }}
-                                  className="px-2.5 py-1 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer"
-                                >
-                                  Apply Printed Sizes
-                                </button>
-                              )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {productPhotoError && (
-                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
-                      {productPhotoError}
-                    </div>
-                  )}
                 </div>
               )}
 

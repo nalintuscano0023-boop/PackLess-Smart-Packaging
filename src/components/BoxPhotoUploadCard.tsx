@@ -511,13 +511,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </span>
           </div>
 
-          <div className={`grid gap-2 ${compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+          <div className="grid grid-cols-1 gap-2">
             {DEMO_BOX_PRESETS.map((preset) => {
               const isSelected = selectedDemoPreset?.id === preset.id;
               return (
                 <div
                   key={preset.id}
-                  className={`rounded-lg border p-2.5 flex items-center gap-2.5 transition-colors ${
+                  className={`rounded-lg border p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 transition-colors ${
                     isSelected
                       ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-sage)]'
@@ -528,21 +528,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                     alt={preset.label}
                     className="w-14 h-11 rounded-md object-cover border border-[var(--border-default)] bg-[#f5f3ee] shrink-0"
                   />
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                      {preset.label}
+                  <div className="flex-1 min-w-[130px] space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        {preset.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-[var(--brand-text)] whitespace-nowrap">
+                        {preset.box.length}×{preset.box.width}×{preset.box.height} {preset.box.dimensionUnit}
+                      </span>
                     </div>
-                    <div className="text-[11px] font-mono text-[var(--brand-text)]">
-                      {preset.box.length}×{preset.box.width}×{preset.box.height} {preset.box.dimensionUnit}
-                    </div>
-                    <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                    <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
                       {preset.subtitle}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleSelectDemoBox(preset)}
-                    className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-[var(--brand-primary)] text-white'
                         : 'bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] text-[var(--brand-text)]'
