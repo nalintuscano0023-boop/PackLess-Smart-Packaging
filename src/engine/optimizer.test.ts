@@ -1101,12 +1101,19 @@ describe('Batch Packaging Optimization & Inventory Reporting', () => {
     expect(shortage.shortfallQty).toBe(10);
     expect(shortage.unfulfilledAfterFallbackQty).toBe(0);
 
-    expect(res.boxInventorySummary).toHaveLength(1);
-    expect(res.boxInventorySummary[0].initialQty).toBe(25);
-    expect(res.boxInventorySummary[0].consumedQty).toBe(25);
-    expect(res.boxInventorySummary[0].remainingQty).toBe(0);
-    expect(res.boxInventorySummary[0].requestedAsPrimaryQty).toBe(35);
-    expect(res.boxInventorySummary[0].shortfallQty).toBe(10);
+    expect(res.boxInventorySummary).toHaveLength(2);
+    const sharedSummary = res.boxInventorySummary.find((s) => s.boxId === 'shared-box');
+    const largerSummary = res.boxInventorySummary.find((s) => s.boxId === 'larger-box');
+    expect(sharedSummary?.initialQty).toBe(25);
+    expect(sharedSummary?.consumedQty).toBe(25);
+    expect(sharedSummary?.remainingQty).toBe(0);
+    expect(sharedSummary?.requestedAsPrimaryQty).toBe(35);
+    expect(sharedSummary?.shortfallQty).toBe(10);
+    expect(largerSummary?.initialQty).toBe(50);
+    expect(largerSummary?.consumedQty).toBe(10);
+    expect(largerSummary?.remainingQty).toBe(40);
+    expect(largerSummary?.requestedAsPrimaryQty).toBe(0);
+    expect(largerSummary?.shortfallQty).toBe(0);
   });
 
   it('5. tracks primary consumption + fallback consumption against initial stock for the same box without double-counting', () => {
@@ -1257,5 +1264,134 @@ describe('Batch Packaging Optimization & Inventory Reporting', () => {
     expect(afterDeduct.updatedBoxes.find((b) => b.id === 'box-a')?.availableQty).toBe(0);
     expect(afterDeduct.updatedBoxes.find((b) => b.id === 'box-b')?.availableQty).toBe(0);
     expect(afterDeduct.updatedBoxes.find((b) => b.id === 'box-c')?.availableQty).toBe(2);
+  });
+
+  it('11. records a single fallback box in shortage fallbackBoxes with exact qty and material delta', () => {
+    const boxes: BoxOption[] = [
+      makeBox('primary', 'Primary Snug', 20, 14, 10, 20, false),
+      makeBox('fb-one', 'Single Fallback', 24, 17, 13, 30, false),
+      makeBox('unused-larger', 'Unused Extra Large', 35, 25, 20, 50, false),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'o1', product: makeProduct('Item 1'), baselineBoxId: '', orderQty: 15 },
+        { id: 'o2', product: makeProduct('Item 2'), baselineBoxId: '', orderQty: 12 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    expect(res.shortages).toHaveLength(1);
+    const shortage = res.shortages[0];
+    expect(shortage.fallbackBoxes).toHaveLength(1);
+    expect(shortage.fallbackBoxes[0].box.box.id).toBe('fb-one');
+    expect(shortage.fallbackBoxes[0].qty).toBe(7);
+    expect(shortage.fallbackBoxes[0].additionalAreaPerUnitCm2).toBeGreaterThan(0);
+    expect(shortage.fallbackBoxes[0].additionalMassPerUnitG).toBeGreaterThan(0);
+    expect(shortage.fallbackBoxes.some((f) => f.box.box.id === 'unused-larger')).toBe(false);
+  });
+
+  it('12. reports ALL actually used fallback boxes in allocation order and excludes unallocated fallback candidates', () => {
+    const boxes: BoxOption[] = [
+      makeBox('primary', 'Primary Snug', 20, 14, 10, 25, false),
+      makeBox('fb-a', 'Fallback A', 22, 15, 11, 6, false),
+      makeBox('fb-b', 'Fallback B', 24, 17, 13, 9, false),
+      makeBox('fb-empty', 'Fallback Out Of Stock', 26, 18, 14, 0, false),
+      makeBox('fb-unfit', 'Too Small Candidate', 12, 10, 8, 50, false),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'o1', product: makeProduct('Gadget 1'), baselineBoxId: '', orderQty: 15 },
+        { id: 'o2', product: makeProduct('Gadget 2'), baselineBoxId: '', orderQty: 25 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    expect(res.shortages).toHaveLength(1);
+    const shortage = res.shortages[0];
+    expect(shortage.shortfallQty).toBe(15);
+    expect(shortage.fallbackBoxes.map((f) => ({ id: f.box.box.id, qty: f.qty }))).toEqual([
+      { id: 'fb-a', qty: 6 },
+      { id: 'fb-b', qty: 9 },
+    ]);
+    expect(shortage.fallbackBoxes.some((f) => f.box.box.id === 'fb-empty')).toBe(false);
+    expect(shortage.fallbackBoxes.some((f) => f.box.box.id === 'fb-unfit')).toBe(false);
+  });
+
+  it('13. merges duplicate fallback box entries cleanly when multiple SKUs hit the same primary shortage', () => {
+    const boxes: BoxOption[] = [
+      makeBox('primary', 'Primary Snug', 20, 14, 10, 12, false),
+      makeBox('fb-a', 'Fallback A', 22, 15, 11, 30, false),
+      makeBox('fb-b', 'Fallback B', 24, 17, 13, 30, false),
+    ];
+
+    // All three SKUs prefer 'primary' (12 >= 10). o1 takes 10 (2 left), o2 takes 2 + 8 fb-a, o3 takes 0 + 10 fb-a -> merged 18 fb-a.
+    const res = runBatchOptimization(
+      [
+        { id: 'o1', product: makeProduct('SKU 1'), baselineBoxId: '', orderQty: 10 },
+        { id: 'o2', product: makeProduct('SKU 2'), baselineBoxId: '', orderQty: 10 },
+        { id: 'o3', product: makeProduct('SKU 3'), baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    expect(res.shortages).toHaveLength(1);
+    expect(res.shortages[0].fallbackBoxes.map((f) => ({ id: f.box.box.id, qty: f.qty }))).toEqual([
+      { id: 'fb-a', qty: 18 },
+    ]);
+    expect(res.shortages[0].fallbackBoxes.some((f) => f.box.box.id === 'fb-b')).toBe(false);
+  });
+
+  it('14. includes fallback-only boxes in boxInventorySummary and excludes unconsumed catalog boxes', () => {
+    const boxes: BoxOption[] = [
+      makeBox('primary', 'Primary Snug', 20, 14, 10, 10, false),
+      makeBox('fb-only-1', 'Fallback Only 1', 22, 15, 11, 6, false),
+      makeBox('fb-only-2', 'Fallback Only 2', 24, 17, 13, 8, false),
+      makeBox('untouched', 'Untouched Box', 40, 30, 25, 9, false),
+    ];
+
+    const res = runBatchOptimization(
+      [{ id: 'o1', product: makeProduct('Gadget'), baselineBoxId: '', orderQty: 20 }],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    expect(res.boxInventorySummary.map((s) => s.boxId)).toEqual([
+      'primary',
+      'fb-only-1',
+      'fb-only-2',
+    ]);
+    expect(res.boxInventorySummary.find((s) => s.boxId === 'untouched')).toBeUndefined();
+
+    const fb1 = res.boxInventorySummary.find((s) => s.boxId === 'fb-only-1')!;
+    const fb2 = res.boxInventorySummary.find((s) => s.boxId === 'fb-only-2')!;
+    expect(fb1).toEqual({
+      boxId: 'fb-only-1',
+      boxName: 'Fallback Only 1',
+      initialQty: 6,
+      consumedQty: 6,
+      remainingQty: 0,
+      requestedAsPrimaryQty: 0,
+      shortfallQty: 0,
+    });
+    expect(fb2).toEqual({
+      boxId: 'fb-only-2',
+      boxName: 'Fallback Only 2',
+      initialQty: 8,
+      consumedQty: 4,
+      remainingQty: 4,
+      requestedAsPrimaryQty: 0,
+      shortfallQty: 0,
+    });
+    for (const s of res.boxInventorySummary) {
+      if (s.initialQty !== null && s.remainingQty !== null) {
+        expect(s.initialQty - s.consumedQty).toBe(s.remainingQty);
+        expect(s.remainingQty).toBeGreaterThanOrEqual(0);
+      }
+    }
   });
 });

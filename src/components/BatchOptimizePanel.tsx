@@ -384,11 +384,23 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                       </span>{' '}
                       (requested {sh.requiredQty}, initial stock {sh.initialStockQty}, consumed {sh.consumedQty}, remaining {sh.remainingQty}).
                     </div>
-                    {sh.alternativeBox ? (
-                      <div className="text-[var(--brand-text)] font-medium">
-                        Safe Fallback: <span className="font-semibold">{sh.alternativeBox.box.name}</span>{' '}
-                        (+{formatArea(sh.additionalAreaPerUnitCm2)} / +
-                        {formatMass(sh.additionalMassPerUnitG)} per unit)
+                    {sh.fallbackBoxes.length > 0 ? (
+                      <div className="space-y-1 text-left sm:text-right">
+                        {sh.fallbackBoxes.map((fb) => (
+                          <div key={fb.box.box.id} className="text-[var(--brand-text)] font-medium">
+                            Safe Fallback: <span className="font-semibold">{fb.box.box.name}</span>{' '}
+                            <span className="font-mono font-semibold">({fb.qty} units)</span>{' '}
+                            <span className="text-[var(--text-secondary)] font-normal">
+                              (+{formatArea(fb.additionalAreaPerUnitCm2)} / +
+                              {formatMass(fb.additionalMassPerUnitG)} per unit)
+                            </span>
+                          </div>
+                        ))}
+                        {sh.unfulfilledAfterFallbackQty > 0 && (
+                          <div className="text-[var(--rose-text)] font-medium">
+                            {sh.unfulfilledAfterFallbackQty} units still unfulfilled—restock required.
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="text-[var(--rose-text)] font-medium">

@@ -282,6 +282,13 @@ export interface BatchItemInput {
   orderQty: number;
 }
 
+export interface ShortageFallbackDetail {
+  box: BoxEvaluation;
+  qty: number;
+  additionalAreaPerUnitCm2: number;
+  additionalMassPerUnitG: number;
+}
+
 export interface InventoryShortageInfo {
   boxId: string;
   boxName: string;
@@ -295,6 +302,7 @@ export interface InventoryShortageInfo {
   alternativeBox: BoxEvaluation | null;
   additionalAreaPerUnitCm2: number;
   additionalMassPerUnitG: number;
+  fallbackBoxes: ShortageFallbackDetail[];
 }
 
 export interface BatchFallbackAllocation {

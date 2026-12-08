@@ -10,6 +10,7 @@ import {
   MaterialType,
   OptimizationSettings,
   ProductGroup,
+  ShortageFallbackDetail,
 } from '../types/packaging';
 import { optimizePackaging, resolveDecisionModeParams } from './optimizer';
 import { formatArea, formatMass, formatVolume } from './units';
@@ -165,10 +166,7 @@ export function runBatchOptimization(
   const primaryFulfilledMap = new Map<string, number>();
   const consumedByBoxMap = new Map<string, number>();
   const unfulfilledByPrimaryMap = new Map<string, number>();
-  const firstFallbackByPrimaryMap = new Map<
-    string,
-    { box: BoxEvaluation | null; areaDelta: number; massDelta: number }
-  >();
+  const fallbacksByPrimaryMap = new Map<string, ShortageFallbackDetail[]>();
 
   for (const b of boxes) {
     const init = b.availableQty === null ? null : Math.max(0, Math.floor(b.availableQty));
@@ -317,12 +315,25 @@ export function runBatchOptimization(
         );
       }
 
-      if (!firstFallbackByPrimaryMap.has(primaryBox.box.id) && fallbackBox) {
-        firstFallbackByPrimaryMap.set(primaryBox.box.id, {
-          box: fallbackBox,
-          areaDelta: fallbackBox.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2,
-          massDelta: fallbackBox.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG,
-        });
+      if (fallbackAllocations.length > 0) {
+        const list = fallbacksByPrimaryMap.get(primaryBox.box.id) ?? [];
+        for (const fa of fallbackAllocations) {
+          if (fa.qty <= 0) continue;
+          const existingFb = list.find((entry) => entry.box.box.id === fa.box.box.id);
+          if (existingFb) {
+            existingFb.qty += fa.qty;
+          } else {
+            list.push({
+              box: fa.box,
+              qty: fa.qty,
+              additionalAreaPerUnitCm2:
+                fa.box.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2,
+              additionalMassPerUnitG:
+                fa.box.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG,
+            });
+          }
+        }
+        fallbacksByPrimaryMap.set(primaryBox.box.id, list);
       }
       if (unfulfilledQty > 0) {
         unfulfilledByPrimaryMap.set(
@@ -387,6 +398,17 @@ export function runBatchOptimization(
 
     const primInitial = initialStockMap.get(primaryBox.box.id) ?? 0;
     const primConsumed = consumedByBoxMap.get(primaryBox.box.id) ?? 0;
+    const itemFallbackBoxes: ShortageFallbackDetail[] = fallbackAllocations
+      .filter((fa) => fa.qty > 0)
+      .map((fa) => ({
+        box: fa.box,
+        qty: fa.qty,
+        additionalAreaPerUnitCm2:
+          fa.box.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2,
+        additionalMassPerUnitG:
+          fa.box.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG,
+      }));
+
     const itemShortage: InventoryShortageInfo | null =
       shortfallQty > 0
         ? {
@@ -400,12 +422,9 @@ export function runBatchOptimization(
             shortfallQty,
             unfulfilledAfterFallbackQty: unfulfilledQty,
             alternativeBox: fallbackBox,
-            additionalAreaPerUnitCm2: fallbackBox
-              ? fallbackBox.externalSurfaceAreaCm2 - primaryBox.externalSurfaceAreaCm2
-              : 0,
-            additionalMassPerUnitG: fallbackBox
-              ? fallbackBox.estimatedCardboardMassG - primaryBox.estimatedCardboardMassG
-              : 0,
+            additionalAreaPerUnitCm2: itemFallbackBoxes[0]?.additionalAreaPerUnitCm2 ?? 0,
+            additionalMassPerUnitG: itemFallbackBoxes[0]?.additionalMassPerUnitG ?? 0,
+            fallbackBoxes: itemFallbackBoxes,
           }
         : null;
 
@@ -432,29 +451,43 @@ export function runBatchOptimization(
     });
   }
 
-  // Reconcile combined box shortages & box inventory summary mathematically across ALL competing products
+  // Reconcile combined box shortages & box inventory summary across ALL consumed boxes (primary + fallback-only)
   const shortages: InventoryShortageInfo[] = [];
   const boxInventorySummary: BatchBoxInventorySummary[] = [];
+  const seenSummaryBoxIds = new Set<string>();
 
-  for (const [boxId, requestedAsPrimary] of primaryDemandMap.entries()) {
-    const initialQty = initialStockMap.get(boxId) ?? null;
-    const consumedQty = consumedByBoxMap.get(boxId) ?? 0;
+  for (const box of boxes) {
+    if (seenSummaryBoxIds.has(box.id)) continue;
+    const consumedQty = consumedByBoxMap.get(box.id) ?? 0;
+    if (consumedQty <= 0) continue;
+    seenSummaryBoxIds.add(box.id);
+
+    const initialQty = initialStockMap.get(box.id) ?? null;
     const remainingQty = initialQty === null ? null : Math.max(0, initialQty - consumedQty);
-    const fulfilledAsPrimary = primaryFulfilledMap.get(boxId) ?? 0;
+    const requestedAsPrimary = primaryDemandMap.get(box.id) ?? 0;
+    const fulfilledAsPrimary = primaryFulfilledMap.get(box.id) ?? 0;
     const combinedShortfall = Math.max(0, requestedAsPrimary - fulfilledAsPrimary);
 
     boxInventorySummary.push({
-      boxId,
-      boxName: boxNameMap.get(boxId) ?? boxId,
+      boxId: box.id,
+      boxName: boxNameMap.get(box.id) ?? box.name,
       initialQty,
       consumedQty,
       remainingQty,
       requestedAsPrimaryQty: requestedAsPrimary,
       shortfallQty: combinedShortfall,
     });
+  }
+
+  for (const [boxId, requestedAsPrimary] of primaryDemandMap.entries()) {
+    const initialQty = initialStockMap.get(boxId) ?? null;
+    const consumedQty = consumedByBoxMap.get(boxId) ?? 0;
+    const fulfilledAsPrimary = primaryFulfilledMap.get(boxId) ?? 0;
+    const combinedShortfall = Math.max(0, requestedAsPrimary - fulfilledAsPrimary);
 
     if (combinedShortfall > 0 && initialQty !== null) {
-      const fb = firstFallbackByPrimaryMap.get(boxId);
+      const fallbackBoxes = fallbacksByPrimaryMap.get(boxId) ?? [];
+      const primaryFallback = fallbackBoxes[0] ?? null;
       shortages.push({
         boxId,
         boxName: boxNameMap.get(boxId) ?? boxId,
@@ -465,9 +498,10 @@ export function runBatchOptimization(
         remainingQty: Math.max(0, initialQty - consumedQty),
         shortfallQty: combinedShortfall,
         unfulfilledAfterFallbackQty: unfulfilledByPrimaryMap.get(boxId) ?? 0,
-        alternativeBox: fb?.box ?? null,
-        additionalAreaPerUnitCm2: fb?.areaDelta ?? 0,
-        additionalMassPerUnitG: fb?.massDelta ?? 0,
+        alternativeBox: primaryFallback?.box ?? null,
+        additionalAreaPerUnitCm2: primaryFallback?.additionalAreaPerUnitCm2 ?? 0,
+        additionalMassPerUnitG: primaryFallback?.additionalMassPerUnitG ?? 0,
+        fallbackBoxes,
       });
     }
   }
