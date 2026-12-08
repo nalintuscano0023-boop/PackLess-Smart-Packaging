@@ -1394,4 +1394,222 @@ describe('Batch Packaging Optimization & Inventory Reporting', () => {
       }
     }
   });
+
+  it('A. protects future product primary stock from being consumed by an earlier product fallback', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 16, 12, 8, 4, false),
+      makeBox('box-b', 'Box B (Medium)', 22, 16, 12, 10, false),
+    ];
+
+    const productA = makeProduct('Product A', 14, 10, 6);
+    const productB = makeProduct('Product B', 20, 14, 10);
+
+    const res = runBatchOptimization(
+      [
+        { id: 'item-a', product: productA, baselineBoxId: '', orderQty: 10 },
+        { id: 'item-b', product: productB, baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const resA = res.items.find((i) => i.input.id === 'item-a')!;
+    const resB = res.items.find((i) => i.input.id === 'item-b')!;
+
+    expect(resA.primaryBox?.box.id).toBe('box-a');
+    expect(resA.fulfilledByPrimaryQty).toBe(4);
+    expect(resA.fallbackAllocations).toHaveLength(0);
+    expect(resA.fallbackQty).toBe(0);
+    expect(resA.unfulfilledQty).toBe(6);
+
+    expect(resB.primaryBox?.box.id).toBe('box-b');
+    expect(resB.fulfilledByPrimaryQty).toBe(10);
+    expect(resB.unfulfilledQty).toBe(0);
+  });
+
+  it('B. produces order-independent primary protection when product order is reversed', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 16, 12, 8, 4, false),
+      makeBox('box-b', 'Box B (Medium)', 22, 16, 12, 10, false),
+    ];
+
+    const productA = makeProduct('Product A', 14, 10, 6);
+    const productB = makeProduct('Product B', 20, 14, 10);
+
+    const forward = runBatchOptimization(
+      [
+        { id: 'item-a', product: productA, baselineBoxId: '', orderQty: 10 },
+        { id: 'item-b', product: productB, baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+    const reversed = runBatchOptimization(
+      [
+        { id: 'item-b', product: productB, baselineBoxId: '', orderQty: 10 },
+        { id: 'item-a', product: productA, baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const revA = reversed.items.find((i) => i.input.id === 'item-a')!;
+    const revB = reversed.items.find((i) => i.input.id === 'item-b')!;
+
+    expect(revA.fulfilledByPrimaryQty).toBe(4);
+    expect(revA.fallbackQty).toBe(0);
+    expect(revA.unfulfilledQty).toBe(6);
+    expect(revB.fulfilledByPrimaryQty).toBe(10);
+    expect(revB.unfulfilledQty).toBe(0);
+
+    expect(reversed.totalOrders).toBe(forward.totalOrders);
+    expect(reversed.fulfilledOrders).toBe(forward.fulfilledOrders);
+    expect(reversed.unfulfilledOrders).toBe(forward.unfulfilledOrders);
+    expect(reversed.boxInventorySummary).toEqual(forward.boxInventorySummary);
+  });
+
+  it('C. allows earlier product fallback only from genuine surplus stock beyond later primary demand', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 16, 12, 8, 4, false),
+      makeBox('box-b', 'Box B (Medium)', 22, 16, 12, 13, false),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'item-a', product: makeProduct('Product A', 14, 10, 6), baselineBoxId: '', orderQty: 10 },
+        { id: 'item-b', product: makeProduct('Product B', 20, 14, 10), baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const resA = res.items.find((i) => i.input.id === 'item-a')!;
+    const resB = res.items.find((i) => i.input.id === 'item-b')!;
+
+    expect(resB.fulfilledByPrimaryQty).toBe(10);
+    expect(resB.unfulfilledQty).toBe(0);
+
+    expect(resA.fulfilledByPrimaryQty).toBe(4);
+    expect(resA.fallbackAllocations.map((fa) => ({ id: fa.box.box.id, qty: fa.qty }))).toEqual([
+      { id: 'box-b', qty: 3 },
+    ]);
+    expect(resA.unfulfilledQty).toBe(3);
+    expect(res.fulfilledOrders).toBe(17);
+    expect(res.unfulfilledOrders).toBe(3);
+  });
+
+  it('D. handles insufficient total stock without over-allocating reserved or fallback boxes', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 16, 12, 8, 3, false),
+      makeBox('box-b', 'Box B (Medium)', 22, 16, 12, 12, false),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'item-a', product: makeProduct('Product A', 14, 10, 6), baselineBoxId: '', orderQty: 10 },
+        { id: 'item-b', product: makeProduct('Product B', 20, 14, 10), baselineBoxId: '', orderQty: 15 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const resA = res.items.find((i) => i.input.id === 'item-a')!;
+    const resB = res.items.find((i) => i.input.id === 'item-b')!;
+
+    expect(resA.fulfilledByPrimaryQty).toBe(3);
+    expect(resA.fallbackQty).toBe(0);
+    expect(resA.unfulfilledQty).toBe(7);
+
+    expect(resB.fulfilledByPrimaryQty).toBe(12);
+    expect(resB.fallbackQty).toBe(0);
+    expect(resB.unfulfilledQty).toBe(3);
+
+    expect(res.totalOrders).toBe(25);
+    expect(res.fulfilledOrders).toBe(15);
+    expect(res.unfulfilledOrders).toBe(10);
+
+    for (const s of res.boxInventorySummary) {
+      expect(s.consumedQty).toBeLessThanOrEqual(s.initialQty!);
+      expect(s.remainingQty).toBe(0);
+    }
+  });
+
+  it('E. never allocates an unsuitable fallback box even when surplus inventory exists', () => {
+    const fragileProduct: ProductSpec = {
+      ...makeProduct('Fragile Glass', 22, 10, 10),
+      fragile: true, // Needs 20mm/side => 260 x 140 x 140 mm internal
+    };
+    const stdProduct = makeProduct('Small Non-Fragile', 18, 10, 10);
+
+    const boxes: BoxOption[] = [
+      makeBox('box-fragile', 'Fragile Carton', 28, 16, 16, 4, false),
+      makeBox('box-too-tight', 'Smaller Carton', 24, 14, 14, 50, false), // Rejects fragileProduct, fits stdProduct
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'frag', product: fragileProduct, baselineBoxId: '', orderQty: 10 },
+        { id: 'std', product: stdProduct, baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const fragRes = res.items.find((i) => i.input.id === 'frag')!;
+    const stdRes = res.items.find((i) => i.input.id === 'std')!;
+
+    expect(fragRes.primaryBox?.box.id).toBe('box-fragile');
+    expect(fragRes.fulfilledByPrimaryQty).toBe(4);
+    expect(fragRes.fallbackAllocations).toHaveLength(0);
+    expect(fragRes.unfulfilledQty).toBe(6);
+
+    expect(stdRes.primaryBox?.box.id).toBe('box-too-tight');
+    expect(stdRes.fulfilledByPrimaryQty).toBe(10);
+  });
+
+  it('F. reconciles initial, consumed, remaining inventory and shortage fallback reporting with surplus', () => {
+    const boxes: BoxOption[] = [
+      makeBox('box-a', 'Box A (Snug)', 16, 12, 8, 4, false),
+      makeBox('box-b', 'Box B (Medium)', 22, 16, 12, 13, false),
+    ];
+
+    const res = runBatchOptimization(
+      [
+        { id: 'item-a', product: makeProduct('Product A', 14, 10, 6), baselineBoxId: '', orderQty: 10 },
+        { id: 'item-b', product: makeProduct('Product B', 20, 14, 10), baselineBoxId: '', orderQty: 10 },
+      ],
+      boxes,
+      DEFAULT_SETTINGS
+    );
+
+    const sumA = res.boxInventorySummary.find((s) => s.boxId === 'box-a')!;
+    const sumB = res.boxInventorySummary.find((s) => s.boxId === 'box-b')!;
+
+    expect(sumA).toEqual({
+      boxId: 'box-a',
+      boxName: 'Box A (Snug)',
+      initialQty: 4,
+      consumedQty: 4,
+      remainingQty: 0,
+      requestedAsPrimaryQty: 10,
+      shortfallQty: 6,
+    });
+    expect(sumB).toEqual({
+      boxId: 'box-b',
+      boxName: 'Box B (Medium)',
+      initialQty: 13,
+      consumedQty: 13, // 10 primary (Product B) + 3 surplus fallback (Product A)
+      remainingQty: 0,
+      requestedAsPrimaryQty: 10,
+      shortfallQty: 0,
+    });
+
+    expect(res.shortages).toHaveLength(1);
+    expect(res.shortages[0].boxId).toBe('box-a');
+    expect(res.shortages[0].shortfallQty).toBe(6);
+    expect(res.shortages[0].unfulfilledAfterFallbackQty).toBe(3);
+    expect(res.shortages[0].fallbackBoxes.map((fb) => ({ id: fb.box.box.id, qty: fb.qty }))).toEqual([
+      { id: 'box-b', qty: 3 },
+    ]);
+  });
 });
