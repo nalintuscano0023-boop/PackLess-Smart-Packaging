@@ -274,6 +274,20 @@ export function parsePrintedBoxText(rawText: string): ParsedBoxStamp {
   };
 }
 
+export interface CalibrationDiagnostic {
+  reasonCode:
+    | 'not-found'
+    | 'blurry-marker'
+    | 'too-small'
+    | 'partially-occluded'
+    | 'perspective-tilt'
+    | 'wrong-reference-type'
+    | 'clipped-edge'
+    | 'low-contrast'
+    | 'unsupported-reference';
+  message: string;
+}
+
 export interface VisualCueSummary {
   cardboardToneDetected: boolean;
   cardboardFgRatio: number;
@@ -295,8 +309,10 @@ export interface VisualCueSummary {
     solidity?: number;
     markerClipped?: boolean;
     aspectRatio?: number;
+    longSpanPx?: number;
     rect?: { minX: number; minY: number; maxX: number; maxY: number };
   } | null;
+  calibrationDiagnostic?: CalibrationDiagnostic | null;
   checkerboardDetected: boolean;
   aspectHint: string | null;
   imageQualityOk: boolean;
@@ -334,20 +350,685 @@ function isWarmKraftPixel(r: number, g: number, b: number): boolean {
   );
 }
 
+interface CheckerboardDetectResult {
+  info: {
+    squarePx: number;
+    squarePy: number;
+    skewPct: number;
+    markerClipped: boolean;
+    rect: { minX: number; minY: number; maxX: number; maxY: number };
+  } | null;
+  diagnostic: CalibrationDiagnostic | null;
+}
+
+/**
+ * Adaptive 2D checkerboard pattern detector supporting varied indoor lighting (no rigid fixed lum cutoffs),
+ * spatial clustering across adjacent alternating rows, 2D perpendicular square pitch check, and 45-degree diagonal fallback.
+ */
+function detectCheckerboardMarker(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number
+): CheckerboardDetectResult {
+  const lumAt = (x: number, y: number): number => {
+    const idx = (y * w + x) * 4;
+    return (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+  };
+  const chromaAt = (x: number, y: number): number => {
+    const idx = (y * w + x) * 4;
+    return (
+      Math.max(data[idx], data[idx + 1], data[idx + 2]) -
+      Math.min(data[idx], data[idx + 1], data[idx + 2])
+    );
+  };
+
+  interface RowRun {
+    row: number;
+    startX: number;
+    endX: number;
+    avgPitch: number;
+    contrast: number;
+  }
+
+  const bestRuns: RowRun[] = [];
+  let sawSubthresholdRuns = false;
+  let sawTooSmallRuns = false;
+  const rowStep = Math.max(2, Math.round(h / 240));
+
+  for (let y = 4; y < h - 4; y += rowStep) {
+    // Sliding adaptive plateaus along row y
+    const segs: Array<{ start: number; len: number; meanL: number; rangeL: number }> = [];
+    let segStart = 2;
+    let minL = 255;
+    let maxL = 0;
+    let sumL = 0;
+    let cnt = 0;
+
+    for (let x = 2; x < w - 2; x++) {
+      const l = lumAt(x, y);
+      const c = chromaAt(x, y);
+      if (cnt === 0) {
+        segStart = x;
+        minL = l;
+        maxL = l;
+        sumL = l;
+        cnt = 1;
+        continue;
+      }
+      const curMean = sumL / cnt;
+      // Split segment on sharp neutral intensity edge
+      if (c > 48 || Math.abs(l - curMean) > 28) {
+        if (cnt >= 2) {
+          segs.push({
+            start: segStart,
+            len: cnt,
+            meanL: curMean,
+            rangeL: maxL - minL,
+          });
+        }
+        if (c > 48) {
+          cnt = 0;
+        } else {
+          segStart = x;
+          minL = l;
+          maxL = l;
+          sumL = l;
+          cnt = 1;
+        }
+      } else {
+        if (l < minL) minL = l;
+        if (l > maxL) maxL = l;
+        sumL += l;
+        cnt++;
+      }
+    }
+    if (cnt >= 2) {
+      segs.push({ start: segStart, len: cnt, meanL: sumL / cnt, rangeL: maxL - minL });
+    }
+
+    // Extract alternating bright <-> dark plateaus in the same checkerboard patch
+    let chain: typeof segs = [];
+    const flushChain = () => {
+      if (chain.length >= 3) {
+        const lens = chain.map((s) => s.len);
+        const avg = lens.reduce((a, b) => a + b, 0) / lens.length;
+        const uniform = lens.every((l) => Math.abs(l - avg) <= Math.max(2, avg * 0.4));
+        const contrasts: number[] = [];
+        for (let k = 1; k < chain.length; k++) {
+          contrasts.push(Math.abs(chain[k].meanL - chain[k - 1].meanL));
+        }
+        const minContrast = Math.min(...contrasts);
+        if (uniform && minContrast >= 20 && minContrast < 36) {
+          sawSubthresholdRuns = true;
+        }
+        if (uniform && avg < 4 && minContrast >= 36) {
+          sawTooSmallRuns = true;
+        }
+        if (uniform && avg >= 4 && avg <= 96 && minContrast >= 36) {
+          bestRuns.push({
+            row: y,
+            startX: chain[0].start,
+            endX: chain[chain.length - 1].start + chain[chain.length - 1].len - 1,
+            avgPitch: avg,
+            contrast: minContrast,
+          });
+        }
+      }
+      chain = [];
+    };
+
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.len < 2 || s.len > 100) {
+        flushChain();
+        continue;
+      }
+      if (chain.length === 0) {
+        chain.push(s);
+        continue;
+      }
+      const prev = chain[chain.length - 1];
+      const gap = s.start - (prev.start + prev.len);
+      const stepDiff = Math.abs(s.meanL - prev.meanL);
+      const prevDir = chain.length >= 2 ? prev.meanL - chain[chain.length - 2].meanL : 0;
+      const curDir = s.meanL - prev.meanL;
+      const alternates = prevDir === 0 || prevDir * curDir < 0;
+      const refPitch = chain.length >= 2 ? chain[1].len : prev.len;
+      const widthMatch =
+        Math.max(s.len, refPitch) <= Math.min(s.len, refPitch) * 1.55 + 2;
+      if (gap <= 3 && stepDiff >= 20 && alternates && widthMatch) {
+        chain.push(s);
+      } else {
+        flushChain();
+        chain.push(s);
+      }
+    }
+    flushChain();
+  }
+
+  // Group bestRuns into spatially coherent 2D clusters (do not merge disconnected parts of the photo)
+  const clusters: RowRun[][] = [];
+  for (const run of bestRuns) {
+    let placed = false;
+    for (const cl of clusters) {
+      const last = cl[cl.length - 1];
+      const overlap = Math.min(last.endX, run.endX) - Math.max(last.startX, run.startX);
+      const minW = Math.min(last.endX - last.startX, run.endX - run.startX);
+      if (
+        run.row - last.row <= Math.max(10, rowStep * 4) &&
+        overlap >= minW * 0.45 &&
+        Math.abs(last.avgPitch - run.avgPitch) <= Math.max(3, last.avgPitch * 0.45)
+      ) {
+        cl.push(run);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) clusters.push([run]);
+  }
+
+  clusters.sort((a, b) => b.length - a.length);
+  const topCluster = clusters[0];
+
+  if (topCluster && topCluster.length >= 4) {
+    const pitchX =
+      topCluster.map((r) => r.avgPitch).sort((a, b) => a - b)[Math.floor(topCluster.length / 2)];
+    const rect = {
+      minX: Math.min(...topCluster.map((r) => r.startX)),
+      maxX: Math.max(...topCluster.map((r) => r.endX)),
+      minY: topCluster[0].row,
+      maxY: topCluster[topCluster.length - 1].row,
+    };
+    const colRuns: number[] = [];
+    const colStep = Math.max(2, Math.floor((rect.maxX - rect.minX) / 28));
+    for (let x = rect.minX + 2; x <= rect.maxX - 2; x += colStep) {
+      const yMin = Math.max(1, rect.minY - Math.round(pitchX));
+      const yMax = Math.min(h - 2, rect.maxY + Math.round(pitchX));
+      const vSegs: Array<{ len: number; meanL: number }> = [];
+      let vCnt = 0;
+      let vSum = 0;
+      for (let y = yMin; y <= yMax; y++) {
+        const l = lumAt(x, y);
+        const c = chromaAt(x, y);
+        if (vCnt === 0) {
+          if (c <= 48) {
+            vSum = l;
+            vCnt = 1;
+          }
+          continue;
+        }
+        const m = vSum / vCnt;
+        if (c > 48 || Math.abs(l - m) > 28) {
+          if (vCnt >= 3) vSegs.push({ len: vCnt, meanL: m });
+          vCnt = c <= 48 ? 1 : 0;
+          vSum = l;
+        } else {
+          vSum += l;
+          vCnt++;
+        }
+      }
+      if (vCnt >= 3) vSegs.push({ len: vCnt, meanL: vSum / vCnt });
+      for (let k = 1; k < vSegs.length - 1; k++) {
+        const d1 = vSegs[k].meanL - vSegs[k - 1].meanL;
+        const d2 = vSegs[k + 1].meanL - vSegs[k].meanL;
+        if (d1 * d2 < 0 && Math.abs(d1) >= 30 && Math.abs(d2) >= 30 && vSegs[k].len >= 4 && vSegs[k].len <= 96) {
+          colRuns.push(vSegs[k].len);
+        }
+      }
+    }
+
+    if (colRuns.length >= 3) {
+      const pitchY = colRuns.sort((a, b) => a - b)[Math.floor(colRuns.length / 2)];
+      const skewPct = Math.round(
+        (Math.abs(pitchX - pitchY) / Math.max(1, pitchX, pitchY)) * 100
+      );
+      const markerClipped =
+        rect.minX <= 3 || rect.maxX >= w - 4 || rect.minY <= 3 || rect.maxY >= h - 4;
+      return {
+        info: {
+          squarePx: Number(pitchX.toFixed(2)),
+          squarePy: Number(pitchY.toFixed(2)),
+          skewPct,
+          markerClipped,
+          rect,
+        },
+        diagnostic: null,
+      };
+    }
+  }
+
+  // Fallback for diagonally rotated flat checkerboards (~25-60 degrees): scan 45-deg diagonals
+  const diagRuns: Array<{ dX: number; dY: number; pitch: number }> = [];
+  const stepD = Math.max(6, Math.round(Math.min(w, h) / 48));
+  for (let start = 20; start < w + h - 20; start += stepD) {
+    let segStart = -1;
+    let cnt = 0;
+    let sumL = 0;
+    const dSegs: Array<{ pos: number; len: number; meanL: number }> = [];
+    for (let t = 4; t < Math.min(w, h) - 4; t++) {
+      const x = start - t;
+      const y = t;
+      if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) continue;
+      const l = lumAt(x, y);
+      const c = chromaAt(x, y);
+      if (cnt === 0) {
+        if (c <= 48) {
+          segStart = t;
+          sumL = l;
+          cnt = 1;
+        }
+        continue;
+      }
+      const m = sumL / cnt;
+      if (c > 48 || Math.abs(l - m) > 28) {
+        if (cnt >= 5) dSegs.push({ pos: segStart, len: cnt, meanL: m });
+        segStart = t;
+        sumL = l;
+        cnt = c <= 48 ? 1 : 0;
+      } else {
+        sumL += l;
+        cnt++;
+      }
+    }
+    if (dSegs.length >= 4) {
+      for (let k = 0; k <= dSegs.length - 4; k++) {
+        const a = dSegs[k];
+        const b = dSegs[k + 1];
+        const c = dSegs[k + 2];
+        const d = dSegs[k + 3];
+        const lens = [a.len, b.len, c.len, d.len];
+        const avgD = lens.reduce((s, v) => s + v, 0) / 4;
+        if (
+          Math.abs(a.meanL - b.meanL) >= 38 &&
+          Math.abs(b.meanL - c.meanL) >= 38 &&
+          Math.abs(c.meanL - d.meanL) >= 38 &&
+          (a.meanL - b.meanL) * (b.meanL - c.meanL) < 0 &&
+          (b.meanL - c.meanL) * (c.meanL - d.meanL) < 0 &&
+          lens.every((l) => Math.abs(l - avgD) <= Math.max(4, avgD * 0.38))
+        ) {
+          // Along 45-degree diagonal, run length is ~sqrt(2) * square side
+          const sideEst = avgD / Math.SQRT2;
+          if (sideEst >= 5 && sideEst <= 80) {
+            diagRuns.push({ dX: start - b.pos, dY: b.pos, pitch: sideEst });
+          }
+        }
+      }
+    }
+  }
+  if (diagRuns.length >= 3) {
+    const medPitch = diagRuns.map((d) => d.pitch).sort((a, b) => a - b)[Math.floor(diagRuns.length / 2)];
+    const rect = {
+      minX: Math.max(0, Math.min(...diagRuns.map((d) => d.dX)) - Math.round(medPitch * 1.5)),
+      maxX: Math.min(w - 1, Math.max(...diagRuns.map((d) => d.dX)) + Math.round(medPitch * 1.5)),
+      minY: Math.max(0, Math.min(...diagRuns.map((d) => d.dY)) - Math.round(medPitch * 1.5)),
+      maxY: Math.min(h - 1, Math.max(...diagRuns.map((d) => d.dY)) + Math.round(medPitch * 1.5)),
+    };
+    const markerClipped =
+      rect.minX <= 3 || rect.maxX >= w - 4 || rect.minY <= 3 || rect.maxY >= h - 4;
+    return {
+      info: {
+        squarePx: Number(medPitch.toFixed(2)),
+        squarePy: Number(medPitch.toFixed(2)),
+        skewPct: 0,
+        markerClipped,
+        rect,
+      },
+      diagnostic: null,
+    };
+  }
+
+  if (sawTooSmallRuns) {
+    return {
+      info: null,
+      diagnostic: {
+        reasonCode: 'too-small',
+        message: 'Checkerboard squares are too small to resolve reliably (< 4 px). Move closer or use a larger checkerboard.',
+      },
+    };
+  }
+  if (sawSubthresholdRuns) {
+    return {
+      info: null,
+      diagnostic: {
+        reasonCode: 'blurry-marker',
+        message: 'Checkerboard contrast is too blurry or muted to lock grid corners. Capture a sharper photo in even lighting.',
+      },
+    };
+  }
+  return { info: null, diagnostic: null };
+}
+
+/**
+ * Connected-component rectangular marker detector for CR80 cards, A4 sheets, and Custom markers.
+ * Uses oriented PCA bounding boxes (supporting rotation), border-edge sharpness checks, and subject-isolation checks.
+ */
+function detectRectangularMarkerCandidate(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+  expectedRefSpec?: CalibrationReferenceSpec
+): {
+  detected: VisualCueSummary['calibrationDetected'];
+  diagnostic: CalibrationDiagnostic | null;
+} {
+  const gw = Math.min(220, w);
+  const gh = Math.min(220, h);
+  const stepX = Math.max(1, Math.floor(w / gw));
+  const stepY = Math.max(1, Math.floor(h / gh));
+  const cols = Math.floor(w / stepX);
+  const rows = Math.floor(h / stepY);
+  const bgLum = (bgR + bgG + bgB) / 3;
+  const darkOrMidBg = bgLum <= 198;
+
+  const mask = new Uint8Array(cols * rows);
+  const lumGrid = new Float32Array(cols * rows);
+  for (let gy = 0; gy < rows; gy++) {
+    const y = gy * stepY;
+    for (let gx = 0; gx < cols; gx++) {
+      const x = gx * stepX;
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = (r + g + b) / 3;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      lumGrid[gy * cols + gx] = lum;
+      const kraft = isWarmKraftPixel(r, g, b);
+      if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
+
+      if (darkOrMidBg) {
+        // White/cream card or paper sheet on dark/mid surface (handles warm indoor lighting)
+        if (!kraft && lum >= Math.max(155, bgLum + 26) && chroma <= 42) {
+          mask[gy * cols + gx] = 1;
+        }
+      } else {
+        // White table / light countertop: detect non-kraft bounded card contrasting with table
+        const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        if (!kraft && bgDiff >= 42) {
+          mask[gy * cols + gx] = 1;
+        }
+      }
+    }
+  }
+
+  const visited = new Uint8Array(cols * rows);
+  const candidates: Array<{
+    pts: Array<[number, number]>;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    edgeHits: number;
+    edgeTotal: number;
+    gradSum: number;
+  }> = [];
+
+  const qx = new Int32Array(cols * rows);
+  const qy = new Int32Array(cols * rows);
+
+  for (let sy = 1; sy < rows - 1; sy++) {
+    for (let sx = 1; sx < cols - 1; sx++) {
+      const startIdx = sy * cols + sx;
+      if (!mask[startIdx] || visited[startIdx]) continue;
+      let head = 0;
+      let tail = 0;
+      qx[tail] = sx;
+      qy[tail] = sy;
+      tail++;
+      visited[startIdx] = 1;
+
+      const pts: Array<[number, number]> = [];
+      let minX = w;
+      let maxX = 0;
+      let minY = h;
+      let maxY = 0;
+      let edgeHits = 0;
+      let edgeTotal = 0;
+      let gradSum = 0;
+
+      while (head < tail) {
+        const cx = qx[head];
+        const cy = qy[head];
+        head++;
+        const px = cx * stepX;
+        const py = cy * stepY;
+        pts.push([px, py]);
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        let isBoundary = false;
+        const neighbors = [
+          [cx + 1, cy],
+          [cx - 1, cy],
+          [cx, cy + 1],
+          [cx, cy - 1],
+        ];
+        for (const [nx, ny] of neighbors) {
+          if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+          const nIdx = ny * cols + nx;
+          if (mask[nIdx]) {
+            if (!visited[nIdx]) {
+              visited[nIdx] = 1;
+              qx[tail] = nx;
+              qy[tail] = ny;
+              tail++;
+            }
+          } else {
+            isBoundary = true;
+          }
+        }
+        if (isBoundary) {
+          const lCur = lumGrid[cy * cols + cx];
+          const lOut = Math.max(
+            Math.abs(lCur - lumGrid[cy * cols + Math.min(cols - 1, cx + 1)]),
+            Math.abs(lCur - lumGrid[cy * cols + Math.max(0, cx - 1)]),
+            Math.abs(lCur - lumGrid[Math.min(rows - 1, cy + 1) * cols + cx]),
+            Math.abs(lCur - lumGrid[Math.max(0, cy - 1) * cols + cx])
+          );
+          edgeTotal++;
+          gradSum += lOut;
+          if (lOut >= 16) edgeHits++;
+        }
+      }
+
+      if (pts.length >= 18) {
+        candidates.push({ pts, minX, maxX, minY, maxY, edgeHits, edgeTotal, gradSum });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      detected: null,
+      diagnostic: null,
+    };
+  }
+
+  const targetPresets =
+    expectedRefSpec?.type === 'custom' && expectedRefSpec.widthCm > 0 && expectedRefSpec.heightCm > 0
+      ? [
+          {
+            id: 'custom' as const,
+            label: `Custom Reference (${expectedRefSpec.widthCm} × ${expectedRefSpec.heightCm} cm)`,
+            longCm: Math.max(expectedRefSpec.widthCm, expectedRefSpec.heightCm),
+            shortCm: Math.min(expectedRefSpec.widthCm, expectedRefSpec.heightCm),
+            aspect:
+              Math.max(expectedRefSpec.widthCm, expectedRefSpec.heightCm) /
+              Math.max(0.1, Math.min(expectedRefSpec.widthCm, expectedRefSpec.heightCm)),
+          },
+          ...CALIBRATION_REFERENCE_PRESETS,
+        ]
+      : CALIBRATION_REFERENCE_PRESETS;
+
+  let bestDiagnostic: CalibrationDiagnostic | null = null;
+  let bestScore = -1;
+  let bestResult: VisualCueSummary['calibrationDetected'] = null;
+
+  for (const c of candidates) {
+    // 2D PCA for rotation-invariant oriented bounding box
+    const n = c.pts.length;
+    let mx = 0;
+    let my = 0;
+    for (const [px, py] of c.pts) {
+      mx += px;
+      my += py;
+    }
+    mx /= n;
+    my /= n;
+    let cxx = 0;
+    let cyy = 0;
+    let cxy = 0;
+    for (const [px, py] of c.pts) {
+      const dx = px - mx;
+      const dy = py - my;
+      cxx += dx * dx;
+      cyy += dy * dy;
+      cxy += dx * dy;
+    }
+    const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const [px, py] of c.pts) {
+      const dx = px - mx;
+      const dy = py - my;
+      const u = dx * cosT + dy * sinT;
+      const v = -dx * sinT + dy * cosT;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const spanU = maxU - minU + Math.max(1, stepX * 0.5);
+    const spanV = maxV - minV + Math.max(1, stepY * 0.5);
+    const longPx = Math.max(spanU, spanV);
+    const shortPx = Math.min(spanU, spanV);
+    const areaPx = n * stepX * stepY;
+    const solidity = Number(Math.min(1, areaPx / Math.max(1, longPx * shortPx)).toFixed(2));
+    const frameFrac = areaPx / Math.max(1, w * h);
+    const ratio = Number((longPx / Math.max(1, shortPx)).toFixed(3));
+    const edgeRatio = c.edgeTotal > 0 ? c.edgeHits / c.edgeTotal : 0;
+    const meanBorderGrad = c.edgeTotal > 0 ? c.gradSum / c.edgeTotal : 0;
+    const markerClipped =
+      c.minX <= stepX * 2 ||
+      c.maxX >= w - 1 - stepX * 2 ||
+      c.minY <= stepY * 2 ||
+      c.maxY >= h - 1 - stepY * 2;
+
+    if (frameFrac < 0.005 || longPx < 22 || shortPx < 14) {
+      if (!bestDiagnostic && frameFrac >= 0.0015) {
+        bestDiagnostic = {
+          reasonCode: 'too-small',
+          message: 'Candidate reference marker is too small in the photo. Move the camera closer to the item and card.',
+        };
+      }
+      continue;
+    }
+    if (frameFrac > 0.42) continue;
+
+    if (edgeRatio < 0.25 || meanBorderGrad < 12) {
+      if (!bestDiagnostic && solidity >= 0.65) {
+        bestDiagnostic = {
+          reasonCode: 'blurry-marker',
+          message: 'Reference border is too blurry or washed out. Focus clearly on the card/sheet beside the item.',
+        };
+      }
+      continue;
+    }
+
+    if (solidity < 0.78) {
+      if (solidity >= 0.45 && edgeRatio >= 0.3) {
+        bestDiagnostic = {
+          reasonCode: 'partially-occluded',
+          message: 'Reference marker appears partially covered or overlapping another object. Keep all 4 edges clear and unblocked.',
+        };
+      }
+      continue;
+    }
+
+    // Compare against known presets (both expected and cross-reference detection for exact mismatch reporting)
+    const matchedPreset = [...targetPresets]
+      .map((p) => ({ preset: p, diff: Math.abs(p.aspect - ratio) }))
+      .sort((a, b) => a.diff - b.diff)[0];
+
+    if (!matchedPreset || matchedPreset.diff > 0.2) {
+      // Only flag elongated rectangle as perspective-tilted marker if another object candidate exists
+      if (candidates.length >= 2 && ratio >= 1.78 && ratio <= 3.1 && !bestDiagnostic) {
+        bestDiagnostic = {
+          reasonCode: 'perspective-tilt',
+          message: 'Reference rectangle appears heavily elongated by perspective tilt. Hold camera flat above the measurement plane.',
+        };
+      }
+      continue;
+    }
+
+    const pxPerCmX = longPx / matchedPreset.preset.longCm;
+    const pxPerCmY = shortPx / matchedPreset.preset.shortCm;
+    const skewPct = Math.round(
+      (Math.abs(pxPerCmX - pxPerCmY) / Math.max(0.01, pxPerCmX, pxPerCmY)) * 100
+    );
+
+    const score =
+      (1 - matchedPreset.diff) * 2 +
+      solidity +
+      edgeRatio -
+      (markerClipped ? 0.5 : 0);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestResult = {
+        label: matchedPreset.preset.label,
+        pixelsPerCm: Number(((pxPerCmX + pxPerCmY) / 2).toFixed(2)),
+        kind: matchedPreset.preset.id,
+        skewPct,
+        solidity,
+        markerClipped,
+        aspectRatio: ratio,
+        longSpanPx: Number(longPx.toFixed(1)),
+        rect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
+      };
+    }
+  }
+
+  return {
+    detected: bestResult,
+    diagnostic: bestResult ? null : bestDiagnostic,
+  };
+}
+
 function analyzeCanvasVisualCues(
   ctx: CanvasRenderingContext2D,
   w: number,
-  h: number
+  h: number,
+  expectedRefSpec?: CalibrationReferenceSpec
 ): VisualCueSummary {
-  const sampleW = Math.min(160, w);
-  const sampleH = Math.min(160, h);
   const imgData = ctx.getImageData(0, 0, w, h);
-  const data = imgData.data;
+  return analyzeRgbaVisualCues(imgData.data, w, h, expectedRefSpec);
+}
 
+/**
+ * Pure RGBA pixel analyzer for subject segmentation, quality checks, and adaptive calibration reference detection.
+ */
+export function analyzeRgbaVisualCues(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  expectedRefSpec?: CalibrationReferenceSpec
+): VisualCueSummary {
+  const sampleW = Math.min(180, w);
+  const sampleH = Math.min(180, h);
   const stepX = Math.max(1, Math.floor(w / sampleW));
   const stepY = Math.max(1, Math.floor(h / sampleH));
 
-  // Estimate dominant background color via quantized perimeter histogram (immune to cropped objects on 1 edge)
+  // Estimate dominant background color via quantized perimeter histogram
   const bgBuckets = new Map<string, { count: number; r: number; g: number; b: number }>();
   for (let y = 0; y < h; y += stepY) {
     for (let x = 0; x < w; x += stepX) {
@@ -379,249 +1060,156 @@ function analyzeCanvasVisualCues(
     }
   }
 
-  // Step 1: Detect calibration markers (2D checkerboard or contrasting white card) BEFORE subject segmentation
-  let checkerboardInfo: {
-    squarePx: number;
-    squarePy: number;
-    skewPct: number;
-    markerClipped: boolean;
-    rect: { minX: number; minY: number; maxX: number; maxY: number };
-  } | null = null;
-  {
-    const bestRuns: Array<{ row: number; startX: number; endX: number; avgPitch: number }> = [];
-    for (let y = 4; y < h - 4; y += 2) {
-      let state: -1 | 0 | 1 = 0;
-      let segStart = 0;
-      const flips: Array<{ x: number; len: number }> = [];
-      for (let x = 2; x < w - 2; x++) {
-        const idx = (y * w + x) * 4;
-        const lum = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-        const chroma =
-          Math.max(data[idx], data[idx + 1], data[idx + 2]) -
-          Math.min(data[idx], data[idx + 1], data[idx + 2]);
-        const cur: -1 | 0 | 1 = chroma > 32 ? 0 : lum < 65 ? -1 : lum > 190 ? 1 : 0;
-        if (cur !== state) {
-          if (state !== 0 && cur !== 0 && x - segStart >= 5 && x - segStart <= 48) {
-            flips.push({ x: segStart, len: x - segStart });
-          } else if (cur === 0) {
-            flips.length = 0;
-          }
-          state = cur;
-          segStart = x;
-        }
-      }
-      if (flips.length >= 3) {
-        const lens = flips.map((f) => f.len);
-        const avg = lens.reduce((s, v) => s + v, 0) / lens.length;
-        const uniform = lens.every((l) => Math.abs(l - avg) <= avg * 0.35);
-        if (uniform && avg >= 5) {
-          bestRuns.push({
-            row: y,
-            startX: flips[0].x,
-            endX: flips[flips.length - 1].x + flips[flips.length - 1].len,
-            avgPitch: avg,
-          });
-        }
-      }
-    }
+  // Step 1: Detect calibration markers BEFORE subject segmentation
+  const checkerRes = detectCheckerboardMarker(data, w, h);
+  let calibrationDetected: VisualCueSummary['calibrationDetected'] = null;
+  let calibrationDiagnostic: CalibrationDiagnostic | null = null;
 
-    if (bestRuns.length >= 4) {
-      const pitchX =
-        bestRuns.map((r) => r.avgPitch).sort((a, b) => a - b)[Math.floor(bestRuns.length / 2)];
-      const rect = {
-        minX: Math.min(...bestRuns.map((r) => r.startX)),
-        maxX: Math.max(...bestRuns.map((r) => r.endX)),
-        minY: bestRuns[0].row,
-        maxY: bestRuns[bestRuns.length - 1].row,
-      };
-      // Measure vertical checkerboard square pitch inside the same region to catch 1D stripes & perspective tilt
-      const colRuns: number[] = [];
-      for (let x = rect.minX + 2; x <= rect.maxX - 2; x += 4) {
-        let state: -1 | 0 | 1 = 0;
-        let segStart = Math.max(0, rect.minY - 12);
-        const vFlips: number[] = [];
-        for (let y = Math.max(1, rect.minY - 12); y <= Math.min(h - 2, rect.maxY + 12); y++) {
-          const idx = (y * w + x) * 4;
-          const lum = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-          const chroma =
-            Math.max(data[idx], data[idx + 1], data[idx + 2]) -
-            Math.min(data[idx], data[idx + 1], data[idx + 2]);
-          const cur: -1 | 0 | 1 = chroma > 32 ? 0 : lum < 65 ? -1 : lum > 190 ? 1 : 0;
-          if (cur !== state) {
-            if (state !== 0 && cur !== 0 && y - segStart >= 5 && y - segStart <= 48) {
-              vFlips.push(y - segStart);
-            }
-            state = cur;
-            segStart = y;
-          }
-        }
-        if (vFlips.length >= 2) {
-          colRuns.push(...vFlips);
-        }
-      }
-      if (colRuns.length >= 3) {
-        const pitchY = colRuns.sort((a, b) => a - b)[Math.floor(colRuns.length / 2)];
-        const skewPct = Math.round(
-          (Math.abs(pitchX - pitchY) / Math.max(1, pitchX, pitchY)) * 100
-        );
-        const markerClipped =
-          rect.minX <= 2 || rect.maxX >= w - 3 || rect.minY <= 2 || rect.maxY >= h - 3;
-        checkerboardInfo = {
-          squarePx: Number(pitchX.toFixed(2)),
-          squarePy: Number(pitchY.toFixed(2)),
-          skewPct,
-          markerClipped,
-          rect,
-        };
-      }
-    }
+  if (checkerRes.info) {
+    calibrationDetected = {
+      label: `Calibration Checkerboard (${checkerRes.info.squarePx}×${checkerRes.info.squarePy} px/sq)`,
+      pixelsPerCm: Number(
+        (((checkerRes.info.squarePx + checkerRes.info.squarePy) / 2) / 2.0).toFixed(2)
+      ),
+      kind: 'checkerboard',
+      skewPct: checkerRes.info.skewPct,
+      solidity: 1,
+      markerClipped: checkerRes.info.markerClipped,
+      aspectRatio: 1,
+      rect: checkerRes.info.rect,
+    };
+  } else {
+    const rectRes = detectRectangularMarkerCandidate(data, w, h, bgR, bgG, bgB, expectedRefSpec);
+    calibrationDetected = rectRes.detected;
+    calibrationDiagnostic = rectRes.diagnostic ?? checkerRes.diagnostic;
   }
 
-  let calibrationDetected: VisualCueSummary['calibrationDetected'] = null;
-  const bgLum = (bgR + bgG + bgB) / 3;
-  if (checkerboardInfo) {
-    calibrationDetected = {
-      label: `Calibration Checkerboard (${checkerboardInfo.squarePx}×${checkerboardInfo.squarePy} px/sq)`,
-      pixelsPerCm: Number((((checkerboardInfo.squarePx + checkerboardInfo.squarePy) / 2) / 2.0).toFixed(2)),
-      kind: 'checkerboard',
-      skewPct: checkerboardInfo.skewPct,
-      solidity: 1,
-      markerClipped: checkerboardInfo.markerClipped,
-      aspectRatio: 1,
-      rect: checkerboardInfo.rect,
-    };
-  } else if (bgLum <= 195 && bgCount > 0) {
-    let calMinX = w;
-    let calMaxX = 0;
-    let calMinY = h;
-    let calMaxY = 0;
-    let calPixels = 0;
-    for (let y = 1; y < h - 1; y += stepY) {
-      for (let x = 1; x < w - 1; x += stepX) {
+  // Step 2: Segment subject pixels excluding detected calibration marker bounds
+  const segmentPass = (excludedRect: { minX: number; minY: number; maxX: number; maxY: number } | undefined) => {
+    let totalSamples = 0;
+    let lumSum = 0;
+    let minLum = 255;
+    let maxLum = 0;
+    let cardboardPixels = 0;
+    let fgPixels = 0;
+    let fgCardboardPixels = 0;
+    let fgNonKraftPixels = 0;
+    let edgePixels = 0;
+    let subjMinX = w;
+    let subjMaxX = 0;
+    let subjMinY = h;
+    let subjMaxY = 0;
+
+    for (let y = 0; y < h; y += stepY) {
+      for (let x = 0; x < w; x += stepX) {
         const idx = (y * w + x) * 4;
         const r = data[idx];
         const g = data[idx + 1];
         const b = data[idx + 2];
         const lum = (r + g + b) / 3;
-        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-        if (lum >= 225 && chroma <= 18) {
-          calPixels++;
-          if (x < calMinX) calMinX = x;
-          if (x > calMaxX) calMaxX = x;
-          if (y < calMinY) calMinY = y;
-          if (y > calMaxY) calMaxY = y;
+        totalSamples++;
+        lumSum += lum;
+        if (lum < minLum) minLum = lum;
+        if (lum > maxLum) maxLum = lum;
+
+        if (
+          excludedRect &&
+          x >= excludedRect.minX - 2 &&
+          x <= excludedRect.maxX + 2 &&
+          y >= excludedRect.minY - 2 &&
+          y <= excludedRect.maxY + 2
+        ) {
+          continue;
         }
-      }
-    }
-    const calW = calMaxX - calMinX;
-    const calH = calMaxY - calMinY;
-    const boxAreaSamples = ((calW / stepX) * (calH / stepY)) || 1;
-    const solidity = Number((calPixels / boxAreaSamples).toFixed(2));
-    const frameFrac = (calW * calH) / Math.max(1, w * h);
-    const markerClipped =
-      calMinX <= 2 || calMaxX >= w - 3 || calMinY <= 2 || calMaxY >= h - 3;
-    if (calW >= 20 && calH >= 14 && solidity >= 0.72 && frameFrac >= 0.01 && frameFrac <= 0.35) {
-      const ratio = Number((Math.max(calW, calH) / Math.max(1, Math.min(calW, calH))).toFixed(3));
-      const matchedRef = CALIBRATION_REFERENCE_PRESETS.find(
-        (preset) => Math.abs(preset.aspect - ratio) <= 0.14
-      );
-      if (matchedRef) {
-        const pxPerCmX = Math.max(calW, calH) / matchedRef.longCm;
-        const pxPerCmY = Math.min(calW, calH) / matchedRef.shortCm;
-        const skewPct = Math.round(
-          (Math.abs(pxPerCmX - pxPerCmY) / Math.max(0.01, pxPerCmX, pxPerCmY)) * 100
-        );
-        calibrationDetected = {
-          label: matchedRef.label,
-          pixelsPerCm: Number(((pxPerCmX + pxPerCmY) / 2).toFixed(2)),
-          kind: matchedRef.id,
-          skewPct,
-          solidity,
-          markerClipped,
-          aspectRatio: ratio,
-          rect: { minX: calMinX, minY: calMinY, maxX: calMaxX, maxY: calMaxY },
-        };
-      }
-    }
-  }
 
-  // Step 2: Segment subject pixels excluding detected calibration marker bounds
-  const calRect = calibrationDetected?.rect;
-  let totalSamples = 0;
-  let lumSum = 0;
-  let minLum = 255;
-  let maxLum = 0;
-  let cardboardPixels = 0;
-  let fgPixels = 0;
-  let fgCardboardPixels = 0;
-  let fgNonKraftPixels = 0;
-  let edgePixels = 0;
-  let upperCenterPixels = 0;
-  let upperCenterDarkPixels = 0;
-  let subjMinX = w;
-  let subjMaxX = 0;
-  let subjMinY = h;
-  let subjMaxY = 0;
+        const kraft = isWarmKraftPixel(r, g, b);
+        if (kraft) cardboardPixels++;
 
-  for (let y = 0; y < h; y += stepY) {
-    for (let x = 0; x < w; x += stepX) {
-      const idx = (y * w + x) * 4;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const lum = (r + g + b) / 3;
-      totalSamples++;
-      lumSum += lum;
-      if (lum < minLum) minLum = lum;
-      if (lum > maxLum) maxLum = lum;
+        const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        const rx = Math.min(w - 1, x + stepX);
+        const dy = Math.min(h - 1, y + stepY);
+        const rightIdx = (y * w + rx) * 4;
+        const downIdx = (dy * w + x) * 4;
+        const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
+        const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
+        const hasEdge = Math.max(Math.abs(lum - lumR), Math.abs(lum - lumD)) > 24;
 
-      if (
-        calRect &&
-        x >= calRect.minX - 2 &&
-        x <= calRect.maxX + 2 &&
-        y >= calRect.minY - 2 &&
-        y <= calRect.maxY + 2
-      ) {
-        continue;
-      }
+        if (hasEdge) edgePixels++;
+        const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
+        if (bgDiff > 54) {
+          if (x < subjMinX) subjMinX = x;
+          if (x > subjMaxX) subjMaxX = x;
+          if (y < subjMinY) subjMinY = y;
+          if (y > subjMaxY) subjMaxY = y;
+        }
 
-      const kraft = isWarmKraftPixel(r, g, b);
-      if (kraft) cardboardPixels++;
-
-      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-      const rx = Math.min(w - 1, x + stepX);
-      const dy = Math.min(h - 1, y + stepY);
-      const rightIdx = (y * w + rx) * 4;
-      const downIdx = (dy * w + x) * 4;
-      const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
-      const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
-      const hasEdge = Math.max(Math.abs(lum - lumR), Math.abs(lum - lumD)) > 24;
-
-      if (hasEdge) edgePixels++;
-      const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
-      if (bgDiff > 54) {
-        if (x < subjMinX) subjMinX = x;
-        if (x > subjMaxX) subjMaxX = x;
-        if (y < subjMinY) subjMinY = y;
-        if (y > subjMaxY) subjMaxY = y;
-      }
-
-      if (bgDiff > 54 || (inInterior && kraft)) {
-        fgPixels++;
-        if (kraft) {
-          fgCardboardPixels++;
-        } else {
-          const maxC = Math.max(r, g, b);
-          const minC = Math.min(r, g, b);
-          const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
-          const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
-          if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
-            fgNonKraftPixels++;
+        if (bgDiff > 54 || (inInterior && kraft)) {
+          fgPixels++;
+          if (kraft) {
+            fgCardboardPixels++;
+          } else {
+            const maxC = Math.max(r, g, b);
+            const minC = Math.min(r, g, b);
+            const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
+            const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
+            if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
+              fgNonKraftPixels++;
+            }
           }
         }
       }
     }
+    return {
+      totalSamples,
+      lumSum,
+      minLum,
+      maxLum,
+      cardboardPixels,
+      fgPixels,
+      fgCardboardPixels,
+      fgNonKraftPixels,
+      edgePixels,
+      subjMinX,
+      subjMaxX,
+      subjMinY,
+      subjMaxY,
+    };
+  };
+
+  let seg = segmentPass(calibrationDetected?.rect);
+
+  // Safeguard: never mistake a solitary white rectangular product/box for a calibration marker
+  if (
+    calibrationDetected &&
+    calibrationDetected.kind !== 'checkerboard' &&
+    seg.fgPixels < Math.max(12, seg.totalSamples * 0.015)
+  ) {
+    calibrationDetected = null;
+    calibrationDiagnostic = {
+      reasonCode: 'not-found',
+      message:
+        'Only one rectangular shape was visible with no separate object beside it. Place the calibration card beside the full item.',
+    };
+    seg = segmentPass(undefined);
   }
+
+  let upperCenterPixels = 0;
+  let upperCenterDarkPixels = 0;
+  const {
+    totalSamples,
+    lumSum,
+    minLum,
+    maxLum,
+    cardboardPixels,
+    fgPixels,
+    fgCardboardPixels,
+    fgNonKraftPixels,
+    edgePixels,
+    subjMinX,
+    subjMaxX,
+    subjMinY,
+    subjMaxY,
+  } = seg;
 
   // Open interior dark cavity check inside the subject's segmented bounding box
   if (subjMaxX > subjMinX + 20 && subjMaxY > subjMinY + 20) {
@@ -711,7 +1299,8 @@ function analyzeCanvasVisualCues(
     shapeAspectRatio,
     foregroundPx,
     calibrationDetected,
-    checkerboardDetected: checkerboardInfo !== null,
+    calibrationDiagnostic,
+    checkerboardDetected: checkerRes.info !== null,
     aspectHint,
     imageQualityOk,
     qualityIssue,
@@ -865,6 +1454,21 @@ export function classifyBoxImageContent(
 }
 
 function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
+  // Store lightweight UI thumbnail (<= 640px max edge) even when visual analysis ran at high resolution
+  let sourceCanvas = canvas;
+  const maxThumbEdge = 640;
+  if (Math.max(canvas.width, canvas.height) > maxThumbEdge) {
+    const scale = maxThumbEdge / Math.max(canvas.width, canvas.height);
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = Math.max(1, Math.round(canvas.width * scale));
+    thumbCanvas.height = Math.max(1, Math.round(canvas.height * scale));
+    const tCtx = thumbCanvas.getContext('2d');
+    if (tCtx) {
+      tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+      sourceCanvas = thumbCanvas;
+    }
+  }
+
   const attempts: Array<{ mime: string; quality: number }> = [
     { mime: 'image/webp', quality: 0.78 },
     { mime: 'image/jpeg', quality: 0.78 },
@@ -874,7 +1478,7 @@ function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
 
   for (const { mime, quality } of attempts) {
     try {
-      const candidate = canvas.toDataURL(mime, quality);
+      const candidate = sourceCanvas.toDataURL(mime, quality);
       const safe = sanitizePhotoDataUrl(candidate);
       if (safe) return safe;
     } catch {
@@ -884,11 +1488,11 @@ function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
 
   // Last resort downscale if image is extraordinarily detailed
   const smallCanvas = document.createElement('canvas');
-  smallCanvas.width = Math.max(160, Math.floor(canvas.width * 0.6));
-  smallCanvas.height = Math.max(120, Math.floor(canvas.height * 0.6));
+  smallCanvas.width = Math.max(160, Math.floor(sourceCanvas.width * 0.6));
+  smallCanvas.height = Math.max(120, Math.floor(sourceCanvas.height * 0.6));
   const smallCtx = smallCanvas.getContext('2d');
   if (smallCtx) {
-    smallCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
+    smallCtx.drawImage(sourceCanvas, 0, 0, smallCanvas.width, smallCanvas.height);
     const fallback = sanitizePhotoDataUrl(smallCanvas.toDataURL('image/jpeg', 0.55));
     if (fallback) return fallback;
   }
@@ -908,6 +1512,34 @@ async function decodeImageFile(file: File): Promise<HTMLImageElement> {
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+async function decodeOrientedImageSource(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      // Fall back to HTMLImageElement if createImageBitmap options are unsupported
+    }
+  }
+  const img = await decodeImageFile(file);
+  return {
+    source: img,
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    cleanup: () => {},
+  };
 }
 
 /**
@@ -1961,6 +2593,163 @@ export function computeCalibrationInputFingerprint(refSpec: CalibrationReference
   );
 }
 
+function evaluateMarkerAgainstRefSpec(params: {
+  refSpec: CalibrationReferenceSpec;
+  markerKind: CalibrationReferenceType | null;
+  basePixelsPerCm: number | null;
+  markerRectSpanPx: number | null;
+  markerLabel?: string;
+  skewPct?: number;
+  solidity?: number;
+  markerClipped?: boolean;
+  diagnostic?: CalibrationDiagnostic | null;
+}): {
+  valid: boolean;
+  rejectedReason: CapturedViewAnalysis['rejectedReason'];
+  errorMessage: string | null;
+  calibrated: CapturedViewAnalysis['calibrationDetected'];
+} {
+  const {
+    refSpec,
+    markerKind,
+    basePixelsPerCm,
+    markerRectSpanPx,
+    markerLabel,
+    skewPct = 0,
+    solidity = 1,
+    markerClipped = false,
+    diagnostic = null,
+  } = params;
+
+  if (refSpec.type === 'ruler') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Ruler graduation ticks cannot be verified automatically from a plain photo. Switch to Checkerboard Grid, ID / Credit Card, A4 Sheet, or Custom Rectangular Card.',
+      calibrated: null,
+    };
+  }
+
+  if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Calibration reference dimensions must be greater than 0 cm before analyzing photos.',
+      calibrated: null,
+    };
+  }
+
+  if (markerClipped) {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Reference marker touches the frame edge and appears cropped. Keep the full reference visible beside the item.',
+      calibrated: null,
+    };
+  }
+
+  if (markerKind && skewPct > 22) {
+    return {
+      valid: false,
+      rejectedReason: 'perspective-tilt',
+      errorMessage: `Calibration marker shows ${skewPct}% perspective foreshortening tilt. Hold camera parallel to the measurement plane.`,
+      calibrated: null,
+    };
+  }
+
+  if (!markerKind || !basePixelsPerCm) {
+    const defaultByType: Record<CalibrationReferenceType, string> = {
+      checkerboard:
+        'Checkerboard not detected. Ensure the full alternating dark/light pattern is visible and well-lit beside the item.',
+      'credit-card':
+        'CR80 ID / Credit Card (8.56 × 5.40 cm) not detected clearly. Place the card flat with all 4 contrasting edges visible.',
+      'a4-sheet':
+        'A4 Sheet (29.7 × 21.0 cm) not detected clearly. Ensure all 4 corners contrast with the surface and are unblocked.',
+      custom:
+        'Custom rectangular reference card not detected clearly matching the entered width × height proportions.',
+      ruler:
+        'Ruler graduation ticks cannot be verified automatically. Use Checkerboard Grid, CR80 Card, or A4 Sheet.',
+    };
+    return {
+      valid: false,
+      rejectedReason: diagnostic?.reasonCode === 'perspective-tilt' ? 'perspective-tilt' : 'missing-reference',
+      errorMessage: diagnostic?.message ?? defaultByType[refSpec.type],
+      calibrated: null,
+    };
+  }
+
+  if (markerKind === 'checkerboard' && refSpec.type !== 'checkerboard') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage: `Detected a 2D checkerboard pattern, but ${refSpec.label} is selected. Switch the Calibration Reference selector to Calibration Checkerboard Grid.`,
+      calibrated: null,
+    };
+  }
+
+  if (refSpec.type === 'checkerboard' && markerKind !== 'checkerboard') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Checkerboard not detected, although a rectangular card/paper appeared. Ensure the full checkerboard grid is visible or switch Calibration Reference to match your card/sheet.',
+      calibrated: null,
+    };
+  }
+
+  if (refSpec.type === 'a4-sheet' && markerKind === 'credit-card') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Detected marker aspect ratio (~1.59:1) matches a CR80 ID / Credit Card, not A4 Paper (1.41:1). Switch Calibration Reference to ID / Credit Card or retake.',
+      calibrated: null,
+    };
+  }
+
+  if (refSpec.type === 'credit-card' && markerKind === 'a4-sheet') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Detected marker proportions (~1.41:1) match an A4 Sheet, not a CR80 ID / Credit Card (1.59:1). Switch Calibration Reference to A4 Sheet or retake.',
+      calibrated: null,
+    };
+  }
+
+  let resolvedPixelsPerCm = basePixelsPerCm;
+  let resolvedLabel = markerLabel ?? refSpec.label;
+  let resolvedKind: CalibrationReferenceType = markerKind;
+
+  if (markerKind === 'checkerboard' && refSpec.type === 'checkerboard') {
+    const rawSquarePx = basePixelsPerCm * 2.0;
+    resolvedPixelsPerCm = Number((rawSquarePx / refSpec.widthCm).toFixed(2));
+    resolvedLabel = `Checkerboard (${refSpec.widthCm} cm squares)`;
+  } else if (refSpec.type === 'custom' && markerRectSpanPx && markerRectSpanPx > 0) {
+    const longCm = Math.max(refSpec.widthCm, refSpec.heightCm);
+    resolvedPixelsPerCm = Number((markerRectSpanPx / longCm).toFixed(2));
+    resolvedLabel = `Custom Reference (${refSpec.widthCm} × ${refSpec.heightCm} cm)`;
+    resolvedKind = 'custom';
+  }
+
+  return {
+    valid: true,
+    rejectedReason: null,
+    errorMessage: null,
+    calibrated: {
+      label: resolvedLabel,
+      pixelsPerCm: resolvedPixelsPerCm,
+      kind: resolvedKind,
+      skewPct,
+      solidity,
+      cameraCalibrated: false, // Browser 2D planar capture lacks camera intrinsics/6-DoF pose calibration
+    },
+  };
+}
+
 /**
  * Validates and extracts calibrated geometric cues for a single capture slot (front, side, top, or angled)
  * in either Product or Cardboard Box capture workflows.
@@ -1979,14 +2768,15 @@ export async function analyzeCaptureView(
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
   }
-  const img = await decodeImageFile(file);
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
+  const decoded = await decodeOrientedImageSource(file);
+  const srcW = decoded.width;
+  const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
+    decoded.cleanup();
     throw new Error('Photo resolution is too small for calibration.');
   }
 
-  const maxEdge = 640;
+  const maxEdge = 960;
   const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
   const targetW = Math.max(1, Math.round(srcW * scale));
   const targetH = Math.max(1, Math.round(srcH * scale));
@@ -1995,24 +2785,31 @@ export async function analyzeCaptureView(
   canvas.height = targetH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
+    decoded.cleanup();
     throw new Error('Canvas image processing is unavailable in this browser.');
   }
-  ctx.drawImage(img, 0, 0, targetW, targetH);
+  try {
+    ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+  } finally {
+    decoded.cleanup();
+  }
 
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
+  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH, refSpec);
   const imageFingerprint = computeFingerprint(
     `${targetKind}|${viewId}|${srcW}x${srcH}|${file.size}|${previewDataUrl}`
   );
   const calInputFp = computeCalibrationInputFingerprint(refSpec);
   const rawPixelsPerCmBase = cues.calibrationDetected?.pixelsPerCm ?? null;
   const rawMarkerKind = cues.calibrationDetected?.kind ?? null;
-  const rawMarkerRectSpanPx = cues.calibrationDetected?.rect
-    ? Math.max(
-        cues.calibrationDetected.rect.maxX - cues.calibrationDetected.rect.minX,
-        cues.calibrationDetected.rect.maxY - cues.calibrationDetected.rect.minY
-      )
-    : null;
+  const rawMarkerRectSpanPx =
+    cues.calibrationDetected?.longSpanPx ??
+    (cues.calibrationDetected?.rect
+      ? Math.max(
+          cues.calibrationDetected.rect.maxX - cues.calibrationDetected.rect.minX,
+          cues.calibrationDetected.rect.maxY - cues.calibrationDetected.rect.minY
+        )
+      : null);
 
   const finalizeView = (view: CapturedViewAnalysis): CapturedViewAnalysis => ({
     ...view,
@@ -2084,14 +2881,24 @@ export async function analyzeCaptureView(
     });
   }
 
-  // Reconcile calibration marker with user-configured reference dimensions & strict geometric checks
-  if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
+  const markerCheck = evaluateMarkerAgainstRefSpec({
+    refSpec,
+    markerKind: rawMarkerKind,
+    basePixelsPerCm: rawPixelsPerCmBase,
+    markerRectSpanPx: rawMarkerRectSpanPx,
+    markerLabel: cues.calibrationDetected?.label,
+    skewPct: cues.calibrationDetected?.skewPct,
+    solidity: cues.calibrationDetected?.solidity,
+    markerClipped: cues.calibrationDetected?.markerClipped,
+    diagnostic: cues.calibrationDiagnostic ?? null,
+  });
+
+  if (!markerCheck.valid || !markerCheck.calibrated) {
     return finalizeView({
       viewId,
       valid: false,
-      rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Calibration reference dimensions must be greater than 0 cm before analyzing photos.',
+      rejectedReason: markerCheck.rejectedReason,
+      errorMessage: markerCheck.errorMessage,
       previewDataUrl,
       foregroundPx: cues.foregroundPx,
       edgeClipped: false,
@@ -2104,113 +2911,7 @@ export async function analyzeCaptureView(
     });
   }
 
-  let calibrated: CapturedViewAnalysis['calibrationDetected'] = cues.calibrationDetected
-    ? {
-        label: cues.calibrationDetected.label,
-        pixelsPerCm: cues.calibrationDetected.pixelsPerCm,
-        kind: cues.calibrationDetected.kind ?? 'custom',
-        skewPct: cues.calibrationDetected.skewPct ?? 0,
-        solidity: cues.calibrationDetected.solidity ?? 1,
-        cameraCalibrated: false, // Browser 2D planar capture lacks camera intrinsics/6-DoF pose calibration
-      }
-    : null;
-
-  if (cues.calibrationDetected?.markerClipped) {
-    return finalizeView({
-      viewId,
-      valid: false,
-      rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Calibration marker touches the frame edge or is partially obscured. Keep the full reference visible beside the object.',
-      previewDataUrl,
-      foregroundPx: cues.foregroundPx,
-      edgeClipped: false,
-      imageQualityOk: cues.imageQualityOk,
-      calibrationDetected: null,
-      checkerboardDetected: cues.checkerboardDetected,
-      structureState: cues.structureState,
-      ocrRawText,
-      parsedStamp,
-    });
-  }
-
-  if (cues.calibrationDetected && (cues.calibrationDetected.skewPct ?? 0) > 18) {
-    return finalizeView({
-      viewId,
-      valid: false,
-      rejectedReason: 'perspective-tilt',
-      errorMessage: `Calibration marker shows ${cues.calibrationDetected.skewPct}% perspective foreshortening tilt. Hold camera parallel to the measurement plane.`,
-      previewDataUrl,
-      foregroundPx: cues.foregroundPx,
-      edgeClipped: false,
-      imageQualityOk: cues.imageQualityOk,
-      calibrationDetected: null,
-      checkerboardDetected: cues.checkerboardDetected,
-      structureState: cues.structureState,
-      ocrRawText,
-      parsedStamp,
-    });
-  }
-
-  if (
-    calibrated &&
-    refSpec.type === 'a4-sheet' &&
-    calibrated.kind === 'credit-card'
-  ) {
-    return finalizeView({
-      viewId,
-      valid: false,
-      rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Detected marker aspect ratio (~1.59:1) does not match A4 Paper (1.41:1). Select the matching reference card or retake.',
-      previewDataUrl,
-      foregroundPx: cues.foregroundPx,
-      edgeClipped: false,
-      imageQualityOk: cues.imageQualityOk,
-      calibrationDetected: null,
-      checkerboardDetected: cues.checkerboardDetected,
-      structureState: cues.structureState,
-      ocrRawText,
-      parsedStamp,
-    });
-  }
-
-  if (calibrated && calibrated.kind === 'checkerboard' && refSpec.type === 'checkerboard' && refSpec.widthCm > 0) {
-    const rawSquarePx = calibrated.pixelsPerCm * 2.0;
-    calibrated = {
-      ...calibrated,
-      label: `Checkerboard (${refSpec.widthCm} cm squares)`,
-      pixelsPerCm: Number((rawSquarePx / refSpec.widthCm).toFixed(2)),
-    };
-  } else if (calibrated && calibrated.kind === 'credit-card' && refSpec.type === 'custom' && refSpec.widthCm > 0 && cues.calibrationDetected?.rect) {
-    const r = cues.calibrationDetected.rect;
-    const spanPx = Math.max(r.maxX - r.minX, r.maxY - r.minY);
-    calibrated = {
-      ...calibrated,
-      label: `Custom Reference (${refSpec.widthCm} cm)`,
-      pixelsPerCm: Number((spanPx / refSpec.widthCm).toFixed(2)),
-      kind: 'custom',
-    };
-  }
-
-  if (!calibrated) {
-    return finalizeView({
-      viewId,
-      valid: false,
-      rejectedReason: 'missing-reference',
-      errorMessage:
-        'Calibration marker not detected clearly in this photo. Place a checkerboard or crisp white CR80 card / A4 sheet beside the item on a contrasting background.',
-      previewDataUrl,
-      foregroundPx: cues.foregroundPx,
-      edgeClipped: false,
-      imageQualityOk: cues.imageQualityOk,
-      calibrationDetected: null,
-      checkerboardDetected: cues.checkerboardDetected,
-      structureState: cues.structureState,
-      ocrRawText,
-      parsedStamp,
-    });
-  }
+  const calibrated = markerCheck.calibrated;
 
   // For cardboard box top/interior view, require an open interior cavity unless explicit inside stamp exists
   if (
@@ -2302,72 +3003,30 @@ export function recalibrateCaptureView(
     };
   }
 
-  if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
+  const markerCheck = evaluateMarkerAgainstRefSpec({
+    refSpec,
+    markerKind: view.rawMarkerKind ?? view.calibrationDetected?.kind ?? null,
+    basePixelsPerCm: view.rawPixelsPerCmBase ?? view.calibrationDetected?.pixelsPerCm ?? null,
+    markerRectSpanPx: view.rawMarkerRectSpanPx ?? null,
+    markerLabel: view.calibrationDetected?.label,
+    skewPct: view.calibrationDetected?.skewPct,
+    solidity: view.calibrationDetected?.solidity,
+  });
+
+  if (!markerCheck.valid || !markerCheck.calibrated) {
     return {
       ...view,
       valid: false,
-      rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Calibration reference dimensions must be greater than 0 cm before analyzing photos.',
+      rejectedReason: markerCheck.rejectedReason,
+      errorMessage: markerCheck.errorMessage,
       calibrationDetected: null,
       imageFingerprint: imgFp,
       calibrationInputFingerprint: calInputFp,
-      calibrationVersion: makeCalVersion('invalid-cal-dim'),
+      calibrationVersion: makeCalVersion(markerCheck.rejectedReason ?? 'invalid-calibration'),
     };
   }
 
-  const basePxPerCm = view.rawPixelsPerCmBase ?? view.calibrationDetected?.pixelsPerCm ?? null;
-  const markerKind = view.rawMarkerKind ?? view.calibrationDetected?.kind ?? null;
-  if (!basePxPerCm || !markerKind) {
-    return {
-      ...view,
-      valid: false,
-      rejectedReason: 'missing-reference',
-      errorMessage:
-        'Calibration marker not detected clearly in this photo. Place a checkerboard or crisp white CR80 card / A4 sheet beside the item on a contrasting background.',
-      calibrationDetected: null,
-      imageFingerprint: imgFp,
-      calibrationInputFingerprint: calInputFp,
-      calibrationVersion: makeCalVersion('missing-ref'),
-    };
-  }
-
-  if (refSpec.type === 'a4-sheet' && markerKind === 'credit-card') {
-    return {
-      ...view,
-      valid: false,
-      rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Detected marker aspect ratio (~1.59:1) does not match A4 Paper (1.41:1). Select the matching reference card or retake.',
-      calibrationDetected: null,
-      imageFingerprint: imgFp,
-      calibrationInputFingerprint: calInputFp,
-      calibrationVersion: makeCalVersion('aspect-mismatch'),
-    };
-  }
-
-  let nextPixelsPerCm = basePxPerCm;
-  let nextLabel = view.calibrationDetected?.label ?? refSpec.label;
-  let nextKind: CalibrationReferenceType = markerKind;
-
-  if (markerKind === 'checkerboard' && refSpec.type === 'checkerboard') {
-    const rawSquarePx = basePxPerCm * 2.0;
-    nextPixelsPerCm = Number((rawSquarePx / refSpec.widthCm).toFixed(2));
-    nextLabel = `Checkerboard (${refSpec.widthCm} cm squares)`;
-  } else if (markerKind === 'credit-card' && refSpec.type === 'custom' && view.rawMarkerRectSpanPx) {
-    nextPixelsPerCm = Number((view.rawMarkerRectSpanPx / refSpec.widthCm).toFixed(2));
-    nextLabel = `Custom Reference (${refSpec.widthCm} cm)`;
-    nextKind = 'custom';
-  }
-
-  const nextCal = {
-    label: nextLabel,
-    pixelsPerCm: nextPixelsPerCm,
-    kind: nextKind,
-    skewPct: view.calibrationDetected?.skewPct ?? 0,
-    solidity: view.calibrationDetected?.solidity ?? 1,
-    cameraCalibrated: false,
-  };
+  const nextCal = markerCheck.calibrated;
 
   if (
     targetKind === 'box' &&
@@ -2396,7 +3055,7 @@ export function recalibrateCaptureView(
     calibrationDetected: nextCal,
     imageFingerprint: imgFp,
     calibrationInputFingerprint: calInputFp,
-    calibrationVersion: makeCalVersion(String(nextPixelsPerCm)),
+    calibrationVersion: makeCalVersion(String(nextCal.pixelsPerCm)),
   };
 }
 

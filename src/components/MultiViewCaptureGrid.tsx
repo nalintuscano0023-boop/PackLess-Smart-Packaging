@@ -118,19 +118,16 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
               const t = e.target.value as CalibrationReferenceType;
               onChangeRefSpec(DEFAULT_CALIBRATION_REFERENCES[t]);
             }}
-            className="sm:col-span-8 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+            className="sm:col-span-7 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
           >
             <option value="credit-card">ID / Credit Card (8.56 × 5.40 cm)</option>
             <option value="a4-sheet">A4 Reference Sheet (29.7 × 21.0 cm)</option>
             <option value="checkerboard">Calibration Checkerboard Grid</option>
-            <option value="ruler">Ruler / Known Span (cm)</option>
-            <option value="custom">Custom Reference Marker (cm)</option>
+            <option value="custom">Custom Rectangular Card (W × H cm)</option>
           </select>
 
-          {(refSpec.type === 'checkerboard' ||
-            refSpec.type === 'ruler' ||
-            refSpec.type === 'custom') && (
-            <div className="sm:col-span-4 flex items-center gap-1">
+          {refSpec.type === 'checkerboard' && (
+            <div className="sm:col-span-5 flex items-center gap-1">
               <input
                 type="number"
                 min="0.5"
@@ -146,10 +143,58 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                   onChangeRefSpec({
                     ...refSpec,
                     widthCm: Number.isFinite(val) && val > 0 ? val : 0,
+                    heightCm: Number.isFinite(val) && val > 0 ? val : 0,
                   });
                 }}
-                placeholder={refSpec.type === 'checkerboard' ? 'Sq cm' : 'Span cm'}
+                placeholder="Sq cm"
                 className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
+              />
+              <span className="text-[11px] text-[var(--text-secondary)] shrink-0">cm sq</span>
+            </div>
+          )}
+
+          {refSpec.type === 'custom' && (
+            <div className="sm:col-span-5 flex items-center gap-1">
+              <input
+                type="number"
+                min="0.5"
+                step="any"
+                aria-label={
+                  targetKind === 'product'
+                    ? 'Product reference width in cm'
+                    : 'Box reference width in cm'
+                }
+                value={refSpec.widthCm || ''}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  onChangeRefSpec({
+                    ...refSpec,
+                    widthCm: Number.isFinite(val) && val > 0 ? val : 0,
+                  });
+                }}
+                placeholder="W"
+                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-xs font-mono"
+              />
+              <span className="text-[10px] text-[var(--text-secondary)]">×</span>
+              <input
+                type="number"
+                min="0.5"
+                step="any"
+                aria-label={
+                  targetKind === 'product'
+                    ? 'Product reference height in cm'
+                    : 'Box reference height in cm'
+                }
+                value={refSpec.heightCm || ''}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  onChangeRefSpec({
+                    ...refSpec,
+                    heightCm: Number.isFinite(val) && val > 0 ? val : 0,
+                  });
+                }}
+                placeholder="H"
+                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-xs font-mono"
               />
               <span className="text-[11px] text-[var(--text-secondary)] shrink-0">cm</span>
             </div>
@@ -205,9 +250,13 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 </span>
                 {viewData &&
                   (viewData.valid ? (
-                    <CheckCircle2 className="w-3 h-3 text-[var(--brand-text)] shrink-0" />
+                    <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0">
+                      <CheckCircle2 className="w-2.5 h-2.5" /> Passed
+                    </span>
                   ) : (
-                    <AlertTriangle className="w-3 h-3 text-[var(--rose-text)] shrink-0" />
+                    <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
+                      <AlertTriangle className="w-2.5 h-2.5" /> Failed
+                    </span>
                   ))}
               </div>
 

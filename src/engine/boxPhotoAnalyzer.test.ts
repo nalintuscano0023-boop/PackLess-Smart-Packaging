@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_CALIBRATION_REFERENCES,
+  analyzeRgbaVisualCues,
   buildAnalysisMessages,
   calibrate2DFromReference,
   classifyBoxImageContent,
@@ -1005,5 +1006,100 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const optAfterFailed = optimizePackaging(prodSpec1, [failedBox], DEFAULT_SETTINGS);
     expect(optAfterFailed.recommended).toBeNull();
     expect(optAfterFailed.evaluations[0].status).toBe('rejected');
+  });
+
+  it('detects checkerboard, CR80 card, A4 sheet, rotated markers, bright surfaces, and emits specific failure diagnostics', () => {
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 1. Warm indoor-lit checkerboard (black lum ~80, white lum ~182 -> old lum < 65 / > 190 failed!)
+    const warmChecker = mkRgba(360, 280, (x, y) => {
+      if (x >= 30 && x <= 140 && y >= 30 && y <= 210) return [30, 110, 200]; // blue bottle
+      if (x >= 200 && x <= 312 && y >= 150 && y <= 234) {
+        const sx = Math.floor((x - 200) / 14);
+        const sy = Math.floor((y - 150) / 14);
+        return (sx + sy) % 2 === 0 ? [84, 78, 74] : [188, 182, 174];
+      }
+      return [112, 108, 102];
+    });
+    const warmRes = analyzeRgbaVisualCues(warmChecker, 360, 280, DEFAULT_CALIBRATION_REFERENCES.checkerboard);
+    expect(warmRes.checkerboardDetected).toBe(true);
+    expect(warmRes.calibrationDetected?.kind).toBe('checkerboard');
+    expect(warmRes.calibrationDetected?.pixelsPerCm).toBeCloseTo(7, 0);
+
+    // 2. Contrasting CR80 ID card on a WHITE table (bgLum ~232 -> old bgLum <= 195 skipped completely!)
+    const whiteDeskCard = mkRgba(400, 300, (x, y) => {
+      if (x >= 40 && x <= 140 && y >= 40 && y <= 220) return [184, 140, 92]; // box
+      if (x >= 240 && x <= 326 && y >= 190 && y <= 244) return [36, 78, 145]; // blue CR80 card on white desk
+      return [234, 234, 232];
+    });
+    const whiteDeskRes = analyzeRgbaVisualCues(whiteDeskCard, 400, 300, DEFAULT_CALIBRATION_REFERENCES['credit-card']);
+    expect(whiteDeskRes.calibrationDetected?.kind).toBe('credit-card');
+    expect(whiteDeskRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(8.5);
+    expect(whiteDeskRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.5);
+
+    // 3. Diagonal rotated CR80 card (35 degrees) on dark desk -> PCA handles rotation!
+    const rad = (35 * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const rotatedCard = mkRgba(420, 320, (x, y) => {
+      if (x >= 30 && x <= 140 && y >= 40 && y <= 240) return [28, 120, 210];
+      const dx = x - 290;
+      const dy = y - 200;
+      const u = dx * cosR + dy * sinR;
+      const v = -dx * sinR + dy * cosR;
+      if (Math.abs(u) <= 43 && Math.abs(v) <= 27) return [240, 238, 234]; // warm white CR80 rotated 35 deg
+      return [72, 74, 78];
+    });
+    const rotRes = analyzeRgbaVisualCues(rotatedCard, 420, 320, DEFAULT_CALIBRATION_REFERENCES['credit-card']);
+    expect(rotRes.calibrationDetected?.kind).toBe('credit-card');
+    expect(rotRes.calibrationDetected?.solidity).toBeGreaterThanOrEqual(0.78);
+    expect(rotRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(8.5);
+    expect(rotRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.5);
+
+    // 4. A4 Sheet (1.414:1 aspect ratio -> 141 x 100 px) beside product
+    const a4Scene = mkRgba(420, 320, (x, y) => {
+      if (x >= 28 && x <= 128 && y >= 32 && y <= 240) return [32, 130, 190];
+      if (x >= 220 && x <= 361 && y >= 150 && y <= 250) return [236, 235, 230];
+      return [80, 82, 86];
+    });
+    const a4Res = analyzeRgbaVisualCues(a4Scene, 420, 320, DEFAULT_CALIBRATION_REFERENCES['a4-sheet']);
+    expect(a4Res.calibrationDetected?.kind).toBe('a4-sheet');
+
+    // 5. Partially occluded CR80 card (L-shaped notch cutting ~40% of card -> low solidity -> rejected)
+    const occludedCard = mkRgba(400, 300, (x, y) => {
+      if (x >= 30 && x <= 130 && y >= 40 && y <= 220) return [26, 122, 215];
+      if (x >= 230 && x <= 330 && y >= 180 && y <= 245 && !(x > 265 && y < 220)) {
+        return [242, 242, 240];
+      }
+      return [75, 78, 84];
+    });
+    const occRes = analyzeRgbaVisualCues(occludedCard, 400, 300, DEFAULT_CALIBRATION_REFERENCES['credit-card']);
+    expect(occRes.calibrationDetected).toBeNull();
+    expect(occRes.calibrationDiagnostic?.reasonCode).toBe('partially-occluded');
+
+    // 6. Solitary white rectangular box/product alone on dark surface -> must NOT falsely match CR80/A4!
+    const solitaryWhiteObj = mkRgba(360, 280, (x, y) => {
+      if (x >= 110 && x <= 252 && y >= 90 && y <= 190) return [242, 242, 240];
+      return [68, 72, 76];
+    });
+    const solRes = analyzeRgbaVisualCues(solitaryWhiteObj, 360, 280, DEFAULT_CALIBRATION_REFERENCES['a4-sheet']);
+    expect(solRes.calibrationDetected).toBeNull();
   });
 });
