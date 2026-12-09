@@ -1378,7 +1378,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               : hasEstimatedDims
                                 ? 'Confirm estimated product dimensions above before optimizing.'
                                 : activeBoxes.length === 0
-                                  ? 'No boxes added yet. Add your available shipping boxes to begin.'
+                                  ? boxUploadValid
+                                    ? 'Click "Confirm & Save Box" above to add your box to optimization.'
+                                    : 'No boxes added yet. Add your available shipping boxes to begin.'
                                   : liveValidationErrors[0])}
                   </span>
                 </div>

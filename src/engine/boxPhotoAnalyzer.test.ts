@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAnalysisMessages,
+  calibrate2DFromReference,
   classifyBoxImageContent,
   classifyProductImageContent,
+  estimateBoxDimensionsFromAnalysis,
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
   inferProductSuggestions,
@@ -482,5 +484,119 @@ describe('PackLess Box Photo Analysis & Storage', () => {
         foregroundOccupancy: 0.1,
       })
     ).toMatchObject({ valid: false, reason: 'uncertain' });
+  });
+
+  it('estimates product and internal box dimensions via calibration, external-to-internal wall subtraction, verified models, and visual silhouettes', () => {
+    // 1. Printed external box stamp converts automatically to internal usable dimensions (never confuses external with internal)
+    const externalStamp = parsePrintedBoxText('Outside 30 x 20 x 15 cm Double Wall');
+    const convertedBox = estimateBoxDimensionsFromAnalysis(
+      {
+        imageQualityOk: true,
+        cardboardToneDetected: true,
+        boxShapeDetected: true,
+        structureState: 'closed',
+        shapeAspectRatio: 1.5,
+        foregroundPx: { width: 300, height: 200 },
+        calibrationDetected: null,
+        darkCavityRatio: 0.05,
+      },
+      externalStamp
+    );
+    expect(convertedBox.measurementMethod).toBe('printed-external-converted');
+    expect(convertedBox.dimensionStatus).toBe('estimated');
+    expect(convertedBox.estimatedInternalDims).toEqual({
+      length: 28.8,
+      width: 18.8,
+      height: 13.8,
+      unit: 'cm',
+      wallDeductionMm: 12,
+    });
+
+    // 2. Printed internal stamp stays verified with zero wall deduction
+    const internalStamp = parsePrintedBoxText('Inside 30 x 20 x 15 cm');
+    const verifiedBox = estimateBoxDimensionsFromAnalysis(
+      {
+        imageQualityOk: true,
+        cardboardToneDetected: true,
+        boxShapeDetected: true,
+        structureState: 'open',
+        shapeAspectRatio: 1.5,
+        foregroundPx: { width: 300, height: 200 },
+        calibrationDetected: null,
+        darkCavityRatio: 0.3,
+      },
+      internalStamp
+    );
+    expect(verifiedBox.measurementMethod).toBe('printed-internal');
+    expect(verifiedBox.dimensionStatus).toBe('verified');
+    expect(verifiedBox.estimatedInternalDims?.wallDeductionMm).toBe(0);
+
+    // 3. Auto-detected calibration sheet computes real 2D outer -> internal box dims
+    const calBox = estimateBoxDimensionsFromAnalysis(
+      {
+        imageQualityOk: true,
+        cardboardToneDetected: true,
+        boxShapeDetected: true,
+        structureState: 'open',
+        shapeAspectRatio: 1.5,
+        foregroundPx: { width: 300, height: 150 },
+        calibrationDetected: { label: 'ID / Credit Card (8.56 × 5.40 cm)', pixelsPerCm: 10 },
+        darkCavityRatio: 0.28,
+      },
+      parsePrintedBoxText('')
+    );
+    expect(calBox.measurementMethod).toBe('calibrated-geometry');
+    expect(calBox.dimensionStatus).toBe('estimated');
+    expect(calBox.estimatedInternalDims?.length).toBe(29.4);
+    expect(calBox.estimatedInternalDims?.height).toBe(14.4);
+
+    // 4. Uncalibrated valid box geometry automatically populates internal L/W/H estimate (never blank)
+    const geomBox = estimateBoxDimensionsFromAnalysis(
+      {
+        imageQualityOk: true,
+        cardboardToneDetected: true,
+        boxShapeDetected: true,
+        structureState: 'open',
+        shapeAspectRatio: 1.25,
+        foregroundPx: { width: 250, height: 200 },
+        calibrationDetected: null,
+        darkCavityRatio: 0.26,
+      },
+      parsePrintedBoxText('')
+    );
+    expect(geomBox.measurementMethod).toBe('visual-geometry-estimate');
+    expect(geomBox.dimensionStatus).toBe('estimated');
+    expect(geomBox.estimatedInternalDims).not.toBeNull();
+    expect(geomBox.estimatedInternalDims!.length).toBeGreaterThan(0);
+    expect(geomBox.estimatedInternalDims!.width).toBeGreaterThan(0);
+    expect(geomBox.estimatedInternalDims!.height).toBeGreaterThan(0);
+
+    // 5. Pixel calibration helper computes exact cm from known physical edge
+    const cal2d = calibrate2DFromReference(20, 200, 400, 'height');
+    expect(cal2d).toEqual({
+      visibleLengthCm: 10,
+      visibleHeightCm: 20,
+      pixelsPerCm: 20,
+    });
+
+    // 6. Verified hardware spec matching vs calibrated product vs generic unlabelled visual silhouette
+    const iphoneHint = inferProductSuggestions('iPhone 15 Pro', 'IMG_202.jpg', [], null, {
+      shapeAspectRatio: 0.48,
+      foregroundPx: { width: 96, height: 200 },
+      imageQualityOk: true,
+    });
+    expect(iphoneHint.dimensionStatus).toBe('verified');
+    expect(iphoneHint.measurementMethod).toBe('verified-model');
+    expect(iphoneHint.estimatedDimensions?.length).toBeGreaterThan(14);
+
+    const visualGenericHint = inferProductSuggestions('', 'IMG_9911.jpg', [], 'Tall vertical silhouette', {
+      shapeAspectRatio: 0.45,
+      foregroundPx: { width: 90, height: 200 },
+      imageQualityOk: true,
+    });
+    expect(visualGenericHint.dimensionStatus).toBe('estimated');
+    expect(visualGenericHint.measurementMethod).toBe('visual-silhouette');
+    expect(visualGenericHint.estimatedDimensions).not.toBeNull();
+    expect(visualGenericHint.dimensionsWarning).toContain('cannot be measured');
   });
 });

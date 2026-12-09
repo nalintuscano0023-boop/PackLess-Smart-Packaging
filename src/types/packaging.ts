@@ -113,6 +113,21 @@ export type ProductCategoryId =
   | 'cosmetics'
   | 'general';
 
+export type ProductMeasurementMethod =
+  | 'saved-library'
+  | 'printed-spec'
+  | 'verified-model'
+  | 'calibrated-reference'
+  | 'visual-silhouette'
+  | 'needs-confirmation';
+
+export type BoxMeasurementMethod =
+  | 'printed-internal'
+  | 'printed-external-converted'
+  | 'calibrated-geometry'
+  | 'visual-geometry-estimate'
+  | 'needs-confirmation';
+
 export interface ProductPhotoSuggestion {
   category: ProductCategoryId;
   categoryLabel: string;
@@ -120,12 +135,15 @@ export interface ProductPhotoSuggestion {
   suggestedFragile: boolean;
   suggestedKeepUpright: boolean;
   dimensionStatus: DimensionSourceStatus;
+  measurementMethod: ProductMeasurementMethod;
   estimatedDimensions: {
     length: number;
     width: number;
     height: number;
     unit: DimensionUnit;
   } | null;
+  foregroundPx: { width: number; height: number } | null;
+  calibrationDetected: { label: string; pixelsPerCm: number } | null;
   shapeAspectRatio: number | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
@@ -142,8 +160,18 @@ export interface ProductPhotoSuggestion {
 export interface BoxPhotoAnalysisResult {
   status: PhotoAnalysisStatus;
   dimensionStatus: DimensionSourceStatus;
+  measurementMethod: BoxMeasurementMethod;
   structureState: 'open' | 'closed' | 'unknown';
   shapeAspectRatio: number | null;
+  foregroundPx: { width: number; height: number } | null;
+  calibrationDetected: { label: string; pixelsPerCm: number } | null;
+  estimatedInternalDims: {
+    length: number;
+    width: number;
+    height: number;
+    unit: DimensionUnit;
+    wallDeductionMm: number;
+  } | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
   imageValidation: ImageContentValidation;

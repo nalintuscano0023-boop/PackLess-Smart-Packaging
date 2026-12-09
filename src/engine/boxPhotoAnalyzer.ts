@@ -1,4 +1,5 @@
 import {
+  BoxMeasurementMethod,
   BoxPhotoAnalysisResult,
   DimensionSourceStatus,
   DimensionUnit,
@@ -7,12 +8,16 @@ import {
   ParsedBoxStamp,
   PhotoAnalysisStatus,
   ProductCategoryId,
+  ProductMeasurementMethod,
   ProductPhotoSuggestion,
   SavedProduct,
 } from '../types/packaging';
-import { CATEGORY_DIMENSION_ESTIMATES } from '../data/presets';
+import {
+  CATEGORY_DIMENSION_ESTIMATES,
+  MATERIAL_PRESETS_SAFE_DEFAULTS,
+} from '../data/presets';
 import { SECURITY_LIMITS, sanitizePhotoDataUrl, sanitizeText } from '../security/sanitize';
-import { toMm } from './units';
+import { fromMm, toMm } from './units';
 
 export const ACCEPTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
@@ -276,9 +281,21 @@ export interface VisualCueSummary {
   darkCavityRatio: number;
   structureState: 'open' | 'closed' | 'unknown';
   shapeAspectRatio: number | null;
+  foregroundPx: { width: number; height: number } | null;
+  calibrationDetected: { label: string; pixelsPerCm: number } | null;
   aspectHint: string | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
+}
+
+export const CALIBRATION_REFERENCE_PRESETS = [
+  { id: 'id-card', label: 'ID / Credit Card (8.56 × 5.40 cm)', longCm: 8.56, shortCm: 5.4, aspect: 1.586 },
+  { id: 'a4-sheet', label: 'A4 Paper (29.7 × 21.0 cm)', longCm: 29.7, shortCm: 21.0, aspect: 1.414 },
+  { id: 'us-letter', label: 'US Letter (27.94 × 21.59 cm)', longCm: 27.94, shortCm: 21.59, aspect: 1.294 },
+] as const;
+
+function getWallThicknessMm(materialHint: MaterialType | null): number {
+  return MATERIAL_PRESETS_SAFE_DEFAULTS[materialHint ?? 'single-wall'].wall;
 }
 
 function isWarmKraftPixel(r: number, g: number, b: number): boolean {
@@ -451,6 +468,53 @@ function analyzeCanvasVisualCues(
     structureState = darkCavityRatio >= 0.22 ? 'open' : 'closed';
   }
 
+  const foregroundPx = hasForegroundBounds
+    ? { width: fgMaxX - fgMinX, height: fgMaxY - fgMinY }
+    : null;
+
+  // Detect a white reference card/sheet only when the background itself is non-white
+  let calibrationDetected: { label: string; pixelsPerCm: number } | null = null;
+  const bgLum = (bgR + bgG + bgB) / 3;
+  if (hasForegroundBounds && bgLum <= 195 && bgCount > 0) {
+    let calMinX = w;
+    let calMaxX = 0;
+    let calMinY = h;
+    let calMaxY = 0;
+    let calPixels = 0;
+    for (let y = 2; y < h - 2; y += stepY) {
+      for (let x = 2; x < w - 2; x += stepX) {
+        const idx = (y * w + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = (r + g + b) / 3;
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        if (lum >= 225 && chroma <= 18) {
+          calPixels++;
+          if (x < calMinX) calMinX = x;
+          if (x > calMaxX) calMaxX = x;
+          if (y < calMinY) calMinY = y;
+          if (y > calMaxY) calMaxY = y;
+        }
+      }
+    }
+    const calW = calMaxX - calMinX;
+    const calH = calMaxY - calMinY;
+    const boxAreaSamples = ((calW / stepX) * (calH / stepY)) || 1;
+    const solidity = calPixels / boxAreaSamples;
+    const frameFrac = (calW * calH) / Math.max(1, w * h);
+    if (calW >= 24 && calH >= 16 && solidity >= 0.72 && frameFrac >= 0.015 && frameFrac <= 0.35) {
+      const ratio = Math.max(calW, calH) / Math.max(1, Math.min(calW, calH));
+      const matchedRef = CALIBRATION_REFERENCE_PRESETS.find(
+        (preset) => Math.abs(preset.aspect - ratio) <= 0.12
+      );
+      if (matchedRef) {
+        const pxPerCm = Number((Math.max(calW, calH) / matchedRef.longCm).toFixed(2));
+        calibrationDetected = { label: matchedRef.label, pixelsPerCm: pxPerCm };
+      }
+    }
+  }
+
   return {
     cardboardToneDetected,
     cardboardFgRatio,
@@ -462,6 +526,8 @@ function analyzeCanvasVisualCues(
     darkCavityRatio,
     structureState,
     shapeAspectRatio,
+    foregroundPx,
+    calibrationDetected,
     aspectHint,
     imageQualityOk,
     qualityIssue,
@@ -707,6 +773,168 @@ export function buildAnalysisMessages(
   };
 }
 
+export interface Calibrated2DResult {
+  visibleLengthCm: number;
+  visibleHeightCm: number;
+  pixelsPerCm: number;
+}
+
+/**
+ * Computes real-world 2D dimensions in cm from segmented foreground pixel bounds and a calibration scale.
+ */
+export function calibrate2DFromReference(
+  knownValueCm: number,
+  fgWidthPx: number,
+  fgHeightPx: number,
+  knownAxis: 'width' | 'height'
+): Calibrated2DResult | null {
+  if (
+    !Number.isFinite(knownValueCm) ||
+    knownValueCm <= 0 ||
+    !Number.isFinite(fgWidthPx) ||
+    !Number.isFinite(fgHeightPx) ||
+    fgWidthPx <= 0 ||
+    fgHeightPx <= 0
+  ) {
+    return null;
+  }
+  const refPx = knownAxis === 'width' ? fgWidthPx : fgHeightPx;
+  const pxPerCm = refPx / knownValueCm;
+  if (!Number.isFinite(pxPerCm) || pxPerCm <= 0) return null;
+  return {
+    visibleLengthCm: Number((fgWidthPx / pxPerCm).toFixed(1)),
+    visibleHeightCm: Number((fgHeightPx / pxPerCm).toFixed(1)),
+    pixelsPerCm: Number(pxPerCm.toFixed(2)),
+  };
+}
+
+/**
+ * Estimates internal box dimensions (never confusing external box measurements with usable internal space)
+ * using OCR stamps, detected reference calibration, or visual cardboard geometry proportions.
+ */
+export function estimateBoxDimensionsFromAnalysis(
+  cues: Pick<
+    VisualCueSummary,
+    | 'imageQualityOk'
+    | 'cardboardToneDetected'
+    | 'boxShapeDetected'
+    | 'structureState'
+    | 'shapeAspectRatio'
+    | 'foregroundPx'
+    | 'calibrationDetected'
+    | 'darkCavityRatio'
+  >,
+  parsed: ParsedBoxStamp
+): {
+  measurementMethod: BoxMeasurementMethod;
+  dimensionStatus: DimensionSourceStatus;
+  estimatedInternalDims: BoxPhotoAnalysisResult['estimatedInternalDims'];
+} {
+  const wallMm = getWallThicknessMm(parsed.materialHint);
+  const wallDeductionMm = wallMm * 2;
+
+  // 1. Complete printed dimensions found via OCR
+  if (parsed.length !== null && parsed.width !== null && parsed.height !== null) {
+    const unit = parsed.unit ?? 'cm';
+    if (parsed.dimensionBasisHint === 'external') {
+      const intL = Math.max(1, Number(fromMm(toMm(parsed.length, unit) - wallDeductionMm, unit).toFixed(1)));
+      const intW = Math.max(1, Number(fromMm(toMm(parsed.width, unit) - wallDeductionMm, unit).toFixed(1)));
+      const intH = Math.max(1, Number(fromMm(toMm(parsed.height, unit) - wallDeductionMm, unit).toFixed(1)));
+      return {
+        measurementMethod: 'printed-external-converted',
+        dimensionStatus: 'estimated',
+        estimatedInternalDims: {
+          length: intL,
+          width: intW,
+          height: intH,
+          unit,
+          wallDeductionMm,
+        },
+      };
+    }
+
+    return {
+      measurementMethod: 'printed-internal',
+      dimensionStatus: 'verified',
+      estimatedInternalDims: {
+        length: parsed.length,
+        width: parsed.width,
+        height: parsed.height,
+        unit,
+        wallDeductionMm: 0,
+      },
+    };
+  }
+
+  // 2. Detected white calibration sheet on surface -> calibrated external minus walls -> internal
+  if (cues.imageQualityOk && cues.calibrationDetected && cues.foregroundPx) {
+    const pxCm = cues.calibrationDetected.pixelsPerCm;
+    const extSpanA = cues.foregroundPx.width / pxCm;
+    const extSpanB = cues.foregroundPx.height / pxCm;
+    const extL = Math.max(extSpanA, extSpanB);
+    const extH = Math.min(extSpanA, extSpanB);
+    const depthRatio = cues.structureState === 'open' ? 0.68 : 0.62;
+    const extW = Math.max(6, extL * depthRatio);
+    const wallCm = wallDeductionMm / 10;
+
+    return {
+      measurementMethod: 'calibrated-geometry',
+      dimensionStatus: 'estimated',
+      estimatedInternalDims: {
+        length: Number(Math.max(4, extL - wallCm).toFixed(1)),
+        width: Number(Math.max(4, extW - wallCm).toFixed(1)),
+        height: Number(Math.max(3, extH - wallCm).toFixed(1)),
+        unit: 'cm',
+        wallDeductionMm,
+      },
+    };
+  }
+
+  // 3. Visual cardboard box geometry proportion estimate (never empty when valid carton geometry exists)
+  if (
+    cues.imageQualityOk &&
+    cues.cardboardToneDetected &&
+    cues.boxShapeDetected &&
+    cues.shapeAspectRatio &&
+    cues.foregroundPx
+  ) {
+    const ratio = cues.shapeAspectRatio;
+    const isFlatProfile = ratio > 1.55 && cues.structureState === 'closed';
+    const isTallCarton = ratio < 0.85;
+    const extL = isFlatProfile ? 32 : isTallCarton ? 24 : 30;
+    const extH = isFlatProfile
+      ? Math.max(8, Number((extL / ratio).toFixed(1)))
+      : isTallCarton
+        ? Math.min(34, Number((extL / Math.max(0.5, ratio)).toFixed(1)))
+        : Math.max(11, Number((extL / Math.max(1.05, ratio)).toFixed(1)));
+    const extW = isFlatProfile
+      ? 22
+      : cues.structureState === 'open'
+        ? Number((extL * 0.68).toFixed(1))
+        : Number((extL * 0.65).toFixed(1));
+    const wallCm = wallDeductionMm / 10;
+
+    const sortedExt = [extL, extW, extH].sort((a, b) => b - a);
+    return {
+      measurementMethod: 'visual-geometry-estimate',
+      dimensionStatus: 'estimated',
+      estimatedInternalDims: {
+        length: Number(Math.max(5, sortedExt[0] - wallCm).toFixed(1)),
+        width: Number(Math.max(5, sortedExt[1] - wallCm).toFixed(1)),
+        height: Number(Math.max(3, sortedExt[2] - wallCm).toFixed(1)),
+        unit: 'cm',
+        wallDeductionMm,
+      },
+    };
+  }
+
+  return {
+    measurementMethod: 'needs-confirmation',
+    dimensionStatus: 'needs-confirmation',
+    estimatedInternalDims: null,
+  };
+}
+
 /**
  * Validates, resizes, stores safely in memory/IndexedDB format, and runs client-side
  * visual + optional on-device TextDetector OCR analysis on an uploaded box photo.
@@ -773,8 +1001,12 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     return {
       status: 'needs-confirmation',
       dimensionStatus: 'needs-confirmation',
+      measurementMethod: 'needs-confirmation',
       structureState: cues.structureState,
       shapeAspectRatio: cues.shapeAspectRatio,
+      foregroundPx: null,
+      calibrationDetected: null,
+      estimatedInternalDims: null,
       imageQualityOk: cues.imageQualityOk,
       qualityIssue: cues.qualityIssue ?? null,
       imageValidation,
@@ -808,25 +1040,42 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   }
 
   const parsed = parsePrintedBoxText(ocrRawText);
-  const { status, summaryMessage, cautionMessage } = buildAnalysisMessages(
+  const boxEstimate = estimateBoxDimensionsFromAnalysis(cues, parsed);
+  const baseMsgs = buildAnalysisMessages(
     parsed,
     cues.cardboardToneDetected,
     cues.boxShapeDetected,
     ocrSupported
   );
 
-  const dimensionStatus: DimensionSourceStatus =
-    status === 'printed-complete'
-      ? 'verified'
-      : status === 'printed-partial'
-        ? 'estimated'
-        : 'needs-confirmation';
+  let summaryMessage = cues.qualityIssue ?? baseMsgs.summaryMessage;
+  let cautionMessage = baseMsgs.cautionMessage;
+  if (boxEstimate.measurementMethod === 'printed-external-converted' && boxEstimate.estimatedInternalDims) {
+    const idims = boxEstimate.estimatedInternalDims;
+    summaryMessage = `Printed outside size converted to estimated internal space (${idims.length} × ${idims.width} × ${idims.height} ${idims.unit}, −${idims.wallDeductionMm} mm wall thickness).`;
+    cautionMessage =
+      'Converted external stamp to usable inside dimensions automatically. Confirm wall strength & real inside space below.';
+  } else if (boxEstimate.measurementMethod === 'calibrated-geometry' && boxEstimate.estimatedInternalDims && cues.calibrationDetected) {
+    const idims = boxEstimate.estimatedInternalDims;
+    summaryMessage = `Calibrated via ${cues.calibrationDetected.label}: estimated inside ${idims.length} × ${idims.width} × ${idims.height} cm (−${idims.wallDeductionMm} mm walls).`;
+    cautionMessage =
+      'Two visible outer axes measured from calibration sheet minus cardboard walls; depth axis cannot be measured from a single front view — confirm inside depth below.';
+  } else if (boxEstimate.measurementMethod === 'visual-geometry-estimate' && boxEstimate.estimatedInternalDims) {
+    const idims = boxEstimate.estimatedInternalDims;
+    summaryMessage = `Estimated internal box space (${idims.length} × ${idims.width} × ${idims.height} cm after −${idims.wallDeductionMm} mm wall allowance) from cardboard geometry.`;
+    cautionMessage =
+      'Uncalibrated proportion estimate only — ordinary photos cannot measure physical box size or hidden depth accurately. Use "Calibrate Scale" below with a known box edge or confirm inside measurements.';
+  }
 
   return {
-    status,
-    dimensionStatus,
+    status: baseMsgs.status,
+    dimensionStatus: boxEstimate.dimensionStatus,
+    measurementMethod: boxEstimate.measurementMethod,
     structureState: cues.structureState,
     shapeAspectRatio: cues.shapeAspectRatio,
+    foregroundPx: cues.foregroundPx,
+    calibrationDetected: cues.calibrationDetected,
+    estimatedInternalDims: boxEstimate.estimatedInternalDims,
     imageQualityOk: cues.imageQualityOk,
     qualityIssue: cues.qualityIssue ?? null,
     imageValidation,
@@ -840,7 +1089,7 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     ocrSupported,
     ocrRawText,
     parsed,
-    summaryMessage: cues.qualityIssue ?? summaryMessage,
+    summaryMessage,
     cautionMessage,
   };
 }
@@ -940,9 +1189,83 @@ export function estimateOrthogonalFromReference(
   return Number(computed.toFixed(1));
 }
 
+interface VerifiedProductModel {
+  pattern: RegExp;
+  name: string;
+  category: ProductCategoryId;
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  fragile: boolean;
+  keepUpright: boolean;
+}
+
+const VERIFIED_PRODUCT_MODELS: VerifiedProductModel[] = [
+  {
+    pattern: /\biphone\s*16\s*pro\b/i,
+    name: 'Apple iPhone 16 Pro',
+    category: 'electronics',
+    lengthCm: 15.0,
+    widthCm: 7.2,
+    heightCm: 0.8,
+    fragile: true,
+    keepUpright: false,
+  },
+  {
+    pattern: /\biphone\s*1[456]\b/i,
+    name: 'Apple iPhone (Standard 6.1")',
+    category: 'electronics',
+    lengthCm: 14.8,
+    widthCm: 7.2,
+    heightCm: 0.8,
+    fragile: true,
+    keepUpright: false,
+  },
+  {
+    pattern: /\bhydro\s*flask\s*32\b/i,
+    name: 'Hydro Flask 32 oz Bottle',
+    category: 'drinkware',
+    lengthCm: 24.0,
+    widthCm: 9.1,
+    heightCm: 9.1,
+    fragile: true,
+    keepUpright: true,
+  },
+  {
+    pattern: /\bnalgene\s*32\b/i,
+    name: 'Nalgene 32 oz Wide Mouth Bottle',
+    category: 'drinkware',
+    lengthCm: 21.0,
+    widthCm: 8.9,
+    heightCm: 8.9,
+    fragile: true,
+    keepUpright: true,
+  },
+  {
+    pattern: /\bnintendo\s*switch\b/i,
+    name: 'Nintendo Switch Console',
+    category: 'electronics',
+    lengthCm: 23.9,
+    widthCm: 10.2,
+    heightCm: 1.4,
+    fragile: true,
+    keepUpright: false,
+  },
+  {
+    pattern: /\bmacbook\s*air\s*13\b/i,
+    name: 'MacBook Air 13-inch',
+    category: 'electronics',
+    lengthCm: 30.4,
+    widthCm: 21.5,
+    heightCm: 1.1,
+    fragile: true,
+    keepUpright: false,
+  },
+];
+
 /**
  * Pure deterministic product-suggestion helper from local OCR text, filename tokens,
- * visible foreground aspect ratio, and existing saved products.
+ * verified model lookup, detected calibration references, visible foreground silhouette, and saved products.
  * Never claims an ordinary uncalibrated 2D photo yields exact real-world measurements.
  */
 export function inferProductSuggestions(
@@ -952,6 +1275,8 @@ export function inferProductSuggestions(
   aspectHint: string | null = null,
   options: {
     shapeAspectRatio?: number | null;
+    foregroundPx?: { width: number; height: number } | null;
+    calibrationDetected?: { label: string; pixelsPerCm: number } | null;
     imageQualityOk?: boolean;
     qualityIssue?: string | null;
   } = {}
@@ -959,21 +1284,43 @@ export function inferProductSuggestions(
   const imageQualityOk = options.imageQualityOk ?? true;
   const qualityIssue = options.qualityIssue ?? null;
   const shapeAspectRatio = options.shapeAspectRatio ?? null;
+  const foregroundPx = options.foregroundPx ?? null;
+  const calibrationDetected = options.calibrationDetected ?? null;
 
   const normalizedFileName = fileName.replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[_-]+/g, ' ');
   const combinedText = sanitizeText(`${normalizedFileName} ${rawText}`, 600);
   const cleanedNameFromFile = cleanFilenameToName(fileName);
 
-  // 1. Detect category from filename & optional OCR label text
+  // 1. Check exact verified hardware/bottle models when explicitly named in OCR or filename
+  const matchedModel =
+    VERIFIED_PRODUCT_MODELS.find((m) => m.pattern.test(combinedText)) ?? null;
+
+  // 2. Detect category from filename & optional OCR label text
   let matchedRule: CategoryRule | null = null;
-  for (const rule of PRODUCT_CATEGORY_RULES) {
-    if (rule.keywords.test(combinedText)) {
-      matchedRule = rule;
-      break;
+  if (matchedModel) {
+    matchedRule = PRODUCT_CATEGORY_RULES.find((r) => r.id === matchedModel.category) ?? null;
+  } else {
+    for (const rule of PRODUCT_CATEGORY_RULES) {
+      if (rule.keywords.test(combinedText)) {
+        matchedRule = rule;
+        break;
+      }
     }
   }
 
-  // 2. Match against existing saved products using token overlap or name containment
+  // 3. Infer visual silhouette category when Canvas CV found valid foreground bounds without keyword match
+  let inferredVisualRule: CategoryRule | null = null;
+  if (!matchedRule && imageQualityOk && foregroundPx && shapeAspectRatio) {
+    if (shapeAspectRatio <= 0.62) {
+      inferredVisualRule =
+        PRODUCT_CATEGORY_RULES.find((r) => r.id === 'drinkware') ?? null;
+    } else if (shapeAspectRatio >= 1.42) {
+      inferredVisualRule =
+        PRODUCT_CATEGORY_RULES.find((r) => r.id === 'footwear') ?? null;
+    }
+  }
+
+  // 4. Match against existing saved products using token overlap or name containment
   const queryTokens = combinedText
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -997,27 +1344,36 @@ export function inferProductSuggestions(
   }
   const matchedSavedProduct = bestScore >= 2 ? bestSavedMatch : null;
 
-  // 3. Check if an actual printed packaging label has complete dimensions
+  // 5. Check if an actual printed packaging label has complete dimensions
   const parsed = parsePrintedBoxText(rawText);
   const hasPrintedDims =
     parsed.length !== null && parsed.width !== null && parsed.height !== null;
 
-  const category: ProductCategoryId = matchedRule?.id ?? 'general';
-  const categoryLabel = matchedRule?.label ?? 'Packaged Product';
+  const activeRule = matchedRule ?? inferredVisualRule;
+  const category: ProductCategoryId = activeRule?.id ?? 'general';
+  const categoryLabel =
+    matchedModel?.name ?? activeRule?.label ?? 'Visual Product Silhouette';
   const suggestedName =
     matchedSavedProduct?.name ??
-    (cleanedNameFromFile || (matchedRule ? matchedRule.label.split(' / ')[0] : ''));
+    matchedModel?.name ??
+    (cleanedNameFromFile ||
+      (activeRule ? activeRule.label.split(' / ')[0] : foregroundPx ? 'Packaged Product' : ''));
   const suggestedFragile =
     matchedSavedProduct?.fragile ??
-    (parsed.fragileHint || matchedRule?.fragile || false);
+    matchedModel?.fragile ??
+    (parsed.fragileHint || activeRule?.fragile || false);
   const suggestedKeepUpright =
-    matchedSavedProduct?.keepUpright ?? (matchedRule?.keepUpright ?? false);
+    matchedSavedProduct?.keepUpright ??
+    matchedModel?.keepUpright ??
+    (activeRule?.keepUpright ?? false);
 
   let dimensionStatus: DimensionSourceStatus = 'needs-confirmation';
+  let measurementMethod: ProductMeasurementMethod = 'needs-confirmation';
   let estimatedDimensions: ProductPhotoSuggestion['estimatedDimensions'] = null;
 
   if (matchedSavedProduct) {
     dimensionStatus = 'verified';
+    measurementMethod = 'saved-library';
     estimatedDimensions = {
       length: matchedSavedProduct.length,
       width: matchedSavedProduct.width,
@@ -1026,59 +1382,93 @@ export function inferProductSuggestions(
     };
   } else if (hasPrintedDims && parsed.length && parsed.width && parsed.height) {
     dimensionStatus = 'verified';
+    measurementMethod = 'printed-spec';
     estimatedDimensions = {
       length: parsed.length,
       width: parsed.width,
       height: parsed.height,
       unit: parsed.unit ?? 'cm',
     };
-  } else if (imageQualityOk && matchedRule) {
-    const catRef = CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === matchedRule.id);
-    if (catRef) {
-      dimensionStatus = 'estimated';
-      // Gently align primary/secondary face with observed 2D silhouette aspect ratio when reliable
-      let estL = catRef.sampleCm.length;
-      let estW = catRef.sampleCm.width;
-      const estH = catRef.sampleCm.height;
-      if (shapeAspectRatio && shapeAspectRatio > 0.3 && shapeAspectRatio < 3) {
-        if (shapeAspectRatio < 0.72) {
-          // Tall portrait silhouette (e.g., standing bottle / phone)
-          estL = catRef.sampleCm.length;
-          estW = Number(Math.max(4, Math.min(estL * 0.85, estL * shapeAspectRatio)).toFixed(1));
-        } else if (shapeAspectRatio > 1.35) {
-          // Wide landscape silhouette
-          estL = catRef.sampleCm.length;
-          estW = Number(Math.max(4, Math.min(estL * 0.9, estL / shapeAspectRatio)).toFixed(1));
-        }
+  } else if (matchedModel && imageQualityOk) {
+    dimensionStatus = 'verified';
+    measurementMethod = 'verified-model';
+    estimatedDimensions = {
+      length: matchedModel.lengthCm,
+      width: matchedModel.widthCm,
+      height: matchedModel.heightCm,
+      unit: 'cm',
+    };
+  } else if (imageQualityOk && calibrationDetected && foregroundPx) {
+    dimensionStatus = 'estimated';
+    measurementMethod = 'calibrated-reference';
+    const visA = Number((foregroundPx.width / calibrationDetected.pixelsPerCm).toFixed(1));
+    const visB = Number((foregroundPx.height / calibrationDetected.pixelsPerCm).toFixed(1));
+    const catRef = activeRule
+      ? CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === activeRule.id)
+      : undefined;
+    const estDepth = catRef ? catRef.sampleCm.height : Number(Math.max(3, Math.min(visA, visB) * 0.75).toFixed(1));
+    const sorted = [visA, visB, estDepth].sort((a, b) => b - a);
+    estimatedDimensions = {
+      length: sorted[0],
+      width: sorted[1],
+      height: sorted[2],
+      unit: 'cm',
+    };
+  } else if (imageQualityOk && (matchedRule || foregroundPx)) {
+    const catRef = activeRule
+      ? CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === activeRule.id)
+      : undefined;
+    let estL = catRef?.sampleCm.length ?? 18;
+    let estW = catRef?.sampleCm.width ?? 14;
+    const estH = catRef?.sampleCm.height ?? 9;
+    if (shapeAspectRatio && shapeAspectRatio > 0.25 && shapeAspectRatio < 3.5) {
+      if (shapeAspectRatio < 0.72) {
+        estW = Number(Math.max(4, Math.min(estL * 0.85, estL * shapeAspectRatio)).toFixed(1));
+      } else if (shapeAspectRatio > 1.35) {
+        estW = Number(Math.max(4, Math.min(estL * 0.9, estL / shapeAspectRatio)).toFixed(1));
+      } else if (!catRef) {
+        estW = Number(Math.max(6, estL / Math.max(1, shapeAspectRatio)).toFixed(1));
       }
-      estimatedDimensions = {
-        length: estL,
-        width: estW,
-        height: estH,
-        unit: 'cm',
-      };
     }
+    dimensionStatus = 'estimated';
+    measurementMethod = 'visual-silhouette';
+    estimatedDimensions = {
+      length: estL,
+      width: estW,
+      height: estH,
+      unit: 'cm',
+    };
   }
 
   const confidenceNote = matchedSavedProduct
     ? `Verified match: "${matchedSavedProduct.name}" (${matchedSavedProduct.length}×${matchedSavedProduct.width}×${matchedSavedProduct.height} ${matchedSavedProduct.dimensionUnit}) — reuse in 1 click without re-entering.`
     : hasPrintedDims
-      ? `Verified printed specification read from packaging label.`
-      : !imageQualityOk && qualityIssue
-        ? qualityIssue
-        : matchedRule
-          ? `Estimated ${categoryLabel} range from photo/label cues (${suggestedFragile ? 'fragile handling suggested' : 'standard handling'}).`
-          : 'Unrecognized item from a single photo. Enter dimensions below.';
+      ? 'Verified printed specification read from packaging label.'
+      : matchedModel
+        ? `Verified hardware spec matched: ${matchedModel.name} (${matchedModel.lengthCm}×${matchedModel.widthCm}×${matchedModel.heightCm} cm).`
+        : !imageQualityOk && qualityIssue
+          ? qualityIssue
+          : measurementMethod === 'calibrated-reference' && calibrationDetected
+            ? `Calibrated 2D axes using ${calibrationDetected.label} (${calibrationDetected.pixelsPerCm} px/cm). Depth axis estimated — confirm below.`
+            : activeRule
+              ? `Estimated ${categoryLabel} dimensions from visual silhouette & category cues (${suggestedFragile ? 'fragile handling suggested' : 'standard handling'}).`
+              : foregroundPx
+                ? `Estimated proportional size from detected foreground silhouette (${shapeAspectRatio ?? '?'}:1) — calibrate with a reference below.`
+                : 'Unrecognized item from a single photo. Enter dimensions below.';
 
   const dimensionsWarning = matchedSavedProduct
     ? 'Loaded verified dimensions from your saved library.'
     : hasPrintedDims
       ? `Printed dimensions (${parsed.length} × ${parsed.width} × ${parsed.height}${parsed.unit ? ` ${parsed.unit}` : ''}) read from label — please confirm before optimizing.`
-      : !imageQualityOk && qualityIssue
-        ? `${qualityIssue} Exact physical dimensions cannot be measured — enter dimensions manually.`
-        : matchedRule
-          ? 'Estimated category dimensions — exact physical dimensions cannot be measured from an ordinary single photo. Review and confirm before optimizing.'
-          : 'Exact physical dimensions cannot be measured from an ordinary uncalibrated photo. Enter L × W × H below or provide a clearer label photo.';
+      : matchedModel
+        ? `Manufacturer product specification loaded (${matchedModel.name}) — confirm if shipping inside an outer retail box.`
+        : !imageQualityOk && qualityIssue
+          ? `${qualityIssue} Exact physical dimensions cannot be measured — enter dimensions manually.`
+          : measurementMethod === 'calibrated-reference'
+            ? 'Two visible axes were calibrated from the reference sheet; depth (3rd axis) cannot be observed from a single front view—confirm depth before optimizing.'
+            : matchedRule || foregroundPx
+              ? 'Estimated category/silhouette dimensions — exact physical dimensions cannot be measured from an ordinary single photo without a scale card or depth view. Calibrate or confirm below.'
+              : 'Exact physical dimensions cannot be measured from an ordinary uncalibrated photo. Enter L × W × H below or provide a clearer label photo.';
 
   return {
     category,
@@ -1087,7 +1477,10 @@ export function inferProductSuggestions(
     suggestedFragile,
     suggestedKeepUpright,
     dimensionStatus,
+    measurementMethod,
     estimatedDimensions,
+    foregroundPx,
+    calibrationDetected,
     shapeAspectRatio,
     imageQualityOk,
     qualityIssue,
@@ -1100,7 +1493,7 @@ export function inferProductSuggestions(
 }
 
 /**
- * Validates, compresses, scans foreground silhouette / quality / printed labels locally, and
+ * Validates, compresses, scans foreground silhouette / calibration sheet / quality / printed labels locally, and
  * populates verified or clearly-labeled estimated product dimensions without inventing fake scale.
  */
 export async function analyzeProductPhoto(
@@ -1156,12 +1549,6 @@ export async function analyzeProductPhoto(
     }
   }
 
-  const suggestions = inferProductSuggestions(ocrRawText, file.name || '', savedProducts, cues.aspectHint, {
-    shapeAspectRatio: cues.shapeAspectRatio,
-    imageQualityOk: cues.imageQualityOk,
-    qualityIssue: cues.qualityIssue,
-  });
-
   const imageValidation = classifyProductImageContent(cues, ocrRawText);
   if (!imageValidation.valid) {
     return {
@@ -1171,7 +1558,10 @@ export async function analyzeProductPhoto(
       suggestedFragile: false,
       suggestedKeepUpright: false,
       dimensionStatus: 'needs-confirmation',
+      measurementMethod: 'needs-confirmation',
       estimatedDimensions: null,
+      foregroundPx: null,
+      calibrationDetected: null,
       shapeAspectRatio: null,
       imageQualityOk: cues.imageQualityOk,
       qualityIssue: cues.qualityIssue,
@@ -1185,6 +1575,14 @@ export async function analyzeProductPhoto(
       ocrRawText,
     };
   }
+
+  const suggestions = inferProductSuggestions(ocrRawText, file.name || '', savedProducts, cues.aspectHint, {
+    shapeAspectRatio: cues.shapeAspectRatio,
+    foregroundPx: cues.foregroundPx,
+    calibrationDetected: cues.calibrationDetected,
+    imageQualityOk: cues.imageQualityOk,
+    qualityIssue: cues.qualityIssue,
+  });
 
   return {
     ...suggestions,

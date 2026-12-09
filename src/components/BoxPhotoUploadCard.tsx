@@ -17,8 +17,13 @@ import {
   MaterialType,
   PackagingCondition,
 } from '../types/packaging';
-import { MATERIAL_PRESETS, toMm } from '../engine/units';
-import { analyzeBoxPhoto, buildAnalysisMessages, parsePrintedBoxText } from '../engine/boxPhotoAnalyzer';
+import { MATERIAL_PRESETS, fromMm, toMm } from '../engine/units';
+import {
+  analyzeBoxPhoto,
+  buildAnalysisMessages,
+  calibrate2DFromReference,
+  parsePrintedBoxText,
+} from '../engine/boxPhotoAnalyzer';
 import { SECURITY_LIMITS, sanitizeText } from '../security/sanitize';
 
 interface BoxPhotoUploadCardProps {
@@ -72,6 +77,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   );
   const [analysis, setAnalysis] = useState<BoxPhotoAnalysisResult | null>(null);
   const [stampInput, setStampInput] = useState('');
+  const [boxCalAxis, setBoxCalAxis] = useState<'width' | 'height'>('width');
+  const [boxCalKnownCm, setBoxCalKnownCm] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -98,6 +105,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     onBoxValidationChange?.(Boolean(nextPhoto && initialBox?.hasPhoto), false);
     setAnalysis(null);
     setStampInput('');
+    setBoxCalKnownCm('');
     setErrorMsg(null);
   }, [initialBox, initialPhotoUrl, defaultUnit]);
 
@@ -144,8 +152,25 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       if (result.ocrRawText) {
         setStampInput(result.ocrRawText);
       }
-      // Only fill fields detected directly from printed stamps on the box
+      // Only fill fields detected directly from printed stamps on the box first
       applyParsedStamp(result.parsed, false);
+
+      // Populate estimated internal box dimensions automatically when OCR/calibration/geometry provides evidence
+      if (result.estimatedInternalDims) {
+        const idims = result.estimatedInternalDims;
+        setLength(String(idims.length));
+        setWidth(String(idims.width));
+        setHeight(String(idims.height));
+        setUnit(idims.unit);
+        setDimensionBasis('internal');
+        if (!name.trim()) {
+          setName(
+            result.structureState === 'open'
+              ? `Open Cardboard Box (${idims.length}×${idims.width}×${idims.height} ${idims.unit})`
+              : `Cardboard Box (${idims.length}×${idims.width}×${idims.height} ${idims.unit})`
+          );
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to analyze this image.';
       setErrorMsg(msg);
@@ -191,6 +216,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     onBoxValidationChange?.(false, false);
     setAnalysis(null);
     setStampInput('');
+    setBoxCalKnownCm('');
     setErrorMsg(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (cameraInputRef.current) cameraInputRef.current.value = '';
@@ -260,12 +286,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const missingLength = !length || parseFloat(length) <= 0;
   const missingWidth = !width || parseFloat(width) <= 0;
   const missingHeight = !height || parseFloat(height) <= 0;
-  const detectedBadge = (val: number | null) =>
-    analysis && val !== null ? (
-      <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>
-    ) : analysis ? (
-      <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs confirmation</span>
-    ) : null;
+  const detectedBadge = (val: number | null, fieldValue: string) => {
+    if (!analysis) return null;
+    if (val !== null && analysis.measurementMethod === 'printed-internal') {
+      return <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>;
+    }
+    if (analysis.dimensionStatus === 'estimated' && fieldValue && parseFloat(fieldValue) > 0) {
+      return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
+    }
+    return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs confirmation</span>;
+  };
 
   return (
     <form onSubmit={handleConfirmSave} className="space-y-4">
@@ -437,28 +467,79 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           </div>
 
           {!isRejectedPhoto && (
-          <div className="pt-2 border-t border-[var(--border-default)] flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">
-            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
-              <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-              <span>Box stamp text (optional):</span>
-            </div>
-            <div className="flex flex-1 gap-1.5">
-              <input
-                type="text"
-                maxLength={120}
-                value={stampInput}
-                onChange={(e) => setStampInput(e.target.value)}
-                placeholder='e.g., "30 x 20 x 15 cm"'
-                className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleApplyManualStamp}
-                disabled={!stampInput.trim()}
-                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
-              >
-                Extract
-              </button>
+          <div className="space-y-2 pt-2 border-t border-[var(--border-default)]">
+            {analysis?.foregroundPx && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-[var(--text-secondary)]">Calibrate outer {boxCalAxis}:</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={boxCalKnownCm}
+                  onChange={(e) => setBoxCalKnownCm(e.target.value)}
+                  placeholder="cm"
+                  aria-label="Known outer box dimension in cm"
+                  className="w-16 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-xs"
+                />
+                <select
+                  aria-label="Box calibration axis"
+                  value={boxCalAxis}
+                  onChange={(e) => setBoxCalAxis(e.target.value as 'width' | 'height')}
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
+                >
+                  <option value="width">Width</option>
+                  <option value="height">Height</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!analysis?.foregroundPx) return;
+                    const known = parseFloat(boxCalKnownCm);
+                    const cal = calibrate2DFromReference(
+                      known,
+                      analysis.foregroundPx.width,
+                      analysis.foregroundPx.height,
+                      boxCalAxis
+                    );
+                    if (!cal) return;
+                    const wallDeductionMm = (initialBox?.wallThicknessMm ?? MATERIAL_PRESETS[materialType].defaultWallThicknessMm) * 2;
+                    const wallInUnit = Number(fromMm(wallDeductionMm, unit).toFixed(2));
+                    const factor = unit === 'in' ? 1 / 2.54 : unit === 'mm' ? 10 : 1;
+                    const intL = Math.max(1, Number((cal.visibleLengthCm * factor - wallInUnit).toFixed(1)));
+                    const intH = Math.max(1, Number((cal.visibleHeightCm * factor - wallInUnit).toFixed(1)));
+                    setLength(String(intL));
+                    setHeight(String(intH));
+                    setDimensionBasis('internal');
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold border border-[var(--border-sage)] cursor-pointer"
+                >
+                  Calibrate Inside Size
+                </button>
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">
+              <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
+                <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                <span>Box stamp text (optional):</span>
+              </div>
+              <div className="flex flex-1 gap-1.5">
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={stampInput}
+                  onChange={(e) => setStampInput(e.target.value)}
+                  placeholder='e.g., "30 x 20 x 15 cm"'
+                  className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyManualStamp}
+                  disabled={!stampInput.trim()}
+                  className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
+                >
+                  Extract
+                </button>
+              </div>
             </div>
           </div>
           )}
@@ -495,7 +576,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Length {detectedBadge(analysis?.parsed.length ?? null)}
+                Box Length {detectedBadge(analysis?.parsed.length ?? null, length)}
               </label>
               <input
                 type="number"
@@ -514,7 +595,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Width {detectedBadge(analysis?.parsed.width ?? null)}
+                Box Width {detectedBadge(analysis?.parsed.width ?? null, width)}
               </label>
               <input
                 type="number"
@@ -533,7 +614,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Height {detectedBadge(analysis?.parsed.height ?? null)}
+                Box Height {detectedBadge(analysis?.parsed.height ?? null, height)}
               </label>
               <input
                 type="number"
