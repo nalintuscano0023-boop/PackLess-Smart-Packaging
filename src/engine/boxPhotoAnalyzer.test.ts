@@ -8,6 +8,7 @@ import {
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
   inferProductSuggestions,
+  measureCalibratedDualView,
   parsePrintedBoxText,
   validatePhotoFile,
 } from './boxPhotoAnalyzer';
@@ -300,50 +301,69 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(retailBoxHint.printedDims?.unit).toBe('cm');
   });
 
-  it('distinguishes verified specs, category estimates, poor-quality rejections, and unrecognised items honestly', () => {
-    // Bottle, Shoe, and Smartphone photo cues -> category estimates marked estimated with honest warnings
+  it('enforces strict Verified/Estimated/Insufficient-data rules and never invents uncalibrated dimensions', () => {
+    // Uncalibrated category keyword photos detect category safely WITHOUT substituting typical cm guesses
     const bottleHint = inferProductSuggestions('', 'stainless_water_bottle.jpg', [], null, {
       shapeAspectRatio: 0.35,
       imageQualityOk: true,
     });
     expect(bottleHint.category).toBe('drinkware');
-    expect(bottleHint.dimensionStatus).toBe('estimated');
-    expect(bottleHint.estimatedDimensions).not.toBeNull();
-    expect(bottleHint.dimensionsWarning).toContain('cannot be measured');
+    expect(bottleHint.dimensionStatus).toBe('insufficient-data');
+    expect(bottleHint.estimatedDimensions).toBeNull();
+    expect(bottleHint.dimensionsWarning).toContain('Insufficient data');
 
-    const shoeHint2 = inferProductSuggestions('', 'running_sneakers_front.png', [], null, {
-      shapeAspectRatio: 1.6,
-      imageQualityOk: true,
-    });
-    expect(shoeHint2.category).toBe('footwear');
-    expect(shoeHint2.dimensionStatus).toBe('estimated');
-    expect(shoeHint2.estimatedDimensions).not.toBeNull();
-
-    const phoneHint = inferProductSuggestions('', 'smartphone_front.jpg', [], null, {
-      shapeAspectRatio: 0.52,
-      imageQualityOk: true,
-    });
-    expect(phoneHint.category).toBe('electronics');
-    expect(phoneHint.dimensionStatus).toBe('estimated');
-    expect(phoneHint.estimatedDimensions).not.toBeNull();
-
-    // Poor quality / dark photo -> blocks fabricated estimates even with category keyword
+    // Poor quality / dark photo -> insufficient-data, zero dimensions fabricated
     const darkHint = inferProductSuggestions('', 'water_bottle.jpg', [], null, {
       shapeAspectRatio: 0.4,
       imageQualityOk: false,
       qualityIssue: 'Photo is too dark—retake in brighter lighting for better inspection.',
     });
-    expect(darkHint.dimensionStatus).toBe('needs-confirmation');
+    expect(darkHint.dimensionStatus).toBe('insufficient-data');
     expect(darkHint.estimatedDimensions).toBeNull();
 
-    // Unrecognised arbitrary photo -> never invents dimensions
+    // Unrecognised arbitrary photo -> insufficient-data, zero dimensions fabricated
     const unknownHint = inferProductSuggestions('', 'IMG_4021.jpg', [], null, {
       shapeAspectRatio: 1.1,
       imageQualityOk: true,
     });
     expect(unknownHint.category).toBe('general');
-    expect(unknownHint.dimensionStatus).toBe('needs-confirmation');
+    expect(unknownHint.dimensionStatus).toBe('insufficient-data');
     expect(unknownHint.estimatedDimensions).toBeNull();
+
+    // Calibrated single-view photo -> populates ONLY the 2 visible calibrated axes as Estimated (never guesses 3rd depth)
+    const singleCalProduct = inferProductSuggestions('', 'IMG_4021.jpg', [], null, {
+      shapeAspectRatio: 0.5,
+      foregroundPx: { width: 100, height: 200 },
+      calibrationDetected: { label: 'ID Card', pixelsPerCm: 10 },
+      imageQualityOk: true,
+    });
+    expect(singleCalProduct.dimensionStatus).toBe('estimated');
+    expect(singleCalProduct.measurementMethod).toBe('calibrated-single-view');
+    expect(singleCalProduct.estimatedDimensions).toBeNull();
+    expect(singleCalProduct.calibratedPartialAxes).toEqual({
+      lengthCm: 20,
+      heightCm: 10,
+      depthCm: null,
+      pixelsPerCm: 10,
+      sourceLabel: 'ID Card',
+    });
+
+    // Dual-view calibrated photo (Front + Side depth) -> Verified full 3D measurement
+    const dualCalProduct = inferProductSuggestions('', 'IMG_4021.jpg', [], null, {
+      shapeAspectRatio: 0.5,
+      foregroundPx: { width: 100, height: 200 },
+      calibrationDetected: { label: 'ID Card', pixelsPerCm: 10 },
+      sideDepthCm: 8.5,
+      imageQualityOk: true,
+    });
+    expect(dualCalProduct.dimensionStatus).toBe('verified');
+    expect(dualCalProduct.measurementMethod).toBe('calibrated-dual-view');
+    expect(dualCalProduct.estimatedDimensions).toEqual({
+      length: 20,
+      width: 10,
+      height: 8.5,
+      unit: 'cm',
+    });
 
     // Single-reference 2D aspect scaling calculates only the visible orthogonal axis cleanly
     expect(estimateOrthogonalFromReference(20, 0.5, 'height')).toBe(10);
@@ -531,27 +551,59 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(verifiedBox.dimensionStatus).toBe('verified');
     expect(verifiedBox.estimatedInternalDims?.wallDeductionMm).toBe(0);
 
-    // 3. Auto-detected calibration sheet computes real 2D outer -> internal box dims
-    const calBox = estimateBoxDimensionsFromAnalysis(
+    // 3. Calibrated single-view box: measures ONLY 2 visible calibrated axes minus wall thickness; depth remains null
+    const calBoxSingle = estimateBoxDimensionsFromAnalysis(
       {
         imageQualityOk: true,
         cardboardToneDetected: true,
         boxShapeDetected: true,
         structureState: 'open',
-        shapeAspectRatio: 1.5,
+        shapeAspectRatio: 2.0,
         foregroundPx: { width: 300, height: 150 },
         calibrationDetected: { label: 'ID / Credit Card (8.56 × 5.40 cm)', pixelsPerCm: 10 },
         darkCavityRatio: 0.28,
       },
       parsePrintedBoxText('')
     );
-    expect(calBox.measurementMethod).toBe('calibrated-geometry');
-    expect(calBox.dimensionStatus).toBe('estimated');
-    expect(calBox.estimatedInternalDims?.length).toBe(29.4);
-    expect(calBox.estimatedInternalDims?.height).toBe(14.4);
+    expect(calBoxSingle.measurementMethod).toBe('calibrated-single-view');
+    expect(calBoxSingle.dimensionStatus).toBe('estimated');
+    expect(calBoxSingle.estimatedInternalDims).toBeNull();
+    expect(calBoxSingle.calibratedPartialAxes).toEqual({
+      lengthCm: 29.4,
+      heightCm: 14.4,
+      depthCm: null,
+      pixelsPerCm: 10,
+      wallDeductionMm: 6,
+      sourceLabel: 'ID / Credit Card (8.56 × 5.40 cm)',
+    });
 
-    // 4. Uncalibrated valid box geometry automatically populates internal L/W/H estimate (never blank)
-    const geomBox = estimateBoxDimensionsFromAnalysis(
+    // 4. Calibrated dual-view box (Front + Side depth) -> computes all 3 internal dims minus walls
+    const calBoxDual = estimateBoxDimensionsFromAnalysis(
+      {
+        imageQualityOk: true,
+        cardboardToneDetected: true,
+        boxShapeDetected: true,
+        structureState: 'open',
+        shapeAspectRatio: 2.0,
+        foregroundPx: { width: 300, height: 150 },
+        calibrationDetected: { label: 'ID / Credit Card (8.56 × 5.40 cm)', pixelsPerCm: 10 },
+        darkCavityRatio: 0.28,
+      },
+      parsePrintedBoxText(''),
+      { sideDepthCm: 20 }
+    );
+    expect(calBoxDual.measurementMethod).toBe('calibrated-dual-view');
+    expect(calBoxDual.dimensionStatus).toBe('verified');
+    expect(calBoxDual.estimatedInternalDims).toEqual({
+      length: 29.4,
+      width: 19.4,
+      height: 14.4,
+      unit: 'cm',
+      wallDeductionMm: 6,
+    });
+
+    // 5. Uncalibrated single box photo -> Insufficient data (never substitutes 30x20x15 guesses)
+    const uncalibratedBox = estimateBoxDimensionsFromAnalysis(
       {
         imageQualityOk: true,
         cardboardToneDetected: true,
@@ -564,14 +616,25 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       },
       parsePrintedBoxText('')
     );
-    expect(geomBox.measurementMethod).toBe('visual-geometry-estimate');
-    expect(geomBox.dimensionStatus).toBe('estimated');
-    expect(geomBox.estimatedInternalDims).not.toBeNull();
-    expect(geomBox.estimatedInternalDims!.length).toBeGreaterThan(0);
-    expect(geomBox.estimatedInternalDims!.width).toBeGreaterThan(0);
-    expect(geomBox.estimatedInternalDims!.height).toBeGreaterThan(0);
+    expect(uncalibratedBox.measurementMethod).toBe('insufficient-data');
+    expect(uncalibratedBox.dimensionStatus).toBe('insufficient-data');
+    expect(uncalibratedBox.estimatedInternalDims).toBeNull();
 
-    // 5. Pixel calibration helper computes exact cm from known physical edge
+    // 6. Dual-view calibrated pixel math & accuracy verification
+    const dual3d = measureCalibratedDualView(
+      { width: 240, height: 160 },
+      10,
+      { width: 120, height: 160 },
+      10
+    );
+    expect(dual3d).toEqual({
+      lengthCm: 24,
+      widthCm: 16,
+      heightCm: 12,
+      pixelsPerCm: 10,
+    });
+
+    // 7. Pixel calibration helper computes exact cm from known physical edge
     const cal2d = calibrate2DFromReference(20, 200, 400, 'height');
     expect(cal2d).toEqual({
       visibleLengthCm: 10,
@@ -579,7 +642,7 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       pixelsPerCm: 20,
     });
 
-    // 6. Verified hardware spec matching vs calibrated product vs generic unlabelled visual silhouette
+    // 8. Verified hardware spec matching vs generic unlabelled uncalibrated photo
     const iphoneHint = inferProductSuggestions('iPhone 15 Pro', 'IMG_202.jpg', [], null, {
       shapeAspectRatio: 0.48,
       foregroundPx: { width: 96, height: 200 },
@@ -589,14 +652,13 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(iphoneHint.measurementMethod).toBe('verified-model');
     expect(iphoneHint.estimatedDimensions?.length).toBeGreaterThan(14);
 
-    const visualGenericHint = inferProductSuggestions('', 'IMG_9911.jpg', [], 'Tall vertical silhouette', {
+    const uncalibratedGeneric = inferProductSuggestions('', 'IMG_9911.jpg', [], 'Tall vertical silhouette', {
       shapeAspectRatio: 0.45,
       foregroundPx: { width: 90, height: 200 },
       imageQualityOk: true,
     });
-    expect(visualGenericHint.dimensionStatus).toBe('estimated');
-    expect(visualGenericHint.measurementMethod).toBe('visual-silhouette');
-    expect(visualGenericHint.estimatedDimensions).not.toBeNull();
-    expect(visualGenericHint.dimensionsWarning).toContain('cannot be measured');
+    expect(uncalibratedGeneric.dimensionStatus).toBe('insufficient-data');
+    expect(uncalibratedGeneric.measurementMethod).toBe('insufficient-data');
+    expect(uncalibratedGeneric.estimatedDimensions).toBeNull();
   });
 });

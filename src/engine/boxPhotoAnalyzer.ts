@@ -12,10 +12,7 @@ import {
   ProductPhotoSuggestion,
   SavedProduct,
 } from '../types/packaging';
-import {
-  CATEGORY_DIMENSION_ESTIMATES,
-  MATERIAL_PRESETS_SAFE_DEFAULTS,
-} from '../data/presets';
+import { MATERIAL_PRESETS_SAFE_DEFAULTS } from '../data/presets';
 import { SECURITY_LIMITS, sanitizePhotoDataUrl, sanitizeText } from '../security/sanitize';
 import { fromMm, toMm } from './units';
 
@@ -808,9 +805,119 @@ export function calibrate2DFromReference(
   };
 }
 
+export function measureCalibratedDualView(
+  frontFgPx: { width: number; height: number },
+  frontPixelsPerCm: number,
+  sideFgPx: { width: number; height: number },
+  sidePixelsPerCm?: number | null
+): {
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  pixelsPerCm: number;
+} | null {
+  if (
+    frontFgPx.width <= 0 ||
+    frontFgPx.height <= 0 ||
+    sideFgPx.width <= 0 ||
+    sideFgPx.height <= 0 ||
+    !Number.isFinite(frontPixelsPerCm) ||
+    frontPixelsPerCm <= 0
+  ) {
+    return null;
+  }
+
+  const visWidthCm = frontFgPx.width / frontPixelsPerCm;
+  const visHeightCm = frontFgPx.height / frontPixelsPerCm;
+  const effectiveSidePxPerCm =
+    sidePixelsPerCm && Number.isFinite(sidePixelsPerCm) && sidePixelsPerCm > 0
+      ? sidePixelsPerCm
+      : sideFgPx.height / visHeightCm;
+  if (!Number.isFinite(effectiveSidePxPerCm) || effectiveSidePxPerCm <= 0) {
+    return null;
+  }
+
+  const depthCm = sideFgPx.width / effectiveSidePxPerCm;
+  const sorted = [visWidthCm, visHeightCm, depthCm]
+    .map((v) => Number(v.toFixed(1)))
+    .sort((a, b) => b - a);
+  if (sorted.some((v) => !Number.isFinite(v) || v <= 0)) return null;
+
+  return {
+    lengthCm: sorted[0],
+    widthCm: sorted[1],
+    heightCm: sorted[2],
+    pixelsPerCm: Number(frontPixelsPerCm.toFixed(2)),
+  };
+}
+
+/**
+ * Analyses a secondary orthogonal (side/top) photo to recover calibrated 3rd-axis depth.
+ */
+export async function analyzeSideDepthPhoto(
+  sideFile: File,
+  frontFgPx: { width: number; height: number },
+  frontPixelsPerCm: number
+): Promise<{
+  depthCm: number;
+  dimensionsCm: { lengthCm: number; widthCm: number; heightCm: number };
+  previewDataUrl: string;
+  pixelsPerCm: number;
+}> {
+  const validation = validatePhotoFile(sideFile);
+  if (!validation.valid) {
+    throw new Error(validation.error ?? 'Invalid side view photo.');
+  }
+  const headerBuf = await sideFile.slice(0, 16).arrayBuffer();
+  if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
+    throw new Error('The side photo does not look like a valid JPG, PNG, or WebP image.');
+  }
+  const img = await decodeImageFile(sideFile);
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (srcW < 10 || srcH < 10) {
+    throw new Error('Side photo resolution is too small.');
+  }
+  const maxEdge = 640;
+  const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas image processing unavailable.');
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
+  if (!cues.imageQualityOk || !cues.foregroundPx) {
+    throw new Error(cues.qualityIssue ?? 'Could not isolate object boundaries in the side view.');
+  }
+
+  const dual = measureCalibratedDualView(
+    frontFgPx,
+    frontPixelsPerCm,
+    cues.foregroundPx,
+    cues.calibrationDetected?.pixelsPerCm ?? null
+  );
+  if (!dual) {
+    throw new Error('Could not compute 3rd-axis depth from the side view.');
+  }
+
+  const sidePxCm = cues.calibrationDetected?.pixelsPerCm ?? (cues.foregroundPx.height / (frontFgPx.height / frontPixelsPerCm));
+  const depthCm = Number((cues.foregroundPx.width / sidePxCm).toFixed(1));
+  return {
+    depthCm,
+    dimensionsCm: { lengthCm: dual.lengthCm, widthCm: dual.widthCm, heightCm: dual.heightCm },
+    previewDataUrl: encodeCompressedPhoto(canvas),
+    pixelsPerCm: Number(sidePxCm.toFixed(2)),
+  };
+}
+
 /**
  * Estimates internal box dimensions (never confusing external box measurements with usable internal space)
- * using OCR stamps, detected reference calibration, or visual cardboard geometry proportions.
+ * strictly from verified OCR stamps or calibrated physical measurements. Never fabricates dimensions from
+ * uncalibrated pixel proportions.
  */
 export function estimateBoxDimensionsFromAnalysis(
   cues: Pick<
@@ -824,14 +931,22 @@ export function estimateBoxDimensionsFromAnalysis(
     | 'calibrationDetected'
     | 'darkCavityRatio'
   >,
-  parsed: ParsedBoxStamp
+  parsed: ParsedBoxStamp,
+  options: { sideDepthCm?: number | null; knownPixelsPerCm?: number | null; sourceLabel?: string } = {}
 ): {
   measurementMethod: BoxMeasurementMethod;
   dimensionStatus: DimensionSourceStatus;
   estimatedInternalDims: BoxPhotoAnalysisResult['estimatedInternalDims'];
+  calibratedPartialAxes: BoxPhotoAnalysisResult['calibratedPartialAxes'];
 } {
   const wallMm = getWallThicknessMm(parsed.materialHint);
   const wallDeductionMm = wallMm * 2;
+  const activePxCm =
+    options.knownPixelsPerCm && options.knownPixelsPerCm > 0
+      ? options.knownPixelsPerCm
+      : cues.calibrationDetected?.pixelsPerCm ?? null;
+  const activeSourceLabel =
+    options.sourceLabel ?? cues.calibrationDetected?.label ?? 'Reference Calibration';
 
   // 1. Complete printed dimensions found via OCR
   if (parsed.length !== null && parsed.width !== null && parsed.height !== null) {
@@ -850,6 +965,7 @@ export function estimateBoxDimensionsFromAnalysis(
           unit,
           wallDeductionMm,
         },
+        calibratedPartialAxes: null,
       };
     }
 
@@ -863,75 +979,64 @@ export function estimateBoxDimensionsFromAnalysis(
         unit,
         wallDeductionMm: 0,
       },
+      calibratedPartialAxes: null,
     };
   }
 
-  // 2. Detected white calibration sheet on surface -> calibrated external minus walls -> internal
-  if (cues.imageQualityOk && cues.calibrationDetected && cues.foregroundPx) {
-    const pxCm = cues.calibrationDetected.pixelsPerCm;
-    const extSpanA = cues.foregroundPx.width / pxCm;
-    const extSpanB = cues.foregroundPx.height / pxCm;
-    const extL = Math.max(extSpanA, extSpanB);
-    const extH = Math.min(extSpanA, extSpanB);
-    const depthRatio = cues.structureState === 'open' ? 0.68 : 0.62;
-    const extW = Math.max(6, extL * depthRatio);
+  // 2. Calibrated reference (detected card/sheet or user calibration) -> real 2D + optional side depth -> internal
+  if (cues.imageQualityOk && activePxCm && cues.foregroundPx) {
+    const extSpanA = cues.foregroundPx.width / activePxCm;
+    const extSpanB = cues.foregroundPx.height / activePxCm;
     const wallCm = wallDeductionMm / 10;
+    const intA = Number(Math.max(1, extSpanA - wallCm).toFixed(1));
+    const intB = Number(Math.max(1, extSpanB - wallCm).toFixed(1));
 
+    if (options.sideDepthCm && Number.isFinite(options.sideDepthCm) && options.sideDepthCm > 0) {
+      const intDepth = Number(Math.max(1, options.sideDepthCm - wallCm).toFixed(1));
+      const sorted = [intA, intB, intDepth].sort((a, b) => b - a);
+      return {
+        measurementMethod: 'calibrated-dual-view',
+        dimensionStatus: 'verified',
+        estimatedInternalDims: {
+          length: sorted[0],
+          width: sorted[1],
+          height: sorted[2],
+          unit: 'cm',
+          wallDeductionMm,
+        },
+        calibratedPartialAxes: {
+          lengthCm: sorted[0],
+          heightCm: sorted[2],
+          depthCm: sorted[1],
+          pixelsPerCm: Number(activePxCm.toFixed(2)),
+          wallDeductionMm,
+          sourceLabel: activeSourceLabel,
+        },
+      };
+    }
+
+    // Single calibrated view: ONLY report the 2 visible calibrated axes; never invent depth!
     return {
-      measurementMethod: 'calibrated-geometry',
+      measurementMethod: 'calibrated-single-view',
       dimensionStatus: 'estimated',
-      estimatedInternalDims: {
-        length: Number(Math.max(4, extL - wallCm).toFixed(1)),
-        width: Number(Math.max(4, extW - wallCm).toFixed(1)),
-        height: Number(Math.max(3, extH - wallCm).toFixed(1)),
-        unit: 'cm',
+      estimatedInternalDims: null,
+      calibratedPartialAxes: {
+        lengthCm: Math.max(intA, intB),
+        heightCm: Math.min(intA, intB),
+        depthCm: null,
+        pixelsPerCm: Number(activePxCm.toFixed(2)),
         wallDeductionMm,
+        sourceLabel: activeSourceLabel,
       },
     };
   }
 
-  // 3. Visual cardboard box geometry proportion estimate (never empty when valid carton geometry exists)
-  if (
-    cues.imageQualityOk &&
-    cues.cardboardToneDetected &&
-    cues.boxShapeDetected &&
-    cues.shapeAspectRatio &&
-    cues.foregroundPx
-  ) {
-    const ratio = cues.shapeAspectRatio;
-    const isFlatProfile = ratio > 1.55 && cues.structureState === 'closed';
-    const isTallCarton = ratio < 0.85;
-    const extL = isFlatProfile ? 32 : isTallCarton ? 24 : 30;
-    const extH = isFlatProfile
-      ? Math.max(8, Number((extL / ratio).toFixed(1)))
-      : isTallCarton
-        ? Math.min(34, Number((extL / Math.max(0.5, ratio)).toFixed(1)))
-        : Math.max(11, Number((extL / Math.max(1.05, ratio)).toFixed(1)));
-    const extW = isFlatProfile
-      ? 22
-      : cues.structureState === 'open'
-        ? Number((extL * 0.68).toFixed(1))
-        : Number((extL * 0.65).toFixed(1));
-    const wallCm = wallDeductionMm / 10;
-
-    const sortedExt = [extL, extW, extH].sort((a, b) => b - a);
-    return {
-      measurementMethod: 'visual-geometry-estimate',
-      dimensionStatus: 'estimated',
-      estimatedInternalDims: {
-        length: Number(Math.max(5, sortedExt[0] - wallCm).toFixed(1)),
-        width: Number(Math.max(5, sortedExt[1] - wallCm).toFixed(1)),
-        height: Number(Math.max(3, sortedExt[2] - wallCm).toFixed(1)),
-        unit: 'cm',
-        wallDeductionMm,
-      },
-    };
-  }
-
+  // 3. Uncalibrated ordinary photo with no OCR stamp and no reference marker -> insufficient data
   return {
-    measurementMethod: 'needs-confirmation',
-    dimensionStatus: 'needs-confirmation',
+    measurementMethod: 'insufficient-data',
+    dimensionStatus: 'insufficient-data',
     estimatedInternalDims: null,
+    calibratedPartialAxes: null,
   };
 }
 
@@ -1000,13 +1105,14 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   if (!imageValidation.valid) {
     return {
       status: 'needs-confirmation',
-      dimensionStatus: 'needs-confirmation',
-      measurementMethod: 'needs-confirmation',
+      dimensionStatus: 'insufficient-data',
+      measurementMethod: 'insufficient-data',
       structureState: cues.structureState,
       shapeAspectRatio: cues.shapeAspectRatio,
       foregroundPx: null,
       calibrationDetected: null,
       estimatedInternalDims: null,
+      calibratedPartialAxes: null,
       imageQualityOk: cues.imageQualityOk,
       qualityIssue: cues.qualityIssue ?? null,
       imageValidation,
@@ -1054,17 +1160,17 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     const idims = boxEstimate.estimatedInternalDims;
     summaryMessage = `Printed outside size converted to estimated internal space (${idims.length} × ${idims.width} × ${idims.height} ${idims.unit}, −${idims.wallDeductionMm} mm wall thickness).`;
     cautionMessage =
-      'Converted external stamp to usable inside dimensions automatically. Confirm wall strength & real inside space below.';
-  } else if (boxEstimate.measurementMethod === 'calibrated-geometry' && boxEstimate.estimatedInternalDims && cues.calibrationDetected) {
-    const idims = boxEstimate.estimatedInternalDims;
-    summaryMessage = `Calibrated via ${cues.calibrationDetected.label}: estimated inside ${idims.length} × ${idims.width} × ${idims.height} cm (−${idims.wallDeductionMm} mm walls).`;
+      'Estimated internal size using standard corrugated wall thickness—confirm actual wall thickness & inside clearance.';
+  } else if (boxEstimate.measurementMethod === 'calibrated-single-view' && boxEstimate.calibratedPartialAxes) {
+    const cp = boxEstimate.calibratedPartialAxes;
+    summaryMessage = `Calibrated (${cp.sourceLabel}, ${cp.pixelsPerCm} px/cm): measured inside axes ${cp.lengthCm} × ${cp.heightCm} cm (−${cp.wallDeductionMm} mm walls); depth missing.`;
     cautionMessage =
-      'Two visible outer axes measured from calibration sheet minus cardboard walls; depth axis cannot be measured from a single front view — confirm inside depth below.';
-  } else if (boxEstimate.measurementMethod === 'visual-geometry-estimate' && boxEstimate.estimatedInternalDims) {
-    const idims = boxEstimate.estimatedInternalDims;
-    summaryMessage = `Estimated internal box space (${idims.length} × ${idims.width} × ${idims.height} cm after −${idims.wallDeductionMm} mm wall allowance) from cardboard geometry.`;
+      'One photo cannot reveal 3D depth. Upload a Side/Top View photo with the same reference card or enter inside depth manually.';
+  } else if (boxEstimate.dimensionStatus === 'insufficient-data') {
+    summaryMessage =
+      'Insufficient data: box detected, but no scale reference or printed dimensions found.';
     cautionMessage =
-      'Uncalibrated proportion estimate only — ordinary photos cannot measure physical box size or hidden depth accurately. Use "Calibrate Scale" below with a known box edge or confirm inside measurements.';
+      'Real centimetres cannot be measured from an uncalibrated single photo. Include an ID card/A4 sheet beside the box + side view, extract printed label text, or measure inside dimensions manually.';
   }
 
   return {
@@ -1076,6 +1182,7 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     foregroundPx: cues.foregroundPx,
     calibrationDetected: cues.calibrationDetected,
     estimatedInternalDims: boxEstimate.estimatedInternalDims,
+    calibratedPartialAxes: boxEstimate.calibratedPartialAxes,
     imageQualityOk: cues.imageQualityOk,
     qualityIssue: cues.qualityIssue ?? null,
     imageValidation,
@@ -1277,6 +1384,9 @@ export function inferProductSuggestions(
     shapeAspectRatio?: number | null;
     foregroundPx?: { width: number; height: number } | null;
     calibrationDetected?: { label: string; pixelsPerCm: number } | null;
+    knownPixelsPerCm?: number | null;
+    sideDepthCm?: number | null;
+    sourceLabel?: string;
     imageQualityOk?: boolean;
     qualityIssue?: string | null;
   } = {}
@@ -1286,6 +1396,12 @@ export function inferProductSuggestions(
   const shapeAspectRatio = options.shapeAspectRatio ?? null;
   const foregroundPx = options.foregroundPx ?? null;
   const calibrationDetected = options.calibrationDetected ?? null;
+  const activePxCm =
+    options.knownPixelsPerCm && options.knownPixelsPerCm > 0
+      ? options.knownPixelsPerCm
+      : calibrationDetected?.pixelsPerCm ?? null;
+  const activeSourceLabel =
+    options.sourceLabel ?? calibrationDetected?.label ?? 'Reference Calibration';
 
   const normalizedFileName = fileName.replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[_-]+/g, ' ');
   const combinedText = sanitizeText(`${normalizedFileName} ${rawText}`, 600);
@@ -1352,12 +1468,11 @@ export function inferProductSuggestions(
   const activeRule = matchedRule ?? inferredVisualRule;
   const category: ProductCategoryId = activeRule?.id ?? 'general';
   const categoryLabel =
-    matchedModel?.name ?? activeRule?.label ?? 'Visual Product Silhouette';
+    matchedModel?.name ?? activeRule?.label ?? 'Packaged Product';
   const suggestedName =
     matchedSavedProduct?.name ??
     matchedModel?.name ??
-    (cleanedNameFromFile ||
-      (activeRule ? activeRule.label.split(' / ')[0] : foregroundPx ? 'Packaged Product' : ''));
+    (cleanedNameFromFile || (activeRule ? activeRule.label.split(' / ')[0] : ''));
   const suggestedFragile =
     matchedSavedProduct?.fragile ??
     matchedModel?.fragile ??
@@ -1367,9 +1482,10 @@ export function inferProductSuggestions(
     matchedModel?.keepUpright ??
     (activeRule?.keepUpright ?? false);
 
-  let dimensionStatus: DimensionSourceStatus = 'needs-confirmation';
-  let measurementMethod: ProductMeasurementMethod = 'needs-confirmation';
+  let dimensionStatus: DimensionSourceStatus = 'insufficient-data';
+  let measurementMethod: ProductMeasurementMethod = 'insufficient-data';
   let estimatedDimensions: ProductPhotoSuggestion['estimatedDimensions'] = null;
+  let calibratedPartialAxes: ProductPhotoSuggestion['calibratedPartialAxes'] = null;
 
   if (matchedSavedProduct) {
     dimensionStatus = 'verified';
@@ -1398,46 +1514,38 @@ export function inferProductSuggestions(
       height: matchedModel.heightCm,
       unit: 'cm',
     };
-  } else if (imageQualityOk && calibrationDetected && foregroundPx) {
-    dimensionStatus = 'estimated';
-    measurementMethod = 'calibrated-reference';
-    const visA = Number((foregroundPx.width / calibrationDetected.pixelsPerCm).toFixed(1));
-    const visB = Number((foregroundPx.height / calibrationDetected.pixelsPerCm).toFixed(1));
-    const catRef = activeRule
-      ? CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === activeRule.id)
-      : undefined;
-    const estDepth = catRef ? catRef.sampleCm.height : Number(Math.max(3, Math.min(visA, visB) * 0.75).toFixed(1));
-    const sorted = [visA, visB, estDepth].sort((a, b) => b - a);
-    estimatedDimensions = {
-      length: sorted[0],
-      width: sorted[1],
-      height: sorted[2],
-      unit: 'cm',
-    };
-  } else if (imageQualityOk && (matchedRule || foregroundPx)) {
-    const catRef = activeRule
-      ? CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === activeRule.id)
-      : undefined;
-    let estL = catRef?.sampleCm.length ?? 18;
-    let estW = catRef?.sampleCm.width ?? 14;
-    const estH = catRef?.sampleCm.height ?? 9;
-    if (shapeAspectRatio && shapeAspectRatio > 0.25 && shapeAspectRatio < 3.5) {
-      if (shapeAspectRatio < 0.72) {
-        estW = Number(Math.max(4, Math.min(estL * 0.85, estL * shapeAspectRatio)).toFixed(1));
-      } else if (shapeAspectRatio > 1.35) {
-        estW = Number(Math.max(4, Math.min(estL * 0.9, estL / shapeAspectRatio)).toFixed(1));
-      } else if (!catRef) {
-        estW = Number(Math.max(6, estL / Math.max(1, shapeAspectRatio)).toFixed(1));
-      }
+  } else if (imageQualityOk && activePxCm && foregroundPx) {
+    const visA = Number((foregroundPx.width / activePxCm).toFixed(1));
+    const visB = Number((foregroundPx.height / activePxCm).toFixed(1));
+    if (options.sideDepthCm && Number.isFinite(options.sideDepthCm) && options.sideDepthCm > 0) {
+      const sorted = [visA, visB, Number(options.sideDepthCm.toFixed(1))].sort((a, b) => b - a);
+      dimensionStatus = 'verified';
+      measurementMethod = 'calibrated-dual-view';
+      estimatedDimensions = {
+        length: sorted[0],
+        width: sorted[1],
+        height: sorted[2],
+        unit: 'cm',
+      };
+      calibratedPartialAxes = {
+        lengthCm: sorted[0],
+        heightCm: sorted[2],
+        depthCm: sorted[1],
+        pixelsPerCm: Number(activePxCm.toFixed(2)),
+        sourceLabel: activeSourceLabel,
+      };
+    } else {
+      // Only 2 visible calibrated axes are known from a single view — never invent hidden depth!
+      dimensionStatus = 'estimated';
+      measurementMethod = 'calibrated-single-view';
+      calibratedPartialAxes = {
+        lengthCm: Math.max(visA, visB),
+        heightCm: Math.min(visA, visB),
+        depthCm: null,
+        pixelsPerCm: Number(activePxCm.toFixed(2)),
+        sourceLabel: activeSourceLabel,
+      };
     }
-    dimensionStatus = 'estimated';
-    measurementMethod = 'visual-silhouette';
-    estimatedDimensions = {
-      length: estL,
-      width: estW,
-      height: estH,
-      unit: 'cm',
-    };
   }
 
   const confidenceNote = matchedSavedProduct
@@ -1445,16 +1553,14 @@ export function inferProductSuggestions(
     : hasPrintedDims
       ? 'Verified printed specification read from packaging label.'
       : matchedModel
-        ? `Verified hardware spec matched: ${matchedModel.name} (${matchedModel.lengthCm}×${matchedModel.widthCm}×${matchedModel.heightCm} cm).`
+        ? `Verified manufacturer specification matched: ${matchedModel.name} (${matchedModel.lengthCm}×${matchedModel.widthCm}×${matchedModel.heightCm} cm).`
         : !imageQualityOk && qualityIssue
           ? qualityIssue
-          : measurementMethod === 'calibrated-reference' && calibrationDetected
-            ? `Calibrated 2D axes using ${calibrationDetected.label} (${calibrationDetected.pixelsPerCm} px/cm). Depth axis estimated — confirm below.`
-            : activeRule
-              ? `Estimated ${categoryLabel} dimensions from visual silhouette & category cues (${suggestedFragile ? 'fragile handling suggested' : 'standard handling'}).`
-              : foregroundPx
-                ? `Estimated proportional size from detected foreground silhouette (${shapeAspectRatio ?? '?'}:1) — calibrate with a reference below.`
-                : 'Unrecognized item from a single photo. Enter dimensions below.';
+          : measurementMethod === 'calibrated-dual-view' && estimatedDimensions
+            ? `Verified 2-view calibrated measurement (${activeSourceLabel}): ${estimatedDimensions.length} × ${estimatedDimensions.width} × ${estimatedDimensions.height} cm.`
+            : measurementMethod === 'calibrated-single-view' && calibratedPartialAxes
+              ? `Estimated (${activeSourceLabel}, ${calibratedPartialAxes.pixelsPerCm} px/cm): measured 2D axes ${calibratedPartialAxes.lengthCm} × ${calibratedPartialAxes.heightCm} cm; 3rd depth axis missing.`
+              : `Insufficient data: ${activeRule ? `detected ${categoryLabel}, but ` : ''}ordinary single photos without a scale reference cannot reveal physical centimetres.`;
 
   const dimensionsWarning = matchedSavedProduct
     ? 'Loaded verified dimensions from your saved library.'
@@ -1464,11 +1570,11 @@ export function inferProductSuggestions(
         ? `Manufacturer product specification loaded (${matchedModel.name}) — confirm if shipping inside an outer retail box.`
         : !imageQualityOk && qualityIssue
           ? `${qualityIssue} Exact physical dimensions cannot be measured — enter dimensions manually.`
-          : measurementMethod === 'calibrated-reference'
-            ? 'Two visible axes were calibrated from the reference sheet; depth (3rd axis) cannot be observed from a single front view—confirm depth before optimizing.'
-            : matchedRule || foregroundPx
-              ? 'Estimated category/silhouette dimensions — exact physical dimensions cannot be measured from an ordinary single photo without a scale card or depth view. Calibrate or confirm below.'
-              : 'Exact physical dimensions cannot be measured from an ordinary uncalibrated photo. Enter L × W × H below or provide a clearer label photo.';
+          : measurementMethod === 'calibrated-dual-view'
+            ? 'Calibrated from reference scale across front and side views. Confirm alignment before optimizing.'
+            : measurementMethod === 'calibrated-single-view'
+              ? 'Only 2 visible axes can be measured from one calibrated photo. Upload a Side/Top View photo (or enter Product Width/Depth manually) — missing dimensions are never guessed.'
+              : 'Insufficient data: exact physical dimensions cannot be measured automatically from an uncalibrated single photo — include an ID card / A4 sheet next to the item + upload a Side/Top view, or enter measured centimetres below.';
 
   return {
     category,
@@ -1479,6 +1585,7 @@ export function inferProductSuggestions(
     dimensionStatus,
     measurementMethod,
     estimatedDimensions,
+    calibratedPartialAxes,
     foregroundPx,
     calibrationDetected,
     shapeAspectRatio,
@@ -1557,9 +1664,10 @@ export async function analyzeProductPhoto(
       suggestedName: '',
       suggestedFragile: false,
       suggestedKeepUpright: false,
-      dimensionStatus: 'needs-confirmation',
-      measurementMethod: 'needs-confirmation',
+      dimensionStatus: 'insufficient-data',
+      measurementMethod: 'insufficient-data',
       estimatedDimensions: null,
+      calibratedPartialAxes: null,
       foregroundPx: null,
       calibrationDetected: null,
       shapeAspectRatio: null,

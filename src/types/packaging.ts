@@ -72,7 +72,7 @@ export type PhotoAnalysisStatus =
 export type DimensionSourceStatus =
   | 'verified'
   | 'estimated'
-  | 'needs-confirmation';
+  | 'insufficient-data';
 
 export type ImageValidationReason =
   | 'valid'
@@ -117,16 +117,16 @@ export type ProductMeasurementMethod =
   | 'saved-library'
   | 'printed-spec'
   | 'verified-model'
-  | 'calibrated-reference'
-  | 'visual-silhouette'
-  | 'needs-confirmation';
+  | 'calibrated-dual-view'
+  | 'calibrated-single-view'
+  | 'insufficient-data';
 
 export type BoxMeasurementMethod =
   | 'printed-internal'
   | 'printed-external-converted'
-  | 'calibrated-geometry'
-  | 'visual-geometry-estimate'
-  | 'needs-confirmation';
+  | 'calibrated-dual-view'
+  | 'calibrated-single-view'
+  | 'insufficient-data';
 
 export interface ProductPhotoSuggestion {
   category: ProductCategoryId;
@@ -141,6 +141,13 @@ export interface ProductPhotoSuggestion {
     width: number;
     height: number;
     unit: DimensionUnit;
+  } | null;
+  calibratedPartialAxes: {
+    lengthCm: number;
+    heightCm: number;
+    depthCm: number | null;
+    pixelsPerCm: number;
+    sourceLabel: string;
   } | null;
   foregroundPx: { width: number; height: number } | null;
   calibrationDetected: { label: string; pixelsPerCm: number } | null;
@@ -171,6 +178,14 @@ export interface BoxPhotoAnalysisResult {
     height: number;
     unit: DimensionUnit;
     wallDeductionMm: number;
+  } | null;
+  calibratedPartialAxes: {
+    lengthCm: number;
+    heightCm: number;
+    depthCm: number | null;
+    pixelsPerCm: number;
+    wallDeductionMm: number;
+    sourceLabel: string;
   } | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;

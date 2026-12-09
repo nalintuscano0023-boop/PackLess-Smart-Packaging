@@ -20,6 +20,7 @@ import {
 import { MATERIAL_PRESETS, fromMm, toMm } from '../engine/units';
 import {
   analyzeBoxPhoto,
+  analyzeSideDepthPhoto,
   buildAnalysisMessages,
   calibrate2DFromReference,
   parsePrintedBoxText,
@@ -49,6 +50,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const sideFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [name, setName] = useState(initialBox?.name ?? '');
   const [length, setLength] = useState(initialBox ? String(initialBox.length) : '');
@@ -79,6 +81,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const [stampInput, setStampInput] = useState('');
   const [boxCalAxis, setBoxCalAxis] = useState<'width' | 'height'>('width');
   const [boxCalKnownCm, setBoxCalKnownCm] = useState('');
+  const [activeBoxPxCm, setActiveBoxPxCm] = useState<number | null>(null);
+  const [isAnalyzingSide, setIsAnalyzingSide] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -149,13 +153,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         return;
       }
       onBoxValidationChange?.(true, false);
+      setActiveBoxPxCm(result.calibrationDetected?.pixelsPerCm ?? null);
       if (result.ocrRawText) {
         setStampInput(result.ocrRawText);
       }
       // Only fill fields detected directly from printed stamps on the box first
       applyParsedStamp(result.parsed, false);
 
-      // Populate estimated internal box dimensions automatically when OCR/calibration/geometry provides evidence
+      // Populate internal box dimensions ONLY from verified OCR stamps or calibrated references
       if (result.estimatedInternalDims) {
         const idims = result.estimatedInternalDims;
         setLength(String(idims.length));
@@ -170,6 +175,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               : `Cardboard Box (${idims.length}×${idims.width}×${idims.height} ${idims.unit})`
           );
         }
+      } else if (result.calibratedPartialAxes) {
+        // Single calibrated view: populate ONLY the 2 visible calibrated axes; leave depth empty
+        const cp = result.calibratedPartialAxes;
+        setLength(String(cp.lengthCm));
+        setHeight(String(cp.heightCm));
+        setWidth('');
+        setUnit('cm');
+        setDimensionBasis('internal');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to analyze this image.';
@@ -210,6 +223,37 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     );
   };
 
+  const handleBoxSideFile = async (sideFile: File | undefined | null) => {
+    if (!sideFile || !analysis?.foregroundPx || !activeBoxPxCm) return;
+    setErrorMsg(null);
+    setIsAnalyzingSide(true);
+    try {
+      const sideRes = await analyzeSideDepthPhoto(sideFile, analysis.foregroundPx, activeBoxPxCm);
+      const wallDeductionMm =
+        (initialBox?.wallThicknessMm ?? MATERIAL_PRESETS[materialType].defaultWallThicknessMm) * 2;
+      const wallCm = wallDeductionMm / 10;
+      const intDepthCm = Number(Math.max(1, sideRes.depthCm - wallCm).toFixed(1));
+      setWidth(String(intDepthCm));
+      setDimensionBasis('internal');
+      setAnalysis((prev) =>
+        prev
+          ? {
+              ...prev,
+              dimensionStatus: 'verified',
+              measurementMethod: 'calibrated-dual-view',
+              summaryMessage: `Dual-view calibrated inside size: ${length || sideRes.dimensionsCm.lengthCm} × ${intDepthCm} × ${height || sideRes.dimensionsCm.heightCm} cm (−${wallDeductionMm} mm walls).`,
+              cautionMessage:
+                'Calibrated from Front + Side views minus cardboard wall thickness. Confirm wall strength below.',
+            }
+          : prev
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to measure depth from side view.');
+    } finally {
+      setIsAnalyzingSide(false);
+    }
+  };
+
   const handleRemovePhoto = () => {
     setPhotoDataUrl(null);
     onPhotoPresentChange?.(false);
@@ -217,9 +261,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     setAnalysis(null);
     setStampInput('');
     setBoxCalKnownCm('');
+    setActiveBoxPxCm(null);
     setErrorMsg(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (sideFileInputRef.current) sideFileInputRef.current.value = '';
   };
 
   const isRejectedPhoto = Boolean(analysis && !analysis.imageValidation.valid);
@@ -288,13 +334,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const missingHeight = !height || parseFloat(height) <= 0;
   const detectedBadge = (val: number | null, fieldValue: string) => {
     if (!analysis) return null;
-    if (val !== null && analysis.measurementMethod === 'printed-internal') {
+    if (
+      analysis.dimensionStatus === 'verified' &&
+      (val !== null || analysis.measurementMethod === 'calibrated-dual-view')
+    ) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>;
     }
     if (analysis.dimensionStatus === 'estimated' && fieldValue && parseFloat(fieldValue) > 0) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
     }
-    return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs confirmation</span>;
+    return <span className="ml-1 text-[10px] font-semibold text-[var(--rose-text)]">Insufficient data</span>;
   };
 
   return (
@@ -439,14 +488,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
                         analysis.dimensionStatus === 'verified'
                           ? 'bg-[var(--bg-sage)] text-[var(--brand-text)]'
-                          : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
+                          : analysis.dimensionStatus === 'estimated'
+                            ? 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
+                            : 'bg-[var(--rose-bg)] text-[var(--rose-text)] border border-[var(--rose-border)]'
                       }`}
                     >
                       {analysis.dimensionStatus === 'verified'
-                        ? 'Verified label sizes'
+                        ? 'Verified'
                         : analysis.dimensionStatus === 'estimated'
-                          ? 'Estimated · Confirm below'
-                          : 'Needs confirmation'}
+                          ? 'Estimated · Depth needed'
+                          : 'Insufficient data'}
                     </span>
                   </div>
                   <p className="text-[var(--text-primary)] font-medium leading-snug">
@@ -507,14 +558,45 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                     const factor = unit === 'in' ? 1 / 2.54 : unit === 'mm' ? 10 : 1;
                     const intL = Math.max(1, Number((cal.visibleLengthCm * factor - wallInUnit).toFixed(1)));
                     const intH = Math.max(1, Number((cal.visibleHeightCm * factor - wallInUnit).toFixed(1)));
+                    setActiveBoxPxCm(cal.pixelsPerCm);
                     setLength(String(intL));
                     setHeight(String(intH));
                     setDimensionBasis('internal');
+                    setAnalysis((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            dimensionStatus: width && parseFloat(width) > 0 ? 'verified' : 'estimated',
+                            measurementMethod: width && parseFloat(width) > 0 ? 'calibrated-dual-view' : 'calibrated-single-view',
+                            summaryMessage: `Calibrated 2D visible inside axes (${intL} × ${intH} ${unit}, −${wallDeductionMm} mm walls). Upload Side View for depth.`,
+                          }
+                        : prev
+                    );
                   }}
                   className="px-2 py-0.5 rounded-md bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold border border-[var(--border-sage)] cursor-pointer"
                 >
                   Calibrate Inside Size
                 </button>
+                {activeBoxPxCm && (
+                  <>
+                    <input
+                      ref={sideFileInputRef}
+                      type="file"
+                      aria-label="Upload cardboard box side view photo"
+                      accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                      className="hidden"
+                      onChange={(e) => handleBoxSideFile(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      disabled={isAnalyzingSide}
+                      onClick={() => sideFileInputRef.current?.click()}
+                      className="px-2 py-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {isAnalyzingSide ? 'Measuring depth...' : 'Add Side View (3D Depth)'}
+                    </button>
+                  </>
+                )}
               </div>
             )}
             <div className="flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">

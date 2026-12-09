@@ -51,6 +51,8 @@ import {
 } from '../data/presets';
 import {
   analyzeProductPhoto,
+  analyzeSideDepthPhoto,
+  calibrate2DFromReference,
   estimateOrthogonalFromReference,
 } from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
@@ -180,8 +182,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [boxUploadRejected, setBoxUploadRejected] = useState(false);
   const [refAxis, setRefAxis] = useState<'width' | 'height'>('height');
   const [refKnownVal, setRefKnownVal] = useState('');
+  const [activeProdPxCm, setActiveProdPxCm] = useState<number | null>(null);
+  const [isAnalyzingSideProduct, setIsAnalyzingSideProduct] = useState(false);
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const productCameraRef = useRef<HTMLInputElement | null>(null);
+  const productSideFileRef = useRef<HTMLInputElement | null>(null);
 
   const getBoxThumb = (box: BoxOption): string | undefined =>
     boxPhotos[box.id] ?? box.photoAssetPath;
@@ -256,14 +261,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       }
 
       setProductPhotoValid(true);
+      setActiveProdPxCm(suggestion.calibrationDetected?.pixelsPerCm ?? null);
       const nextName =
         !product.name.trim() && suggestion.suggestedName
           ? suggestion.suggestedName
           : product.name;
 
       const estDims = suggestion.estimatedDimensions;
-      const shouldAutoFill = Boolean(estDims);
-      setHasEstimatedDims(suggestion.dimensionStatus === 'estimated' && shouldAutoFill);
+      const partialAxes = suggestion.calibratedPartialAxes;
+      const shouldConfirm = Boolean(estDims || partialAxes) && suggestion.dimensionStatus === 'estimated';
+      setHasEstimatedDims(shouldConfirm);
 
       onChangeProduct({
         ...product,
@@ -278,7 +285,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               height: estDims.height,
               dimensionUnit: estDims.unit,
             }
-          : {}),
+          : partialAxes
+            ? {
+                length: partialAxes.lengthCm,
+                height: partialAxes.heightCm,
+                dimensionUnit: 'cm',
+              }
+            : {}),
         ...(!product.name.trim() || suggestion.matchedSavedProduct
           ? {
               fragile: suggestion.suggestedFragile,
@@ -296,6 +309,50 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
   };
 
+  const handleSelectedProductSidePhoto = async (sideFile: File | undefined | null) => {
+    if (!sideFile || !productPhotoSuggestion?.foregroundPx || !activeProdPxCm) return;
+    setProductPhotoError(null);
+    setIsAnalyzingSideProduct(true);
+    try {
+      const sideRes = await analyzeSideDepthPhoto(
+        sideFile,
+        productPhotoSuggestion.foregroundPx,
+        activeProdPxCm
+      );
+      setHasEstimatedDims(false);
+      onChangeProduct({
+        ...product,
+        length: sideRes.dimensionsCm.lengthCm,
+        width: sideRes.dimensionsCm.widthCm,
+        height: sideRes.dimensionsCm.heightCm,
+        dimensionUnit: 'cm',
+      });
+      setProductPhotoSuggestion((prev) =>
+        prev
+          ? {
+              ...prev,
+              dimensionStatus: 'verified',
+              measurementMethod: 'calibrated-dual-view',
+              estimatedDimensions: {
+                length: sideRes.dimensionsCm.lengthCm,
+                width: sideRes.dimensionsCm.widthCm,
+                height: sideRes.dimensionsCm.heightCm,
+                unit: 'cm',
+              },
+              confidenceNote: `Verified 2-view calibrated measurement: ${sideRes.dimensionsCm.lengthCm} × ${sideRes.dimensionsCm.widthCm} × ${sideRes.dimensionsCm.heightCm} cm.`,
+              dimensionsWarning: 'Measured across Front and Side views from your calibrated scale reference. Review & confirm below.',
+            }
+          : prev
+      );
+    } catch (err) {
+      setProductPhotoError(
+        err instanceof Error ? err.message : 'Unable to calculate 3D depth from side photo.'
+      );
+    } finally {
+      setIsAnalyzingSideProduct(false);
+    }
+  };
+
   const handleClearProductPhoto = () => {
     setProductPhotoUrl(null);
     setProductPhotoSuggestion(null);
@@ -303,8 +360,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setProductPhotoError(null);
     setHasEstimatedDims(false);
     setRefKnownVal('');
+    setActiveProdPxCm(null);
     if (productFileRef.current) productFileRef.current.value = '';
     if (productCameraRef.current) productCameraRef.current.value = '';
+    if (productSideFileRef.current) productSideFileRef.current.value = '';
     if (product.hasPhoto || product.photoAssetPath) {
       onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
     }
@@ -820,7 +879,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                                   ? 'Verified'
                                   : productPhotoSuggestion.dimensionStatus === 'estimated'
                                     ? 'Estimated'
-                                    : 'Needs confirmation'}
+                                    : 'Insufficient data'}
                             </span>
                           )}
                         </div>
@@ -883,6 +942,23 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               type="button"
                               onClick={() => {
                                 const known = parseFloat(refKnownVal);
+                                if (productPhotoSuggestion.foregroundPx) {
+                                  const cal = calibrate2DFromReference(
+                                    known,
+                                    productPhotoSuggestion.foregroundPx.width,
+                                    productPhotoSuggestion.foregroundPx.height,
+                                    refAxis
+                                  );
+                                  if (!cal) return;
+                                  setActiveProdPxCm(cal.pixelsPerCm);
+                                  setHasEstimatedDims(true);
+                                  onChangeProduct({
+                                    ...product,
+                                    length: Math.max(cal.visibleLengthCm, cal.visibleHeightCm),
+                                    height: Math.min(cal.visibleLengthCm, cal.visibleHeightCm),
+                                  });
+                                  return;
+                                }
                                 const other = estimateOrthogonalFromReference(
                                   known,
                                   productPhotoSuggestion.shapeAspectRatio!,
@@ -900,6 +976,26 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                             >
                               Scale 2D Axis
                             </button>
+                            {activeProdPxCm && productPhotoSuggestion.foregroundPx && (
+                              <>
+                                <input
+                                  ref={productSideFileRef}
+                                  type="file"
+                                  aria-label="Upload product side view photo"
+                                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                                  className="hidden"
+                                  onChange={(e) => handleSelectedProductSidePhoto(e.target.files?.[0])}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isAnalyzingSideProduct}
+                                  onClick={() => productSideFileRef.current?.click()}
+                                  className="px-2 py-0.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {isAnalyzingSideProduct ? 'Measuring depth...' : 'Add Side View (3D Depth)'}
+                                </button>
+                              </>
+                            )}
                           </div>
                         )}
                         <div className="flex flex-wrap gap-1.5">
@@ -1092,7 +1188,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         ? 'Estimated'
                         : productPhotoSuggestion.dimensionStatus === 'verified'
                           ? 'Verified'
-                          : 'Confirmed'}
+                          : productPhotoSuggestion.dimensionStatus === 'insufficient-data' &&
+                              liveValidationErrors.length > 0
+                            ? 'Insufficient data'
+                            : 'Confirmed'}
                     </span>
                   )}
                 </div>
