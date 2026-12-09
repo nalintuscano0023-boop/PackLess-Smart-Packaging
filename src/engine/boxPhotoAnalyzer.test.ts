@@ -1501,4 +1501,136 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(tinyVal.valid).toBe(false);
     expect(tinyVal.message?.toLowerCase()).toContain('too small');
   });
+
+  it('supports physical ruler graduation detection, honest single-view bottle height/width, and mixed multi-view missing references', () => {
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 1. Physical 15 cm graduated ruler (10 px/cm => 150 x 26 px) beside bottle (220 x 70 px => 22 x 7 cm)
+    const bottleWithRuler = mkRgba(440, 320, (x, y) => {
+      if (x >= 70 && x <= 140 && y >= 50 && y <= 270) return [28, 120, 200];
+      if (x >= 210 && x <= 360 && y >= 220 && y <= 246) {
+        // Periodic cm ticks along top ruler rim (every 10 px, 2px dark stroke)
+        if (y <= 231 && ((x - 212) % 10 === 0 || (x - 212) % 10 === 1)) {
+          return [25, 25, 25];
+        }
+        return [244, 240, 224];
+      }
+      return [74, 78, 84];
+    });
+    const rulerRes = analyzeRgbaVisualCues(bottleWithRuler, 440, 320, DEFAULT_CALIBRATION_REFERENCES.ruler);
+    expect(rulerRes.calibrationDetected?.kind).toBe('ruler');
+    expect(rulerRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(8.8);
+    expect(rulerRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.2);
+
+    // 2. Plain ungraduated stick/bar (150 x 26 px) with NO tick marks must be REJECTED (never treated as a ruler)
+    const plainStick = mkRgba(440, 320, (x, y) => {
+      if (x >= 70 && x <= 140 && y >= 50 && y <= 270) return [28, 120, 200];
+      if (x >= 210 && x <= 360 && y >= 220 && y <= 246) return [244, 240, 224];
+      return [74, 78, 84];
+    });
+    const stickRes = analyzeRgbaVisualCues(plainStick, 440, 320, DEFAULT_CALIBRATION_REFERENCES.ruler);
+    expect(stickRes.calibrationDetected).toBeNull();
+
+    // 3. Clipped ruler touching right edge must fail cleanly with clipped-edge diagnostic
+    const clippedRuler = mkRgba(440, 320, (x, y) => {
+      if (x >= 70 && x <= 140 && y >= 50 && y <= 270) return [28, 120, 200];
+      if (x >= 295 && x <= 439 && y >= 220 && y <= 246) {
+        if (y <= 231 && (x - 295) % 10 <= 1) return [25, 25, 25];
+        return [244, 240, 224];
+      }
+      return [74, 78, 84];
+    });
+    const clippedRes = analyzeRgbaVisualCues(clippedRuler, 440, 320, DEFAULT_CALIBRATION_REFERENCES.ruler);
+    expect(clippedRes.calibrationDetected).toBeNull();
+    expect(clippedRes.calibrationDiagnostic?.reasonCode).toBe('clipped-edge');
+
+    // 4. Clear bottle photo WITHOUT reference -> Calibration Required status (zero fabricated dimensions)
+    const makeMissingRefView = (viewId: CaptureViewId): CapturedViewAnalysis => ({
+      viewId,
+      valid: false,
+      rejectedReason: 'missing-reference',
+      errorMessage: 'Photo is clear, but a CR80 ID / Credit / Debit Card measurement reference is missing.',
+      previewDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+      foregroundPx: { width: 70, height: 220 },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: null,
+      checkerboardDetected: false,
+      structureState: 'unknown',
+      ocrRawText: '',
+      parsedStamp: parsePrintedBoxText(''),
+      categoryHint: 'drinkware',
+      suggestedName: 'Water Bottle',
+      viewIdentificationSummary: 'Side / Second Angle · Bottle / Drinkware · Tall vertical silhouette (0.32:1 on image plane)',
+    });
+    const uncalBottleRec = solveMultiViewReconstruction(
+      { front: makeMissingRefView('front') },
+      { targetKind: 'product', refSpec: DEFAULT_CALIBRATION_REFERENCES['credit-card'] }
+    );
+    expect(uncalBottleRec.status).toBe('insufficient-data');
+    expect(uncalBottleRec.dimensionsCm).toBeNull();
+    expect(uncalBottleRec.summaryMessage).toContain('Calibration Required');
+
+    // 5. Mixed views: 1 calibrated bottle side view (22 x 7 cm) + 1 uncalibrated view -> preserves 2D partial dims, never transfers scale across photos
+    const calFrontBottle: CapturedViewAnalysis = {
+      viewId: 'front',
+      valid: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+      imageFingerprint: 'fp-bottle-front',
+      foregroundPx: { width: 70, height: 220 },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: { label: 'CR80', pixelsPerCm: 10, kind: 'credit-card' },
+      checkerboardDetected: false,
+      structureState: 'unknown',
+      ocrRawText: '',
+      parsedStamp: parsePrintedBoxText(''),
+      categoryHint: 'drinkware',
+    };
+    const mixedPartialRec = solveMultiViewReconstruction(
+      { front: calFrontBottle, side: makeMissingRefView('side') },
+      { targetKind: 'product', refSpec: DEFAULT_CALIBRATION_REFERENCES['credit-card'] }
+    );
+    expect(mixedPartialRec.status).toBe('insufficient-data');
+    expect(mixedPartialRec.dimensionsCm).toBeNull();
+    expect(mixedPartialRec.partialDimensionsCm).not.toBeNull();
+    expect(mixedPartialRec.partialDimensionsCm?.axis1Cm).toBe(22);
+    expect(mixedPartialRec.partialDimensionsCm?.axis2Cm).toBe(7);
+    expect(mixedPartialRec.partialDimensionsCm?.axis3Cm).toBeNull();
+    expect(mixedPartialRec.cautionMessage).toContain('cannot calibrate another');
+
+    // 6. 2 calibrated consistent bottle views (22x7 & 22x7.2) + 1 extra view missing reference -> estimates from calibrated pair only, notes exclusion
+    const calSideBottle: CapturedViewAnalysis = {
+      ...calFrontBottle,
+      viewId: 'side',
+      imageFingerprint: 'fp-bottle-side',
+      foregroundPx: { width: 72, height: 220 },
+    };
+    const mixedPairRec = solveMultiViewReconstruction(
+      { front: calFrontBottle, side: calSideBottle, top: makeMissingRefView('top') },
+      { targetKind: 'product', refSpec: DEFAULT_CALIBRATION_REFERENCES['credit-card'] }
+    );
+    expect(mixedPairRec.status).toBe('estimated');
+    expect(mixedPairRec.dimensionsCm).toEqual({ length: 22, width: 7.2, height: 7 });
+    expect(mixedPairRec.cautionMessage).toContain('excluded');
+  });
 });

@@ -173,7 +173,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     try {
       const result = await analyzeCaptureView(file, viewId, targetKind, refSpec);
       onUpdateView(viewId, result);
-      if (!result.valid && result.errorMessage) {
+      if (!result.valid && result.rejectedReason !== 'missing-reference' && result.errorMessage) {
         setSlotError(`${viewId.toUpperCase()}: ${result.errorMessage}`);
       }
     } catch (err) {
@@ -223,7 +223,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         try {
           const result = await analyzeCaptureView(file, slotId, targetKind, refSpec);
           onUpdateView(slotId, result);
-          if (!result.valid && result.errorMessage) {
+          if (
+            !result.valid &&
+            result.rejectedReason !== 'missing-reference' &&
+            result.errorMessage
+          ) {
             setSlotError(
               overflowMsg ? `${overflowMsg} ${result.errorMessage}` : result.errorMessage
             );
@@ -322,9 +326,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         }
       }
 
-      const firstInvalid = entries.find(([, r]) => !r.valid && r.errorMessage);
-      if (firstInvalid) {
-        const [invalidViewId, invalidResult] = firstInvalid;
+      const firstHardInvalid = entries.find(
+        ([, r]) => !r.valid && r.rejectedReason !== 'missing-reference' && r.errorMessage
+      );
+      if (firstHardInvalid) {
+        const [invalidViewId, invalidResult] = firstHardInvalid;
         const prefix = invalidResult.viewIdentificationSummary
           ? `${invalidResult.viewIdentificationSummary} · `
           : '';
@@ -347,7 +353,16 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   }));
   const uploadedCount = uploadedEntries.length;
   const validUploadedCount = uploadedEntries.filter((e) => e.data.valid).length;
-  const rejectedSlot = uploadedEntries.map((e) => e.data).find((v) => !v.valid);
+  const hardRejectedSlot = uploadedEntries
+    .map((e) => e.data)
+    .find((v) => !v.valid && v.rejectedReason !== 'missing-reference');
+  const missingRefEntries = uploadedEntries.filter(
+    (e) => !e.data.valid && e.data.rejectedReason === 'missing-reference'
+  );
+  const isCalibrationMissingOnly =
+    uploadedCount > 0 && !hardRejectedSlot && missingRefEntries.length > 0 && !reconstruction?.dimensionsCm;
+  const primarySummaryView =
+    uploadedEntries.find((e) => e.data.valid)?.data ?? uploadedEntries[0]?.data;
   const canAddMore = uploadedCount < MAX_CAPTURE_PHOTOS;
 
   return (
@@ -385,11 +400,39 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             }}
             className="sm:col-span-7 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
           >
-            <option value="credit-card">ID / Credit Card (8.56 × 5.40 cm)</option>
+            <option value="credit-card">ID / Credit / Debit Card (8.56 × 5.40 cm)</option>
             <option value="a4-sheet">A4 Reference Sheet (29.7 × 21.0 cm)</option>
+            <option value="ruler">Physical Ruler / Scale Bar (Graduated cm)</option>
             <option value="checkerboard">Calibration Checkerboard Grid</option>
             <option value="custom">Custom Rectangular Card (W × H cm)</option>
           </select>
+
+          {refSpec.type === 'ruler' && (
+            <div className="sm:col-span-5 flex items-center gap-1">
+              <input
+                type="number"
+                min="5"
+                max="100"
+                step="any"
+                aria-label={
+                  targetKind === 'product'
+                    ? 'Product ruler length in cm'
+                    : 'Box ruler length in cm'
+                }
+                value={refSpec.widthCm || ''}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  onChangeRefSpec({
+                    ...refSpec,
+                    widthCm: Number.isFinite(val) && val > 0 ? val : 0,
+                  });
+                }}
+                placeholder="15"
+                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono"
+              />
+              <span className="text-[11px] text-[var(--text-secondary)] shrink-0">cm ruler</span>
+            </div>
+          )}
 
           {refSpec.type === 'checkerboard' && (
             <div className="sm:col-span-5 flex items-center gap-1">
@@ -546,7 +589,9 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                   className={`rounded-lg border p-2 text-center transition-colors flex flex-col justify-between min-h-[112px] ${
                     viewData.valid
                       ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/45'
-                      : 'border-[var(--rose-border)] bg-[var(--rose-bg)]/70'
+                      : viewData.rejectedReason === 'missing-reference'
+                        ? 'border-[var(--amber-border)] bg-[var(--amber-bg)]/55'
+                        : 'border-[var(--rose-border)] bg-[var(--rose-bg)]/70'
                   }`}
                 >
                   <input
@@ -567,6 +612,10 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                     {viewData.valid ? (
                       <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0">
                         <CheckCircle2 className="w-2.5 h-2.5" /> Passed
+                      </span>
+                    ) : viewData.rejectedReason === 'missing-reference' ? (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0">
+                        <Ruler className="w-2.5 h-2.5" /> Calibration Required
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
@@ -677,13 +726,13 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       )}
 
       {/* Inline View Error / Reconstruction Status */}
-      {(slotError || rejectedSlot?.errorMessage) && (
+      {(slotError || hardRejectedSlot?.errorMessage) && (
         <div
           role="alert"
           className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)] flex items-start gap-1.5"
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>{slotError ?? rejectedSlot?.errorMessage}</span>
+          <span>{slotError ?? hardRejectedSlot?.errorMessage}</span>
         </div>
       )}
 
@@ -692,7 +741,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1 ${
             reconstruction.status === 'verified'
               ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/55 text-[var(--text-primary)]'
-              : reconstruction.status === 'estimated'
+              : reconstruction.status === 'estimated' || isCalibrationMissingOnly
                 ? 'border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)]'
                 : 'border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-text)]'
           }`}
@@ -703,8 +752,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 ? 'Verified'
                 : reconstruction.status === 'estimated'
                   ? 'Estimated'
-                  : 'Insufficient data'}
-              {reconstruction.lineage?.processingStatus === 'failed' &&
+                  : isCalibrationMissingOnly
+                    ? 'Calibration Required · Scale Reference Missing'
+                    : 'Insufficient data'}
+              {!isCalibrationMissingOnly &&
+                reconstruction.lineage?.processingStatus === 'failed' &&
                 !reconstruction.partialDimensionsCm &&
                 ' · Measurements invalidated'}
             </span>
@@ -720,12 +772,17 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
               </span>
             ) : null}
           </div>
-          {uploadedEntries[0]?.data.viewIdentificationSummary && (
+          {primarySummaryView?.viewIdentificationSummary && (
             <p className="text-[10px] font-medium opacity-95">
-              {uploadedEntries[0].data.viewIdentificationSummary}
+              {primarySummaryView.viewIdentificationSummary}
             </p>
           )}
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>
+          {isCalibrationMissingOnly && missingRefEntries[0]?.data.errorMessage && (
+            <p className="text-[10px] leading-snug opacity-90">
+              {missingRefEntries[0].data.errorMessage}
+            </p>
+          )}
           {reconstruction.lineage && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-[10px] font-mono opacity-75">
               <span>Images: {reconstruction.lineage.imageSetVersion}</span>

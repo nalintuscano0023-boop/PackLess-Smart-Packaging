@@ -345,15 +345,15 @@ export interface VisualCueSummary {
 }
 
 export const CALIBRATION_REFERENCE_PRESETS = [
-  { id: 'credit-card' as const, label: 'ID / Credit Card (8.56 × 5.40 cm)', longCm: 8.56, shortCm: 5.4, aspect: 1.586 },
+  { id: 'credit-card' as const, label: 'ID / Credit / Debit Card (8.56 × 5.40 cm)', longCm: 8.56, shortCm: 5.4, aspect: 1.586 },
   { id: 'a4-sheet' as const, label: 'A4 Paper (29.7 × 21.0 cm)', longCm: 29.7, shortCm: 21.0, aspect: 1.414 },
 ] as const;
 
 export const DEFAULT_CALIBRATION_REFERENCES: Record<CalibrationReferenceType, CalibrationReferenceSpec> = {
-  'credit-card': { type: 'credit-card', widthCm: 8.56, heightCm: 5.4, label: 'ID / Credit Card (8.56 × 5.40 cm)' },
+  'credit-card': { type: 'credit-card', widthCm: 8.56, heightCm: 5.4, label: 'ID / Credit / Debit Card (8.56 × 5.40 cm)' },
   'a4-sheet': { type: 'a4-sheet', widthCm: 29.7, heightCm: 21.0, label: 'A4 Sheet (29.7 × 21.0 cm)' },
   checkerboard: { type: 'checkerboard', widthCm: 2.0, heightCm: 2.0, label: 'Calibration Checkerboard (square cm)' },
-  ruler: { type: 'ruler', widthCm: 15.0, heightCm: 3.0, label: 'Ruler / Scale Bar' },
+  ruler: { type: 'ruler', widthCm: 15.0, heightCm: 3.0, label: 'Physical Ruler / Scale Bar (cm)' },
   custom: { type: 'custom', widthCm: 10.0, heightCm: 5.0, label: 'Custom Reference Marker' },
 };
 
@@ -774,6 +774,332 @@ function detectCheckerboardMarker(
 }
 
 /**
+ * Detects an elongated graduated physical ruler / scale bar (`ratio` 2.8–15:1) beside the item
+ * AND verifies periodic graduation tick marks along its longitudinal axis so random sticks/strips are rejected.
+ */
+function detectRulerCandidate(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+  expectedRulerCm = 15.0
+): {
+  detected: VisualCueSummary['calibrationDetected'];
+  diagnostic: CalibrationDiagnostic | null;
+} {
+  const gw = Math.min(240, w);
+  const gh = Math.min(240, h);
+  const stepX = Math.max(1, Math.floor(w / gw));
+  const stepY = Math.max(1, Math.floor(h / gh));
+  const cols = Math.floor(w / stepX);
+  const rows = Math.floor(h / stepY);
+  const bgLum = (bgR + bgG + bgB) / 3;
+
+  const baseMask = new Uint8Array(cols * rows);
+  for (let gy = 0; gy < rows; gy++) {
+    const y = gy * stepY;
+    for (let gx = 0; gx < cols; gx++) {
+      const x = gx * stepX;
+      if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = (r + g + b) / 3;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+      const isWhiteOrYellowScale =
+        (bgLum <= 198 && lum >= Math.max(150, bgLum + 22) && chroma <= 85) ||
+        (bgLum <= 210 && r >= 185 && g >= 150 && b <= 115 && bgDiff >= 42);
+      const isContrastingScale = bgLum > 198 && bgDiff >= 42 && !isWarmKraftPixel(r, g, b);
+      if (isWhiteOrYellowScale || isContrastingScale) {
+        baseMask[gy * cols + gx] = 1;
+      }
+    }
+  }
+
+  // Bridge 1-cell tick gaps so dark graduation strokes do not fragment a solid ruler component
+  const mask = new Uint8Array(baseMask);
+  for (let gy = 1; gy < rows - 1; gy++) {
+    for (let gx = 1; gx < cols - 1; gx++) {
+      const o = gy * cols + gx;
+      if (baseMask[o]) continue;
+      const horizBridge = baseMask[o - 1] && baseMask[o + 1];
+      const vertBridge = baseMask[o - cols] && baseMask[o + cols];
+      if (horizBridge || vertBridge) {
+        mask[o] = 1;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(cols * rows);
+  const qx = new Int32Array(cols * rows);
+  const qy = new Int32Array(cols * rows);
+  let bestResult: VisualCueSummary['calibrationDetected'] = null;
+  let bestDiagnostic: CalibrationDiagnostic | null = null;
+  let bestScore = -1;
+
+  const sampleLum = (px: number, py: number): number => {
+    const cx = Math.max(0, Math.min(w - 1, Math.round(px)));
+    const cy = Math.max(0, Math.min(h - 1, Math.round(py)));
+    const idx = (cy * w + cx) * 4;
+    return (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+  };
+
+  for (let sy = 1; sy < rows - 1; sy++) {
+    for (let sx = 1; sx < cols - 1; sx++) {
+      const start = sy * cols + sx;
+      if (!mask[start] || visited[start]) continue;
+      let head = 0;
+      let tail = 0;
+      qx[tail] = sx;
+      qy[tail] = sy;
+      tail++;
+      visited[start] = 1;
+
+      const pts: Array<[number, number]> = [];
+      let minX = w;
+      let maxX = 0;
+      let minY = h;
+      let maxY = 0;
+
+      while (head < tail) {
+        const cx = qx[head];
+        const cy = qy[head];
+        head++;
+        const px = cx * stepX;
+        const py = cy * stepY;
+        pts.push([px, py]);
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        const neighbors = [
+          [cx + 1, cy],
+          [cx - 1, cy],
+          [cx, cy + 1],
+          [cx, cy - 1],
+        ];
+        for (const [nx, ny] of neighbors) {
+          if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+          const nIdx = ny * cols + nx;
+          if (mask[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            qx[tail] = nx;
+            qy[tail] = ny;
+            tail++;
+          }
+        }
+      }
+
+      if (pts.length < 24) continue;
+      const n = pts.length;
+      let mx = 0;
+      let my = 0;
+      for (const [px, py] of pts) {
+        mx += px;
+        my += py;
+      }
+      mx /= n;
+      my /= n;
+
+      let cxx = 0;
+      let cyy = 0;
+      let cxy = 0;
+      for (const [px, py] of pts) {
+        const dx = px - mx;
+        const dy = py - my;
+        cxx += dx * dx;
+        cyy += dy * dy;
+        cxy += dx * dy;
+      }
+      const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const [px, py] of pts) {
+        const dx = px - mx;
+        const dy = py - my;
+        const u = dx * cosT + dy * sinT;
+        const v = -dx * sinT + dy * cosT;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+
+      const spanU = maxU - minU + Math.max(1, stepX * 0.5);
+      const spanV = maxV - minV + Math.max(1, stepY * 0.5);
+      const longAlongU = spanU >= spanV;
+      const longPx = Math.max(spanU, spanV);
+      const shortPx = Math.min(spanU, spanV);
+      const ratio = longPx / Math.max(1, shortPx);
+      const areaPx = n * stepX * stepY;
+      const solidity = Number(Math.min(1, areaPx / Math.max(1, longPx * shortPx)).toFixed(2));
+      const frameFrac = areaPx / Math.max(1, w * h);
+      const markerClipped =
+        minX <= stepX * 2 || maxX >= w - 1 - stepX * 2 || minY <= stepY * 2 || maxY >= h - 1 - stepY * 2;
+
+      if (ratio < 2.8 || ratio > 16 || longPx < 75 || shortPx < 10 || frameFrac > 0.42) continue;
+
+      if (markerClipped) {
+        if (!bestDiagnostic && solidity >= 0.65) {
+          bestDiagnostic = {
+            reasonCode: 'clipped-edge',
+            message:
+              'Ruler touches the frame border and is partially cut off. Keep the entire ruler visible beside the object.',
+          };
+        }
+        continue;
+      }
+
+      if (solidity < 0.72) {
+        if (!bestDiagnostic && solidity >= 0.45) {
+          bestDiagnostic = {
+            reasonCode: 'partially-occluded',
+            message:
+              'Ruler appears partially covered or overlapping another object. Keep the full ruler edges unobstructed.',
+          };
+        }
+        continue;
+      }
+
+      // Scan longitudinal profile along major axis to verify periodic graduation tick marks
+      const majorMin = (longAlongU ? minU : minV) + 3;
+      const majorMax = (longAlongU ? maxU : maxV) - 3;
+      const scanSpan = Math.floor(majorMax - majorMin);
+      if (scanSpan < 40) continue;
+
+      const tickSignal: number[] = [];
+      const minorHalf = shortPx * 0.5;
+      for (let i = 0; i <= scanSpan; i++) {
+        const majorVal = majorMin + i;
+        let topSum = 0;
+        let midSum = 0;
+        let botSum = 0;
+        let topCnt = 0;
+        let midCnt = 0;
+        let botCnt = 0;
+        for (const frac of [-0.62, -0.45, -0.28, -0.08, 0.08, 0.28, 0.45, 0.62]) {
+          const minorVal = frac * minorHalf;
+          const u = longAlongU ? majorVal : minorVal;
+          const v = longAlongU ? minorVal : majorVal;
+          const px = mx + u * cosT - v * sinT;
+          const py = my + u * sinT + v * cosT;
+          const l = sampleLum(px, py);
+          if (frac <= -0.25) {
+            topSum += l;
+            topCnt++;
+          } else if (frac >= 0.25) {
+            botSum += l;
+            botCnt++;
+          } else {
+            midSum += l;
+            midCnt++;
+          }
+        }
+        const topL = topCnt > 0 ? topSum / topCnt : 128;
+        const midL = midCnt > 0 ? midSum / midCnt : 128;
+        const botL = botCnt > 0 ? botSum / botCnt : 128;
+        // Max tick contrast vs face along either edge
+        const dev = Math.max(Math.abs(midL - topL), Math.abs(midL - botL), midL - Math.min(topL, botL));
+        tickSignal.push(dev);
+      }
+
+      // Extract local graduation peak positions relative to local baseline
+      const minPeakDist = Math.max(3, Math.floor(scanSpan / 40));
+      const peakIdx: number[] = [];
+      for (let i = 2; i < tickSignal.length - 2; i++) {
+        const cur = tickSignal[i];
+        if (cur < 14) continue;
+        if (cur >= tickSignal[i - 1] && cur >= tickSignal[i + 1] && cur > tickSignal[i - 2] * 0.9 && cur > tickSignal[i + 2] * 0.9) {
+          if (peakIdx.length === 0 || i - peakIdx[peakIdx.length - 1] >= minPeakDist) {
+            peakIdx.push(i);
+          } else if (cur > tickSignal[peakIdx[peakIdx.length - 1]]) {
+            peakIdx[peakIdx.length - 1] = i;
+          }
+        }
+      }
+
+      if (peakIdx.length < 6) {
+        if (!bestDiagnostic) {
+          bestDiagnostic = {
+            reasonCode: 'unsupported-reference',
+            message:
+              'Elongated strip detected, but periodic ruler graduation tick marks could not be verified clearly. Ensure cm/mm markings face the camera clearly, or switch to ID / Credit Card, A4 Sheet, or Checkerboard.',
+          };
+        }
+        continue;
+      }
+
+      const gaps: number[] = [];
+      for (let k = 1; k < peakIdx.length; k++) {
+        gaps.push(peakIdx[k] - peakIdx[k - 1]);
+      }
+      const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      const variance = gaps.reduce((a, b) => a + (b - meanGap) * (b - meanGap), 0) / gaps.length;
+      const cv = Math.sqrt(variance) / Math.max(1, meanGap);
+
+      if (cv > 0.36) {
+        if (!bestDiagnostic) {
+          bestDiagnostic = {
+            reasonCode: 'unsupported-reference',
+            message:
+              'Markings on the candidate bar are too irregular to verify ruler scale reliably. Keep the ruler crisp, straight, and evenly lit beside the item.',
+          };
+        }
+        continue;
+      }
+
+      const half = Math.max(1, Math.floor(gaps.length / 2));
+      const leftMean = gaps.slice(0, half).reduce((a, b) => a + b, 0) / half;
+      const rightMean = gaps.slice(half).reduce((a, b) => a + b, 0) / Math.max(1, gaps.length - half);
+      const sortedGaps = [...gaps].sort((a, b) => a - b);
+      const medGap = sortedGaps[Math.floor(sortedGaps.length / 2)];
+      const perspectiveDrift = Math.abs(leftMean - rightMean) / Math.max(1, medGap);
+
+      if (perspectiveDrift > 0.28) {
+        bestDiagnostic = {
+          reasonCode: 'perspective-tilt',
+          message:
+            'Ruler graduation spacing varies strongly along its length due to perspective tilt. Hold camera flat overhead.',
+        };
+        continue;
+      }
+
+      const score = peakIdx.length * 0.2 + solidity * 2 + (1 - cv);
+      if (score > bestScore) {
+        bestScore = score;
+        const safeCm = expectedRulerCm >= 5 && expectedRulerCm <= 100 ? expectedRulerCm : 15;
+        bestResult = {
+          label: `Physical Ruler (${safeCm} cm · ${peakIdx.length} ticks verified)`,
+          pixelsPerCm: Number((longPx / safeCm).toFixed(2)),
+          kind: 'ruler',
+          skewPct: Math.round(perspectiveDrift * 100),
+          solidity,
+          markerClipped: false,
+          aspectRatio: Number(ratio.toFixed(2)),
+          longSpanPx: Number(longPx.toFixed(1)),
+          rect: { minX, minY, maxX, maxY },
+        };
+      }
+    }
+  }
+
+  return {
+    detected: bestResult,
+    diagnostic: bestResult ? null : bestDiagnostic,
+  };
+}
+
+/**
  * Connected-component rectangular marker detector for CR80 cards, A4 sheets, and Custom markers.
  * Uses oriented PCA bounding boxes (supporting rotation), border-edge sharpness checks, and subject-isolation checks.
  */
@@ -815,8 +1141,8 @@ function detectRectangularMarkerCandidate(
       if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
 
       if (darkOrMidBg) {
-        // White/cream card or paper sheet on dark/mid surface (tolerates warm indoor lighting)
-        if (!kraft && lum >= Math.max(150, bgLum + 24) && chroma <= 48) {
+        // White/cream card or paper sheet on dark/mid surface (tolerates warm indoor/beige table lighting)
+        if (!kraft && lum >= Math.max(148, bgLum + 20) && chroma <= 48) {
           mask[gy * cols + gx] = 1;
         }
       } else {
@@ -1418,6 +1744,19 @@ export function analyzeRgbaVisualCues(
   // Step 1: Detect calibration markers BEFORE subject segmentation
   const checkerRes = detectCheckerboardMarker(data, w, h);
   const rectRes = detectRectangularMarkerCandidate(data, w, h, bgR, bgG, bgB, expectedRefSpec);
+  const rulerRes =
+    expectedRefSpec?.type === 'ruler' || (!checkerRes.info && !rectRes.detected)
+      ? detectRulerCandidate(
+          data,
+          w,
+          h,
+          bgR,
+          bgG,
+          bgB,
+          expectedRefSpec?.type === 'ruler' ? expectedRefSpec.widthCm : 15.0
+        )
+      : { detected: null, diagnostic: null };
+
   let calibrationDetected: VisualCueSummary['calibrationDetected'] = null;
   let calibrationDiagnostic: CalibrationDiagnostic | null = null;
 
@@ -1430,7 +1769,21 @@ export function analyzeRgbaVisualCues(
       rectRes.detected.kind === expectedRefSpec.type
   );
 
-  if (checkerRes.info && !prefersExpectedRectMarker) {
+  if (expectedRefSpec?.type === 'ruler') {
+    calibrationDetected = rulerRes.detected ?? rectRes.detected ?? (checkerRes.info
+      ? {
+          label: `Calibration Checkerboard (${checkerRes.info.squarePx}×${checkerRes.info.squarePy} px/sq)`,
+          pixelsPerCm: Number((((checkerRes.info.squarePx + checkerRes.info.squarePy) / 2) / 2.0).toFixed(2)),
+          kind: 'checkerboard',
+          skewPct: checkerRes.info.skewPct,
+          solidity: 1,
+          markerClipped: checkerRes.info.markerClipped,
+          aspectRatio: 1,
+          rect: checkerRes.info.rect,
+        }
+      : null);
+    calibrationDiagnostic = rulerRes.diagnostic ?? rectRes.diagnostic;
+  } else if (checkerRes.info && !prefersExpectedRectMarker) {
     calibrationDetected = {
       label: `Calibration Checkerboard (${checkerRes.info.squarePx}×${checkerRes.info.squarePy} px/sq)`,
       pixelsPerCm: Number(
@@ -1444,14 +1797,17 @@ export function analyzeRgbaVisualCues(
       rect: checkerRes.info.rect,
     };
   } else {
-    calibrationDetected = rectRes.detected;
+    calibrationDetected = rectRes.detected ?? rulerRes.detected;
     calibrationDiagnostic =
       rectRes.diagnostic ??
-      (!expectedRefSpec ||
-      expectedRefSpec.type === 'checkerboard' ||
-      checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
+      (expectedRefSpec?.type === 'checkerboard'
         ? checkerRes.diagnostic
-        : null);
+        : rulerRes.diagnostic?.reasonCode === 'partially-occluded' ||
+            rulerRes.diagnostic?.reasonCode === 'clipped-edge'
+          ? rulerRes.diagnostic
+          : !expectedRefSpec || checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
+            ? checkerRes.diagnostic
+            : null);
   }
 
   // Step 2: Segment subject pixels excluding detected calibration marker bounds
@@ -3136,12 +3492,11 @@ function evaluateMarkerAgainstRefSpec(params: {
     diagnostic = null,
   } = params;
 
-  if (refSpec.type === 'ruler') {
+  if (refSpec.type === 'ruler' && (refSpec.widthCm < 5 || refSpec.widthCm > 100)) {
     return {
       valid: false,
       rejectedReason: 'invalid-calibration',
-      errorMessage:
-        'Ruler graduation ticks cannot be verified automatically from a plain photo. Switch to Checkerboard Grid, ID / Credit Card, A4 Sheet, or Custom Rectangular Card.',
+      errorMessage: 'Physical ruler length must be between 5 cm and 100 cm before calibrating.',
       calibrated: null,
     };
   }
@@ -3178,19 +3533,30 @@ function evaluateMarkerAgainstRefSpec(params: {
   if (!markerKind || !basePixelsPerCm) {
     const defaultByType: Record<CalibrationReferenceType, string> = {
       checkerboard:
-        'Photo is clear, but a Calibration Checkerboard Grid was not detected. Place the alternating grid beside the item in even lighting, or enter dimensions manually.',
+        'Photo is clear, but a Calibration Checkerboard Grid was not detected. Place the alternating grid flat beside the item in even lighting, add another calibrated photo, or enter dimensions manually.',
       'credit-card':
-        'Photo is clear, but a CR80 ID / Credit Card (8.56 × 5.40 cm) measurement reference is missing. Place the card flat beside the item with contrasting edges, or enter dimensions manually.',
+        'Photo is clear, but a CR80 ID / Credit / Debit Card (8.56 × 5.40 cm) measurement reference is missing. Place any standard bank/ID card flat beside the item, switch reference type, or enter dimensions manually.',
       'a4-sheet':
-        'Photo is clear, but an A4 Sheet (29.7 × 21.0 cm) measurement reference is missing. Ensure all 4 corners contrast with the surface, or enter dimensions manually.',
+        'Photo is clear, but an A4 Sheet (29.7 × 21.0 cm) measurement reference is missing. Place a sheet flat with all 4 corners contrasting the surface, or enter dimensions manually.',
       custom:
         'Photo is clear, but the custom rectangular reference card matching your entered dimensions was not detected. Place it cleanly beside the item, or enter dimensions manually.',
       ruler:
-        'Photo is clear, but ruler graduation ticks cannot be verified automatically. Switch Calibration Reference to Checkerboard Grid, CR80 ID / Credit Card, or A4 Sheet, or enter dimensions manually.',
+        'Photo is clear, but a graduated Physical Ruler matching your entered length was not detected. Place the full ruler flat with clear markings beside the item, or switch to Card / A4 / Checkerboard.',
     };
+    const isPlacementIssue =
+      diagnostic?.reasonCode === 'partially-occluded' ||
+      diagnostic?.reasonCode === 'blurry-marker' ||
+      diagnostic?.reasonCode === 'clipped-edge' ||
+      diagnostic?.reasonCode === 'unsupported-reference' ||
+      diagnostic?.reasonCode === 'too-small';
     return {
       valid: false,
-      rejectedReason: diagnostic?.reasonCode === 'perspective-tilt' ? 'perspective-tilt' : 'missing-reference',
+      rejectedReason:
+        diagnostic?.reasonCode === 'perspective-tilt'
+          ? 'perspective-tilt'
+          : isPlacementIssue
+            ? 'invalid-calibration'
+            : 'missing-reference',
       errorMessage: diagnostic?.message ?? defaultByType[refSpec.type],
       calibrated: null,
     };
@@ -3201,6 +3567,24 @@ function evaluateMarkerAgainstRefSpec(params: {
       valid: false,
       rejectedReason: 'invalid-calibration',
       errorMessage: `Detected a 2D checkerboard pattern, but ${refSpec.label} is selected. Switch the Calibration Reference selector to Calibration Checkerboard Grid.`,
+      calibrated: null,
+    };
+  }
+
+  if (markerKind === 'ruler' && refSpec.type !== 'ruler') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage: `Detected a graduated ruler, but ${refSpec.label} is selected. Switch Calibration Reference to Physical Ruler / Scale Bar or use a flat card/sheet.`,
+      calibrated: null,
+    };
+  }
+
+  if (refSpec.type === 'ruler' && markerKind !== 'ruler') {
+    return {
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage: `Physical Ruler / Scale Bar selected, but a ${markerLabel ?? 'different marker'} appeared. Switch Calibration Reference selector to match your marker.`,
       calibrated: null,
     };
   }
@@ -3220,7 +3604,7 @@ function evaluateMarkerAgainstRefSpec(params: {
       valid: false,
       rejectedReason: 'invalid-calibration',
       errorMessage:
-        'Detected marker aspect ratio (~1.59:1) matches a CR80 ID / Credit Card, not A4 Paper (1.41:1). Switch Calibration Reference to ID / Credit Card or retake.',
+        'Detected marker aspect ratio (~1.59:1) matches a CR80 ID / Credit Card, not A4 Paper (1.41:1). Switch Calibration Reference to ID / Credit / Debit Card or retake.',
       calibrated: null,
     };
   }
@@ -3243,6 +3627,12 @@ function evaluateMarkerAgainstRefSpec(params: {
     const rawSquarePx = basePixelsPerCm * 2.0;
     resolvedPixelsPerCm = Number((rawSquarePx / refSpec.widthCm).toFixed(2));
     resolvedLabel = `Checkerboard (${refSpec.widthCm} cm squares)`;
+  } else if (refSpec.type === 'ruler' && markerKind === 'ruler') {
+    if (markerRectSpanPx && markerRectSpanPx > 0) {
+      resolvedPixelsPerCm = Number((markerRectSpanPx / refSpec.widthCm).toFixed(2));
+    }
+    resolvedLabel = `Physical Ruler (${refSpec.widthCm} cm)`;
+    resolvedKind = 'ruler';
   } else if (refSpec.type === 'custom' && markerRectSpanPx && markerRectSpanPx > 0) {
     const longCm = Math.max(refSpec.widthCm, refSpec.heightCm);
     resolvedPixelsPerCm = Number((markerRectSpanPx / longCm).toFixed(2));
@@ -3695,11 +4085,13 @@ function buildLineageRecord(
     `${calibrationVersion}|${options.materialType ?? ''}|${options.establishedWallThicknessMm ?? ''}|${dimensionsCm ? `${dimensionsCm.length}x${dimensionsCm.width}x${dimensionsCm.height}` : 'none'}`
   )}`;
 
-  const anyInvalid = presentIds.some((id) => !views[id]?.valid);
+  const anyHardInvalid = presentIds.some(
+    (id) => !views[id]?.valid && views[id]?.rejectedReason !== 'missing-reference'
+  );
   const processingStatus: PipelineProcessingStatus =
     presentIds.length === 0
       ? 'invalidated'
-      : anyInvalid || !dimensionsCm || reconstructionStatus === 'insufficient-data'
+      : anyHardInvalid || !dimensionsCm || reconstructionStatus === 'insufficient-data'
         ? 'failed'
         : 'valid';
 
@@ -3830,11 +4222,16 @@ export function solveMultiViewReconstruction(
   const validViews = presentViews.filter(
     (v) => Boolean(v.valid && v.foregroundPx && v.calibrationDetected)
   );
-  const invalidViews = presentViews.filter((v) => !v.valid);
+  const hardInvalidViews = presentViews.filter(
+    (v) => !v.valid && v.rejectedReason !== 'missing-reference'
+  );
+  const missingRefViews = presentViews.filter(
+    (v) => !v.valid && v.rejectedReason === 'missing-reference'
+  );
 
-  if (invalidViews.length > 0) {
+  if (hardInvalidViews.length > 0) {
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
-    const firstErr = invalidViews[0]?.errorMessage ?? 'An uploaded photo failed validation.';
+    const firstErr = hardInvalidViews[0]?.errorMessage ?? 'An uploaded photo failed validation.';
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
@@ -3843,8 +4240,8 @@ export function solveMultiViewReconstruction(
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
       cameraCalibrated: false,
-      missingViews: invalidViews.map((v) => v.viewId),
-      summaryMessage: `${invalidViews.length} uploaded photo${invalidViews.length === 1 ? '' : 's'} need attention.`,
+      missingViews: hardInvalidViews.map((v) => v.viewId),
+      summaryMessage: `${hardInvalidViews.length} uploaded photo${hardInvalidViews.length === 1 ? '' : 's'} need attention.`,
       cautionMessage: firstErr,
       lineage,
     };
@@ -3852,6 +4249,23 @@ export function solveMultiViewReconstruction(
 
   if (validViews.length === 0) {
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    if (missingRefViews.length > 0) {
+      const refLabel =
+        options.refSpec?.label ?? 'Credit/Debit/ID Card, A4 Sheet, Physical Ruler, or Checkerboard';
+      return {
+        status: 'insufficient-data',
+        dimensionsCm: null,
+        partialDimensionsCm: null,
+        isInternalBox: isBox,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: null,
+        cameraCalibrated: false,
+        missingViews: missingRefViews.map((v) => v.viewId),
+        summaryMessage: 'Calibration Required · Scale reference missing',
+        cautionMessage: `Photo${missingRefViews.length > 1 ? 's are' : ' is'} clear and object classification is preserved, but physical dimensions require a scale reference (${refLabel}) flat beside the item. Add another calibrated photo or enter dimensions manually below.`,
+        lineage,
+      };
+    }
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
@@ -3869,7 +4283,7 @@ export function solveMultiViewReconstruction(
     };
   }
 
-  // Case 1: 1 valid calibrated view -> compute 2 visible axes honestly; never fabricate depth
+  // Case 1: 1 valid calibrated view -> compute 2 visible axes honestly; never fabricate depth or reuse scale on uncalibrated photos
   if (validViews.length === 1) {
     const single = validViews[0];
     const wSingle = single.foregroundPx!.width / single.calibrationDetected!.pixelsPerCm;
@@ -3894,9 +4308,18 @@ export function solveMultiViewReconstruction(
 
     const major = Number(Math.max(wSingle, hSingle).toFixed(1));
     const minor = Number(Math.min(wSingle, hSingle).toFixed(1));
+    const isBottleOrTall =
+      !isBox &&
+      (single.categoryHint === 'drinkware' || major / Math.max(0.1, minor) >= 1.8);
+    const missingRefNote =
+      missingRefViews.length > 0
+        ? ` ${missingRefViews.map((v) => v.detectedViewLabel || v.viewId).join(', ')} lacked a scale reference (one photo's reference cannot calibrate another separate photo)—place a reference there too or enter depth manually.`
+        : '';
     const note = isBox
-      ? `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth and internal clearance require a perpendicular view (or enter the 3rd size manually).`
-      : `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth cannot be inferred from one 2D photo — add 1 perpendicular photo with the reference or enter depth manually.`;
+      ? `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth and internal clearance require a perpendicular view with a reference (or enter the 3rd size manually).${missingRefNote}`
+      : isBottleOrTall
+        ? `Visible height & width measured (${major} × ${minor} cm); hidden depth cannot be verified from a single side photo without a top/perpendicular calibrated photo (or enter depth manually).${missingRefNote}`
+        : `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth cannot be inferred from one 2D photo — add 1 perpendicular photo with the reference or enter depth manually.${missingRefNote}`;
 
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
@@ -3907,8 +4330,12 @@ export function solveMultiViewReconstruction(
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
       cameraCalibrated: Boolean(single.calibrationDetected?.cameraCalibrated),
-      missingViews: ['side'],
-      summaryMessage: `Visible 2D plane: ${major} × ${minor} cm (missing depth axis).`,
+      missingViews:
+        missingRefViews.length > 0 ? missingRefViews.map((v) => v.viewId) : ['side'],
+      summaryMessage:
+        missingRefViews.length > 0
+          ? `Visible 2D plane: ${major} × ${minor} cm · ${missingRefViews.length} view missing reference`
+          : `Visible 2D plane: ${major} × ${minor} cm (missing depth axis).`,
       cautionMessage: note,
       lineage,
     };
@@ -3981,6 +4408,19 @@ export function solveMultiViewReconstruction(
     const dimsOut = { length: sorted[0], width: sorted[1], height: sorted[2] };
     const lineage = buildLineageRecord(views, options, status, dimsOut);
 
+    const baseCaution =
+      status === 'verified'
+        ? 'Camera intrinsics, 6-DoF pose, and multi-view consistency verified.'
+        : !allCameraCalibrated
+          ? `Estimated via ${validViews.length}-photo planar calibration (${maxErrPct}% cross-view variance)${isBox && !hasOpenInterior ? ' without an open-interior view (wall deduction assumed from material preset)' : ''}. Camera intrinsics are unavailable in-browser — confirm dimensions below.`
+          : wallUncertain
+            ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to confirm wall thickness.`
+            : `Moderate perspective/scale variance (${maxErrPct}%). Retake views parallel to the reference plane for tighter consistency.`;
+    const excludedNote =
+      missingRefViews.length > 0
+        ? ` Note: ${missingRefViews.length} photo (${missingRefViews.map((v) => v.detectedViewLabel || v.viewId).join(', ')}) lacked a scale reference and was excluded rather than assuming another photo's scale.`
+        : '';
+
     return {
       status,
       dimensionsCm: dimsOut,
@@ -3989,19 +4429,12 @@ export function solveMultiViewReconstruction(
       wallDeductionMm,
       crossViewDiscrepancyPct: maxErrPct,
       cameraCalibrated: allCameraCalibrated,
-      missingViews: [],
+      missingViews: missingRefViews.map((v) => v.viewId),
       lineage,
       summaryMessage: isBox
         ? `Internal box dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% variance, ${validViews.length} views).`
         : `Product dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% variance, ${validViews.length} views).`,
-      cautionMessage:
-        status === 'verified'
-          ? 'Camera intrinsics, 6-DoF pose, and multi-view consistency verified.'
-          : !allCameraCalibrated
-            ? `Estimated via ${validViews.length}-photo planar calibration (${maxErrPct}% cross-view variance)${isBox && !hasOpenInterior ? ' without an open-interior view (wall deduction assumed from material preset)' : ''}. Camera intrinsics are unavailable in-browser — confirm dimensions below.`
-            : wallUncertain
-              ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to confirm wall thickness.`
-              : `Moderate perspective/scale variance (${maxErrPct}%). Retake views parallel to the reference plane for tighter consistency.`,
+      cautionMessage: `${baseCaution}${excludedNote}`,
     };
   };
 

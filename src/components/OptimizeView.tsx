@@ -318,7 +318,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       return;
     }
 
-    const rejected = viewList.some((v) => !v.valid);
+    const hasHardRejected = viewList.some(
+      (v) => !v.valid && v.rejectedReason !== 'missing-reference'
+    );
+    const hasMissingRefOnly =
+      !hasHardRejected &&
+      viewList.some((v) => v.rejectedReason === 'missing-reference') &&
+      (reconstruction?.crossViewDiscrepancyPct ?? null) === null;
     const frontPreview =
       resolvedViews.front?.previewDataUrl ??
       resolvedViews.top?.previewDataUrl ??
@@ -329,7 +335,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     const metaView =
       resolvedViews.front ?? resolvedViews.side ?? resolvedViews.top ?? resolvedViews.angled;
 
-    if (reconstruction?.dimensionsCm && !rejected) {
+    if (reconstruction?.dimensionsCm && !hasHardRejected) {
       const dims = reconstruction.dimensionsCm;
       setProductPhotoValid(true);
       setHasEstimatedDims(reconstruction.status !== 'verified');
@@ -357,7 +363,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             }
           : {}),
       });
-    } else if (!rejected && viewList.length === 1 && reconstruction?.partialDimensionsCm) {
+    } else if (!hasHardRejected && reconstruction?.partialDimensionsCm) {
       const partial = reconstruction.partialDimensionsCm;
       setProductPhotoValid(true);
       setHasEstimatedDims(false);
@@ -380,6 +386,35 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         photoAssetPath: undefined,
         measurementLineage: undefined,
         ...(metaView && (nextIsDemo || !currentProduct.name.trim())
+          ? {
+              fragile: Boolean(metaView.suggestedFragile),
+              keepUpright: Boolean(metaView.suggestedKeepUpright),
+            }
+          : {}),
+      });
+    } else if (hasMissingRefOnly) {
+      // Photo is clear & classified cleanly, merely missing scale calibration:
+      // preserve photo preview, inferred product/view classification, and allow manual dimension entry
+      const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
+      setProductPhotoValid(true);
+      setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      setSubmitError(null);
+      const nextName =
+        !currentProduct.name.trim() && metaView?.suggestedName
+          ? metaView.suggestedName
+          : currentProduct.name;
+      onChangeProduct({
+        ...currentProduct,
+        name: nextName,
+        category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
+        length: hadAutoDims ? 0 : currentProduct.length,
+        width: hadAutoDims ? 0 : currentProduct.width,
+        height: hadAutoDims ? 0 : currentProduct.height,
+        hasPhoto: true,
+        photoAssetPath: undefined,
+        measurementLineage: reconstruction?.lineage,
+        ...(metaView && !currentProduct.name.trim()
           ? {
               fragile: Boolean(metaView.suggestedFragile),
               keepUpright: Boolean(metaView.suggestedKeepUpright),
@@ -477,7 +512,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   );
 
   const hasActiveProductViews = Object.keys(productViews).length > 0;
-  const rejectedProductView = Object.values(productViews).find((v) => v && !v.valid);
+  const rejectedProductView = Object.values(productViews).find(
+    (v) => v && !v.valid && v.rejectedReason !== 'missing-reference'
+  );
+  const missingRefProductView = Object.values(productViews).find(
+    (v) => v && !v.valid && v.rejectedReason === 'missing-reference'
+  );
   const isProductPhotoRejected = Boolean(rejectedProductView);
   const productPhotoError = rejectedProductView?.errorMessage ?? null;
   const isProductPartialOneView =
@@ -485,6 +525,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     !isProductPhotoRejected &&
     Boolean(productReconstruction?.partialDimensionsCm) &&
     !productReconstruction?.dimensionsCm;
+  const isProductCalibrationMissingOnly =
+    hasActiveProductViews &&
+    !isProductPhotoRejected &&
+    Boolean(missingRefProductView) &&
+    !productReconstruction?.dimensionsCm &&
+    !isProductPartialOneView &&
+    (productReconstruction?.crossViewDiscrepancyPct ?? null) === null;
   const productLineageBroken =
     product.measurementLineage?.processingStatus === 'failed' ||
     product.measurementLineage?.processingStatus === 'invalidated';
@@ -510,9 +557,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   const isPhotoGateBlocked =
     isProductPhotoRejected ||
-    (productLineageBroken && !isProductPartialOneView) ||
+    (productLineageBroken &&
+      !isProductPartialOneView &&
+      !(isProductCalibrationMissingOnly && liveValidationErrors.length === 0)) ||
     (hasActiveProductViews &&
       !isProductPartialOneView &&
+      !(isProductCalibrationMissingOnly && liveValidationErrors.length === 0) &&
       (!productPhotoValid || !productReconstruction?.dimensionsCm)) ||
     hasEstimatedDims ||
     isBoxDraftBrokenOrPending;
@@ -674,15 +724,20 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
     if (
       isProductPhotoRejected ||
-      (productLineageBroken && !isProductPartialOneView) ||
+      (productLineageBroken &&
+        !isProductPartialOneView &&
+        !(isProductCalibrationMissingOnly && validateProduct(productRef.current).length === 0)) ||
       (hasActiveProductViews &&
         !isProductPartialOneView &&
+        !(isProductCalibrationMissingOnly && validateProduct(productRef.current).length === 0) &&
         (!productPhotoValid || !productReconstruction?.dimensionsCm))
     ) {
       setSubmitError(
         isProductPhotoRejected && productPhotoError
           ? productPhotoError
-          : 'Complete or replace invalid product photos above before optimizing.'
+          : isProductCalibrationMissingOnly
+            ? 'Photo is clear, but scale reference is missing. Add a calibrated photo above, or enter Product Length, Width, and Height manually.'
+            : 'Complete or replace invalid product photos above before optimizing.'
       );
       return;
     }
@@ -1113,10 +1168,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         ? 'Estimated'
                         : productReconstruction.status === 'verified'
                           ? 'Verified'
-                          : productReconstruction.status === 'insufficient-data' &&
-                              liveValidationErrors.length > 0
-                            ? 'Insufficient data'
-                            : 'Confirmed'}
+                          : isProductCalibrationMissingOnly
+                            ? liveValidationErrors.length === 0
+                              ? 'Manual Confirmed'
+                              : 'Calibration required'
+                            : productReconstruction.status === 'insufficient-data' &&
+                                liveValidationErrors.length > 0
+                              ? 'Insufficient data'
+                              : 'Confirmed'}
                     </span>
                   )}
                 </div>
@@ -1484,8 +1543,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           ? productPhotoError
                           : hasActiveProductViews &&
                               !isProductPartialOneView &&
-                              (!productPhotoValid || !productReconstruction?.dimensionsCm)
-                            ? 'Add another product angle or remove conflicting photos to compute L × W × H.'
+                              isProductCalibrationMissingOnly &&
+                              liveValidationErrors.length > 0
+                            ? 'Photo is clear, but calibration reference is missing. Add a calibrated photo above, or enter Product Length, Width, and Height manually.'
+                            : hasActiveProductViews &&
+                                !isProductPartialOneView &&
+                                !(isProductCalibrationMissingOnly && liveValidationErrors.length === 0) &&
+                                (!productPhotoValid || !productReconstruction?.dimensionsCm)
+                              ? 'Add another product angle or remove conflicting photos to compute L × W × H.'
                             : boxUploadRejected
                               ? 'Replace or remove the rejected box upload image before optimizing.'
                               : boxPipelineState.pendingConfirm

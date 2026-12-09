@@ -159,7 +159,15 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const effectiveTargetBoxId = initialBox?.id ?? activeTargetBoxId ?? null;
 
-  const hasRejectedBoxView = Object.values(boxViews).some((v) => v && !v.valid);
+  const hasRejectedBoxView = Object.values(boxViews).some(
+    (v) => v && !v.valid && v.rejectedReason !== 'missing-reference'
+  );
+  const onlyMissingBoxRef =
+    Object.values(boxViews).some((v) => v && v.rejectedReason === 'missing-reference') &&
+    !hasRejectedBoxView &&
+    (boxReconstruction?.crossViewDiscrepancyPct ?? null) === null &&
+    !boxReconstruction?.dimensionsCm &&
+    !boxReconstruction?.partialDimensionsCm;
   const activeThumbUrl =
     boxViews.front?.previewDataUrl ??
     boxViews.side?.previewDataUrl ??
@@ -235,10 +243,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       return;
     }
 
-    const rejected = viewList.some((v) => !v.valid);
+    const hasHardRejected = viewList.some(
+      (v) => !v.valid && v.rejectedReason !== 'missing-reference'
+    );
+    const hasMissingRefOnly =
+      !hasHardRejected &&
+      viewList.some((v) => v.rejectedReason === 'missing-reference') &&
+      (reconstruction?.crossViewDiscrepancyPct ?? null) === null;
     onPhotoPresentChange?.(true);
 
-    if (reconstruction?.dimensionsCm && !rejected) {
+    if (reconstruction?.dimensionsCm && !hasHardRejected) {
       const dims = reconstruction.dimensionsCm;
       setLength(String(dims.length));
       setWidth(String(dims.width));
@@ -262,7 +276,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         isDemo: hasDemo,
         reconstruction,
       });
-    } else if (reconstruction?.partialDimensionsCm && !rejected && viewList.length === 1) {
+    } else if (reconstruction?.partialDimensionsCm && !hasHardRejected) {
       const partial = reconstruction.partialDimensionsCm;
       const hadMultiViewDims = Boolean(previousResult?.dimensionsCm);
       setLength(String(partial.axis1Cm));
@@ -288,17 +302,35 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         isDemo: hasDemo,
         reconstruction,
       });
+    } else if (hasMissingRefOnly) {
+      const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
+      if (hadAutoDims) {
+        setLength('');
+        setWidth('');
+        setHeight('');
+        confirmedBoxResultVersionRef.current = null;
+      }
+      onBoxValidationChange?.(true, false);
+      emitPipelineState({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: true,
+        valid: !hadAutoDims,
+        rejected: false,
+        pendingConfirm: Boolean(effectiveTargetBoxId && hadAutoDims),
+        isDemo: hasDemo,
+        reconstruction,
+      });
     } else {
       // Clear stale extracted dimensions immediately on invalid or conflicting multi-view replacement
       setLength('');
       setWidth('');
       setHeight('');
-      onBoxValidationChange?.(false, rejected);
+      onBoxValidationChange?.(false, hasHardRejected);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
         valid: false,
-        rejected,
+        rejected: hasHardRejected,
         pendingConfirm: false,
         isDemo: hasDemo,
         reconstruction,
@@ -540,7 +572,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     if (
       boxReconstruction &&
       boxReconstruction.status === 'insufficient-data' &&
-      !boxReconstruction.partialDimensionsCm
+      !boxReconstruction.partialDimensionsCm &&
+      !onlyMissingBoxRef
     ) {
       setErrorMsg(boxReconstruction.cautionMessage);
       return;
@@ -652,13 +685,17 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     ) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
     }
+    if (onlyMissingBoxRef && (!fieldValue || parseFloat(fieldValue) <= 0)) {
+      return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Manual</span>;
+    }
     return <span className="ml-1 text-[10px] font-semibold text-[var(--rose-text)]">Insufficient data</span>;
   };
 
   const isBrokenMultiView =
     boxReconstruction !== null &&
     boxReconstruction.status === 'insufficient-data' &&
-    !boxReconstruction.partialDimensionsCm;
+    !boxReconstruction.partialDimensionsCm &&
+    !onlyMissingBoxRef;
   const submitBlocked =
     isBoxAnalyzing ||
     hasRejectedBoxView ||
