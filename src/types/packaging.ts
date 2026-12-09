@@ -164,6 +164,8 @@ export interface CapturedViewAnalysis {
   rawPixelsPerCmBase?: number | null;
   rawMarkerKind?: CalibrationReferenceType | null;
   rawMarkerRectSpanPx?: number | null;
+  isDemoExample?: boolean;
+  viewIdentificationSummary?: string;
 }
 
 export interface MultiViewReconstructionResult {

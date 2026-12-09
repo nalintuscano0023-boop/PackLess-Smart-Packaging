@@ -31,6 +31,7 @@ export interface BoxPipelineStatus {
   valid: boolean;
   rejected: boolean;
   pendingConfirm: boolean;
+  isDemo: boolean;
   reconstruction: MultiViewReconstructionResult | null;
 }
 
@@ -131,9 +132,15 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     setBoxReconstruction(reconstruction);
 
     const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
+    const hasDemo = viewList.some((v) => Boolean(v.isDemoExample));
     if (viewList.length === 0) {
       onPhotoPresentChange?.(Boolean(savedPhotoUrl));
       const baseValid = Boolean(savedPhotoUrl && initialBox?.hasPhoto);
+      if (initialBox) {
+        setLength(String(initialBox.length));
+        setWidth(String(initialBox.width));
+        setHeight(String(initialBox.height));
+      }
       onBoxValidationChange?.(baseValid, false);
       onPipelineStateChange?.({
         targetBoxId: effectiveTargetBoxId,
@@ -141,6 +148,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         valid: baseValid,
         rejected: false,
         pendingConfirm: false,
+        isDemo: false,
         reconstruction: null,
       });
       return;
@@ -168,6 +176,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         valid: true,
         rejected: false,
         pendingConfirm: Boolean(effectiveTargetBoxId && needsConfirm),
+        isDemo: hasDemo,
         reconstruction,
       });
     } else {
@@ -182,6 +191,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         valid: false,
         rejected,
         pendingConfirm: false,
+        isDemo: hasDemo,
         reconstruction,
       });
     }
@@ -214,12 +224,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const hasInitialValid = Boolean(nextPhoto && initialBox?.hasPhoto);
     onPhotoPresentChange?.(Boolean(nextPhoto));
     onBoxValidationChange?.(hasInitialValid, false);
-    onPipelineStateChange?.({
+      onPipelineStateChange?.({
       targetBoxId: initialBox?.id ?? null,
       hasActiveViews: false,
       valid: hasInitialValid,
       rejected: false,
       pendingConfirm: false,
+      isDemo: false,
       reconstruction: null,
     });
     setStampInput('');
@@ -371,6 +382,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       valid: true,
       rejected: false,
       pendingConfirm: false,
+      isDemo: false,
       reconstruction: boxReconstruction,
     });
     onSaveBoxWithPhoto(box, activeThumbUrl);

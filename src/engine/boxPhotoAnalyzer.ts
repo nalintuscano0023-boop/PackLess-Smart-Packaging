@@ -461,7 +461,7 @@ function detectCheckerboardMarker(
         if (uniform && minContrast >= 20 && minContrast < 36) {
           sawSubthresholdRuns = true;
         }
-        if (uniform && avg < 4 && minContrast >= 36) {
+        if (chain.length >= 4 && uniform && avg < 4 && minContrast >= 36) {
           sawTooSmallRuns = true;
         }
         if (uniform && avg >= 4 && avg <= 96 && minContrast >= 36) {
@@ -932,7 +932,7 @@ function detectRectangularMarkerCandidate(
       }
       continue;
     }
-    if (frameFrac > 0.42) continue;
+    if (frameFrac > 0.42 || ratio > 3.5) continue;
 
     if (edgeRatio < 0.25 || meanBorderGrad < 12) {
       if (!bestDiagnostic && solidity >= 0.65) {
@@ -2881,6 +2881,20 @@ export async function analyzeCaptureView(
     });
   }
 
+  const prodMeta =
+    targetKind === 'product'
+      ? inferProductSuggestions(ocrRawText, file.name || '', [], cues.aspectHint, {
+          shapeAspectRatio: cues.shapeAspectRatio,
+          foregroundPx: cues.foregroundPx,
+          imageQualityOk: cues.imageQualityOk,
+        })
+      : null;
+
+  const viewIdentificationSummary =
+    targetKind === 'product'
+      ? `Product view identified${prodMeta?.categoryLabel ? `: ${prodMeta.categoryLabel}` : ''}${cues.aspectHint ? ` · ${cues.aspectHint}` : ''}`
+      : `Cardboard box view identified (${cues.structureState === 'open' ? 'open interior visible' : cues.structureState === 'closed' ? 'closed exterior' : 'exterior structure'})`;
+
   const markerCheck = evaluateMarkerAgainstRefSpec({
     refSpec,
     markerKind: rawMarkerKind,
@@ -2908,6 +2922,15 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
+      viewIdentificationSummary,
+      ...(prodMeta
+        ? {
+            categoryHint: prodMeta.category,
+            suggestedName: prodMeta.suggestedName,
+            suggestedFragile: prodMeta.suggestedFragile,
+            suggestedKeepUpright: prodMeta.suggestedKeepUpright,
+          }
+        : {}),
     });
   }
 
@@ -2935,17 +2958,9 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
+      viewIdentificationSummary,
     });
   }
-
-  const prodMeta =
-    targetKind === 'product'
-      ? inferProductSuggestions(ocrRawText, file.name || '', [], cues.aspectHint, {
-          shapeAspectRatio: cues.shapeAspectRatio,
-          foregroundPx: cues.foregroundPx,
-          imageQualityOk: cues.imageQualityOk,
-        })
-      : null;
 
   return finalizeView({
     viewId,
@@ -2961,6 +2976,7 @@ export async function analyzeCaptureView(
     structureState: cues.structureState,
     ocrRawText,
     parsedStamp,
+    viewIdentificationSummary,
     ...(prodMeta
       ? {
           categoryHint: prodMeta.category,

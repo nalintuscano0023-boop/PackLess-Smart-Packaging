@@ -188,6 +188,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     valid: false,
     rejected: false,
     pendingConfirm: false,
+    isDemo: false,
     reconstruction: null,
   });
 
@@ -1079,7 +1080,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     ) {
                       setSubmittedRun(null);
                       const targetId = nextState.targetBoxId;
-                      if (targetId && (!nextState.valid || nextState.rejected)) {
+                      // Do not alter or invalidate saved user boxes when previewing a demo example
+                      if (!nextState.isDemo && targetId && (!nextState.valid || nextState.rejected)) {
                         const existingBox = boxes.find((b) => b.id === targetId);
                         if (
                           existingBox &&
@@ -1116,6 +1118,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       valid: false,
                       rejected: false,
                       pendingConfirm: false,
+                      isDemo: false,
                       reconstruction: null,
                     });
                     setBoxUploadValid(false);

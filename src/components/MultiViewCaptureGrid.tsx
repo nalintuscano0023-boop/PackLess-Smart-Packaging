@@ -30,6 +30,55 @@ interface MultiViewCaptureGridProps {
   reconstruction: MultiViewReconstructionResult | null;
 }
 
+interface DemoExampleSpec {
+  id: string;
+  label: string;
+  imagePath: string;
+  filename: string;
+}
+
+const PRODUCT_DEMO_EXAMPLES: readonly DemoExampleSpec[] = [
+  {
+    id: 'demo-smartphone',
+    label: 'Smartphone',
+    imagePath: '/demo-products/smartphone.png',
+    filename: 'smartphone-demo.png',
+  },
+  {
+    id: 'demo-water-bottle',
+    label: 'Water Bottle',
+    imagePath: '/demo-products/water-bottle.png',
+    filename: 'water-bottle-demo.png',
+  },
+  {
+    id: 'demo-running-shoe',
+    label: 'Running Shoe',
+    imagePath: '/demo-products/shoes.png',
+    filename: 'running-shoe-demo.png',
+  },
+];
+
+const BOX_DEMO_EXAMPLES: readonly DemoExampleSpec[] = [
+  {
+    id: 'demo-small-box',
+    label: 'Small Shipping Box',
+    imagePath: '/demo-boxes/small-box.png',
+    filename: 'small-box-demo.png',
+  },
+  {
+    id: 'demo-medium-box',
+    label: 'Medium Shipping Box',
+    imagePath: '/demo-boxes/medium-box.png',
+    filename: 'medium-box-demo.png',
+  },
+  {
+    id: 'demo-large-box',
+    label: 'Large Shipping Box',
+    imagePath: '/demo-boxes/large-box.png',
+    filename: 'large-box-demo.png',
+  },
+];
+
 const VIEW_SLOTS: Array<{
   id: CaptureViewId;
   productLabel: string;
@@ -58,11 +107,18 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     angled: null,
   });
   const [loadingSlot, setLoadingSlot] = useState<CaptureViewId | null>(null);
+  const [loadingDemoId, setLoadingDemoId] = useState<string | null>(null);
+  const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
+
+  const demoExamples = targetKind === 'box' ? BOX_DEMO_EXAMPLES : PRODUCT_DEMO_EXAMPLES;
 
   const handleFile = async (viewId: CaptureViewId, file: File | undefined | null) => {
     if (!file) return;
     setSlotError(null);
+    if (viewId === 'front') {
+      setActiveDemoId(null);
+    }
     setLoadingSlot(viewId);
     try {
       const result = await analyzeCaptureView(file, viewId, targetKind, refSpec);
@@ -78,6 +134,54 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       setLoadingSlot(null);
       const inp = inputRefs.current[viewId];
       if (inp) inp.value = '';
+    }
+  };
+
+  const handleSelectDemo = async (demo: DemoExampleSpec) => {
+    // Toggle off cleanly if clicking the active demo card
+    if (activeDemoId === demo.id && views.front?.isDemoExample) {
+      setActiveDemoId(null);
+      setSlotError(null);
+      onRemoveView('front');
+      return;
+    }
+    // Protect existing user-uploaded Front view from accidental overwrite
+    if (views.front && !views.front.isDemoExample) {
+      setSlotError(
+        'Remove or replace your uploaded Front photo before loading a demo example.'
+      );
+      return;
+    }
+    setSlotError(null);
+    setLoadingDemoId(demo.id);
+    setLoadingSlot('front');
+    try {
+      const res = await fetch(demo.imagePath);
+      if (!res.ok) {
+        throw new Error(`Could not load ${demo.label} demo image.`);
+      }
+      const blob = await res.blob();
+      const file = new File([blob], demo.filename, { type: blob.type || 'image/png' });
+      const analyzed = await analyzeCaptureView(file, 'front', targetKind, refSpec);
+      const demoResult: CapturedViewAnalysis = {
+        ...analyzed,
+        isDemoExample: true,
+      };
+      setActiveDemoId(demo.id);
+      onUpdateView('front', demoResult);
+      if (!demoResult.valid && demoResult.errorMessage) {
+        const prefix = demoResult.viewIdentificationSummary
+          ? `${demoResult.viewIdentificationSummary} · `
+          : '';
+        setSlotError(`DEMO (${demo.label}): ${prefix}${demoResult.errorMessage}`);
+      }
+    } catch (err) {
+      setSlotError(
+        err instanceof Error ? err.message : `Could not load ${demo.label} demo image.`
+      );
+    } finally {
+      setLoadingDemoId(null);
+      setLoadingSlot(null);
     }
   };
 
@@ -267,11 +371,18 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 </div>
               ) : viewData ? (
                 <div className="space-y-1.5 pt-1">
-                  <img
-                    src={viewData.previewDataUrl}
-                    alt={`${targetKind} ${label} preview`}
-                    className="w-full h-12 object-cover rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
-                  />
+                  <div className="relative">
+                    <img
+                      src={viewData.previewDataUrl}
+                      alt={`${targetKind} ${label} preview`}
+                      className="w-full h-12 object-cover rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
+                    />
+                    {viewData.isDemoExample && (
+                      <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-white text-[9px] font-semibold leading-tight shadow-xs">
+                        Demo
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center justify-center gap-2 text-[10px]">
                     <button
                       type="button"
@@ -284,6 +395,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       type="button"
                       onClick={() => {
                         setSlotError(null);
+                        if (slot.id === 'front') setActiveDemoId(null);
                         onRemoveView(slot.id);
                       }}
                       className="inline-flex items-center gap-0.5 text-[var(--rose-text)] font-medium hover:underline cursor-pointer"
@@ -351,6 +463,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
               </span>
             )}
           </div>
+          {views.front?.viewIdentificationSummary && (
+            <p className="text-[10px] font-medium opacity-95">
+              {views.front.viewIdentificationSummary}
+            </p>
+          )}
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>
           {reconstruction.lineage && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-[10px] font-mono opacity-75">
@@ -368,6 +485,55 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           )}
         </div>
       )}
+
+      {/* Try a demo: strictly 3 selectable example images per upload section */}
+      <div className="pt-2 border-t border-[var(--border-default)] space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+            Try a demo
+          </span>
+          <span className="text-[10px] text-[var(--text-secondary)]">
+            Demo example · runs real validation (uncalibrated)
+          </span>
+        </div>
+        <div
+          className="grid grid-cols-3 gap-2"
+          aria-label={targetKind === 'box' ? 'Box demo photos' : 'Product demo photos'}
+        >
+          {demoExamples.map((demo) => {
+            const isSelected = activeDemoId === demo.id && Boolean(views.front?.isDemoExample);
+            const isLoadingThis = loadingDemoId === demo.id;
+            return (
+              <button
+                key={demo.id}
+                type="button"
+                onClick={() => void handleSelectDemo(demo)}
+                disabled={Boolean(loadingDemoId)}
+                aria-pressed={isSelected}
+                className={`group rounded-lg border p-1.5 text-left transition-colors cursor-pointer disabled:opacity-60 flex flex-col gap-1 ${
+                  isSelected
+                    ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]/55'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface-subtle)] hover:border-[var(--border-sage)] hover:bg-[var(--bg-surface)]'
+                }`}
+              >
+                <div className="relative overflow-hidden rounded border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                  <img
+                    src={demo.imagePath}
+                    alt={`${demo.label} demo example`}
+                    className="w-full h-11 object-cover"
+                  />
+                  <span className="absolute top-0.5 right-0.5 rounded px-1 py-0.2 bg-black/65 text-white text-[8px] font-semibold uppercase tracking-wide">
+                    Demo
+                  </span>
+                </div>
+                <span className="text-[10px] font-medium text-[var(--text-primary)] leading-tight truncate">
+                  {isLoadingThis ? 'Checking…' : demo.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 };
