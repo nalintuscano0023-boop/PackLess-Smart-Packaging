@@ -294,6 +294,22 @@ export interface CalibrationDiagnostic {
   message: string;
 }
 
+export interface ImageSharpnessMetrics {
+  maxGrad: number;
+  maxAbsLap: number;
+  lumSpan: number;
+  edgeCount: number;
+  strongEdgeCount: number;
+  edgeAcuity: number;
+  strongEdgeAcuity: number;
+  edgeLapVariance: number;
+  sharpEdgeRatio: number;
+  edgePixelRatio: number;
+  peaks: Array<{ x: number; y: number; grad: number }>;
+  isSevereBlur: boolean;
+  blurReason: string | null;
+}
+
 export interface VisualCueSummary {
   cardboardToneDetected: boolean;
   cardboardFgRatio: number;
@@ -307,6 +323,9 @@ export interface VisualCueSummary {
   structureState: 'open' | 'closed' | 'unknown';
   shapeAspectRatio: number | null;
   foregroundPx: { width: number; height: number } | null;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  sharpness?: ImageSharpnessMetrics;
   calibrationDetected: {
     label: string;
     pixelsPerCm: number;
@@ -796,8 +815,8 @@ function detectRectangularMarkerCandidate(
       if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
 
       if (darkOrMidBg) {
-        // White/cream card or paper sheet on dark/mid surface (handles warm indoor lighting)
-        if (!kraft && lum >= Math.max(155, bgLum + 26) && chroma <= 42) {
+        // White/cream card or paper sheet on dark/mid surface (tolerates warm indoor lighting)
+        if (!kraft && lum >= Math.max(150, bgLum + 24) && chroma <= 48) {
           mask[gy * cols + gx] = 1;
         }
       } else {
@@ -888,7 +907,7 @@ function detectRectangularMarkerCandidate(
           );
           edgeTotal++;
           gradSum += lOut;
-          if (lOut >= 16) edgeHits++;
+          if (lOut >= 10) edgeHits++;
         }
       }
 
@@ -990,18 +1009,8 @@ function detectRectangularMarkerCandidate(
     }
     if (frameFrac > 0.42 || ratio > 3.5) continue;
 
-    if (edgeRatio < 0.25 || meanBorderGrad < 12) {
-      if (!bestDiagnostic && solidity >= 0.65) {
-        bestDiagnostic = {
-          reasonCode: 'blurry-marker',
-          message: 'Reference border is too blurry or washed out. Focus clearly on the card/sheet beside the item.',
-        };
-      }
-      continue;
-    }
-
     if (solidity < 0.78) {
-      if (solidity >= 0.45 && edgeRatio >= 0.3) {
+      if (solidity >= 0.45 && edgeRatio >= 0.25) {
         bestDiagnostic = {
           reasonCode: 'partially-occluded',
           message: 'Reference marker appears partially covered or overlapping another object. Keep all 4 edges clear and unblocked.',
@@ -1021,6 +1030,16 @@ function detectRectangularMarkerCandidate(
         bestDiagnostic = {
           reasonCode: 'perspective-tilt',
           message: 'Reference rectangle appears heavily elongated by perspective tilt. Hold camera flat above the measurement plane.',
+        };
+      }
+      continue;
+    }
+
+    if (edgeRatio < 0.14 || meanBorderGrad < 7) {
+      if (!bestDiagnostic && solidity >= 0.78) {
+        bestDiagnostic = {
+          reasonCode: 'blurry-marker',
+          message: 'Reference card border is too blurry or washed out against the surface. Refocus or place the card on a contrasting backdrop.',
         };
       }
       continue;
@@ -1060,25 +1079,266 @@ function detectRectangularMarkerCandidate(
   };
 }
 
+/**
+ * Pure 1-pixel discrete Laplacian & gradient sharpness estimator.
+ * Evaluates true 1 px neighbor stencils (never strided edge differences) so crisp high-res photos,
+ * natural anti-aliased transitions, and smooth matte surfaces are not falsely rejected as blurry.
+ */
+export function measureImageSharpness(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  lumSpanHint?: number
+): ImageSharpnessMetrics {
+  if (w < 6 || h < 6 || data.length < w * h * 4) {
+    return {
+      maxGrad: 0,
+      maxAbsLap: 0,
+      lumSpan: 0,
+      edgeCount: 0,
+      strongEdgeCount: 0,
+      edgeAcuity: 0,
+      strongEdgeAcuity: 0,
+      edgeLapVariance: 0,
+      sharpEdgeRatio: 0,
+      edgePixelRatio: 0,
+      peaks: [],
+      isSevereBlur: false,
+      blurReason: null,
+    };
+  }
+
+  const step = Math.max(1, Math.floor(Math.max(w, h) / 360));
+  const minPeakDistSq = Math.pow(Math.max(24, Math.min(w, h) * 0.18), 2);
+  let totalSamples = 0;
+  let minLum = 255;
+  let maxLum = 0;
+  let maxGrad = 0;
+  let maxAbsLap = 0;
+  let edgeCount = 0;
+  let sharpEdgeCount = 0;
+  let edgeGradSum = 0;
+  let edgeLapSum = 0;
+  let edgeLapSqSum = 0;
+  let strongEdgeCount = 0;
+  let strongGradSum = 0;
+  let strongLapSum = 0;
+  let peak1: { x: number; y: number; grad: number } | null = null;
+  let peak2: { x: number; y: number; grad: number } | null = null;
+
+  const lumAt = (px: number, py: number): number => {
+    const idx = (py * w + px) * 4;
+    return (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+  };
+
+  for (let y = 1; y < h - 1; y += step) {
+    for (let x = 1; x < w - 1; x += step) {
+      const lC = lumAt(x, y);
+      totalSamples++;
+      if (lC < minLum) minLum = lC;
+      if (lC > maxLum) maxLum = lC;
+
+      const lL = lumAt(x - 1, y);
+      const lR = lumAt(x + 1, y);
+      const lU = lumAt(x, y - 1);
+      const lD = lumAt(x, y + 1);
+
+      const gx = (lR - lL) * 0.5;
+      const gy = (lD - lU) * 0.5;
+      const grad = Math.hypot(gx, gy);
+      const absLap = Math.abs(4 * lC - lL - lR - lU - lD);
+
+      if (grad > maxGrad) maxGrad = grad;
+      if (absLap > maxAbsLap) maxAbsLap = absLap;
+
+      if (!peak1 || grad > peak1.grad) {
+        if (peak1) {
+          const dSq = (x - peak1.x) * (x - peak1.x) + (y - peak1.y) * (y - peak1.y);
+          if (dSq >= minPeakDistSq && (!peak2 || peak1.grad > peak2.grad)) {
+            peak2 = peak1;
+          }
+        }
+        peak1 = { x, y, grad };
+      } else if (!peak2 || grad > peak2.grad) {
+        const dSq = (x - peak1.x) * (x - peak1.x) + (y - peak1.y) * (y - peak1.y);
+        if (dSq >= minPeakDistSq) {
+          peak2 = { x, y, grad };
+        }
+      }
+
+      if (grad >= 5) {
+        edgeCount++;
+        edgeGradSum += grad;
+        edgeLapSum += absLap;
+        edgeLapSqSum += absLap * absLap;
+        if (absLap >= 10) sharpEdgeCount++;
+      }
+      if (grad >= 10) {
+        strongEdgeCount++;
+        strongGradSum += grad;
+        strongLapSum += absLap;
+      }
+    }
+  }
+
+  const lumSpan = lumSpanHint ?? Math.max(0, maxLum - minLum);
+  const edgeAcuity = edgeGradSum > 0 ? edgeLapSum / edgeGradSum : 0;
+  const strongEdgeAcuity = strongGradSum > 0 ? strongLapSum / strongGradSum : edgeAcuity;
+  const edgeLapVariance = edgeCount > 0 ? edgeLapSqSum / edgeCount : 0;
+  const sharpEdgeRatio = edgeCount > 0 ? sharpEdgeCount / edgeCount : 0;
+  const edgePixelRatio = totalSamples > 0 ? edgeCount / totalSamples : 0;
+  const normMaxLap = maxAbsLap / Math.max(20, lumSpan);
+  const peaks = [peak1, peak2].filter(
+    (p): p is { x: number; y: number; grad: number } => p !== null && p.grad >= 4
+  );
+
+  let isSevereBlur = false;
+  let blurReason: string | null = null;
+  if (lumSpan >= 28 && (maxGrad < 6 || edgeCount === 0)) {
+    isSevereBlur = true;
+    blurReason =
+      'Image is genuinely blurry or out of focus—no crisp object edges could be resolved. Hold steady or tap to focus and retake.';
+  } else if (
+    lumSpan >= 24 &&
+    edgeCount >= 10 &&
+    strongEdgeAcuity < 0.3 &&
+    edgeAcuity < 0.34 &&
+    (maxAbsLap < 14 || (normMaxLap < 0.12 && sharpEdgeRatio < 0.16 && edgeLapVariance < 70))
+  ) {
+    isSevereBlur = true;
+    blurReason =
+      'Image is genuinely blurry or out of focus—subject edges appear smeared. Retake sharply focused on the item.';
+  }
+
+  return {
+    maxGrad: Number(maxGrad.toFixed(2)),
+    maxAbsLap: Number(maxAbsLap.toFixed(2)),
+    lumSpan: Number(lumSpan.toFixed(1)),
+    edgeCount,
+    strongEdgeCount,
+    edgeAcuity: Number(edgeAcuity.toFixed(3)),
+    strongEdgeAcuity: Number(strongEdgeAcuity.toFixed(3)),
+    edgeLapVariance: Number(edgeLapVariance.toFixed(1)),
+    sharpEdgeRatio: Number(sharpEdgeRatio.toFixed(3)),
+    edgePixelRatio: Number(edgePixelRatio.toFixed(4)),
+    peaks,
+    isSevereBlur,
+    blurReason,
+  };
+}
+
+function extractNativeSharpnessAtPeaks(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  targetW: number,
+  targetH: number,
+  peaks: Array<{ x: number; y: number }>
+): ImageSharpnessMetrics | null {
+  if (typeof document === 'undefined' || peaks.length === 0) return null;
+  const scaleX = targetW / Math.max(1, srcW);
+  const scaleY = targetH / Math.max(1, srcH);
+  if (Math.min(scaleX, scaleY) >= 0.75) return null;
+
+  const cropSize = Math.min(160, srcW, srcH);
+  if (cropSize < 32) return null;
+
+  const scratch = document.createElement('canvas');
+  scratch.width = cropSize;
+  scratch.height = cropSize;
+  const sctx = scratch.getContext('2d', { willReadFrequently: true });
+  if (!sctx) return null;
+
+  let best: ImageSharpnessMetrics | null = null;
+  for (const pt of peaks.slice(0, 2)) {
+    const cx = Math.round(pt.x / scaleX);
+    const cy = Math.round(pt.y / scaleY);
+    const sx = Math.max(0, Math.min(srcW - cropSize, cx - Math.floor(cropSize / 2)));
+    const sy = Math.max(0, Math.min(srcH - cropSize, cy - Math.floor(cropSize / 2)));
+    sctx.clearRect(0, 0, cropSize, cropSize);
+    sctx.drawImage(source, sx, sy, cropSize, cropSize, 0, 0, cropSize, cropSize);
+    const patch = sctx.getImageData(0, 0, cropSize, cropSize).data;
+    const m = measureImageSharpness(patch, cropSize, cropSize);
+    if (!best || m.maxAbsLap > best.maxAbsLap || m.strongEdgeAcuity > best.strongEdgeAcuity) {
+      best = m;
+    }
+  }
+  return best;
+}
+
 function analyzeCanvasVisualCues(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  expectedRefSpec?: CalibrationReferenceSpec
+  expectedRefSpec?: CalibrationReferenceSpec,
+  options?: {
+    origW?: number;
+    origH?: number;
+    sourceForNativeCheck?: CanvasImageSource;
+  }
 ): VisualCueSummary {
   const imgData = ctx.getImageData(0, 0, w, h);
-  return analyzeRgbaVisualCues(imgData.data, w, h, expectedRefSpec);
+  const origW = options?.origW ?? w;
+  const origH = options?.origH ?? h;
+  const canvasSharpness = measureImageSharpness(imgData.data, w, h);
+  const nativeSharpness = options?.sourceForNativeCheck
+    ? extractNativeSharpnessAtPeaks(
+        options.sourceForNativeCheck,
+        origW,
+        origH,
+        w,
+        h,
+        canvasSharpness.peaks
+      )
+    : null;
+  return analyzeRgbaVisualCues(imgData.data, w, h, expectedRefSpec, {
+    origW,
+    origH,
+    canvasSharpness,
+    nativeSharpness,
+  });
 }
 
 /**
- * Pure RGBA pixel analyzer for subject segmentation, quality checks, and adaptive calibration reference detection.
+ * Pure RGBA pixel analyzer for subject segmentation, sharpness/resolution/lighting checks,
+ * and adaptive calibration reference detection.
  */
 export function analyzeRgbaVisualCues(
   data: Uint8ClampedArray,
   w: number,
   h: number,
-  expectedRefSpec?: CalibrationReferenceSpec
+  expectedRefSpec?: CalibrationReferenceSpec,
+  options?: {
+    origW?: number;
+    origH?: number;
+    canvasSharpness?: ImageSharpnessMetrics;
+    nativeSharpness?: ImageSharpnessMetrics | null;
+  }
 ): VisualCueSummary {
+  const origW = options?.origW ?? w;
+  const origH = options?.origH ?? h;
+  const canvasSharpness = options?.canvasSharpness ?? measureImageSharpness(data, w, h);
+  const nativeSharpness = options?.nativeSharpness ?? null;
+  const scaleFactor = Math.min(w / Math.max(1, origW), h / Math.max(1, origH));
+  const nativeBlurConfirmed = Boolean(
+    scaleFactor < 0.75 &&
+      nativeSharpness &&
+      canvasSharpness.strongEdgeAcuity < 0.44 &&
+      nativeSharpness.lumSpan >= 24 &&
+      nativeSharpness.edgeCount >= 12 &&
+      nativeSharpness.strongEdgeAcuity < 0.28 &&
+      nativeSharpness.maxAbsLap < 12 &&
+      nativeSharpness.sharpEdgeRatio < 0.15
+  );
+  const effectiveSharpness: ImageSharpnessMetrics = nativeBlurConfirmed
+    ? {
+        ...canvasSharpness,
+        isSevereBlur: true,
+        blurReason:
+          'Image is genuinely blurry or out of focus at full resolution—retake sharply focused on the object.',
+      }
+    : canvasSharpness;
+
   const sampleW = Math.min(180, w);
   const sampleH = Math.min(180, h);
   const stepX = Math.max(1, Math.floor(w / sampleW));
@@ -1185,7 +1445,13 @@ export function analyzeRgbaVisualCues(
     };
   } else {
     calibrationDetected = rectRes.detected;
-    calibrationDiagnostic = rectRes.diagnostic ?? checkerRes.diagnostic;
+    calibrationDiagnostic =
+      rectRes.diagnostic ??
+      (!expectedRefSpec ||
+      expectedRefSpec.type === 'checkerboard' ||
+      checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
+        ? checkerRes.diagnostic
+        : null);
   }
 
   // Step 2: Segment subject pixels excluding detected calibration marker bounds
@@ -1253,11 +1519,23 @@ export function analyzeRgbaVisualCues(
 
         const rx = Math.min(w - 1, x + stepX);
         const dy = Math.min(h - 1, y + stepY);
+        const rx1 = Math.min(w - 1, x + 1);
+        const dy1 = Math.min(h - 1, y + 1);
         const rightIdx = (y * w + rx) * 4;
         const downIdx = (dy * w + x) * 4;
+        const right1Idx = (y * w + rx1) * 4;
+        const down1Idx = (dy1 * w + x) * 4;
         const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
         const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
-        const hasEdge = Math.max(Math.abs(lum - lumR), Math.abs(lum - lumD)) > 24;
+        const lumR1 = (data[right1Idx] + data[right1Idx + 1] + data[right1Idx + 2]) / 3;
+        const lumD1 = (data[down1Idx] + data[down1Idx + 1] + data[down1Idx + 2]) / 3;
+        const hasEdge =
+          Math.max(
+            Math.abs(lum - lumR),
+            Math.abs(lum - lumD),
+            Math.abs(lum - lumR1),
+            Math.abs(lum - lumD1)
+          ) > 16;
 
         if (hasEdge) edgePixels++;
         const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
@@ -1269,11 +1547,11 @@ export function analyzeRgbaVisualCues(
         }
 
         // Check outer rim foreground against local neutral backdrop to avoid
-        // false crop flags from gradual tabletop shadows/vignettes
+        // false crop flags from natural warm wood/stone table gradients or shadows
         const rimChroma = Math.max(r, g, b) - Math.min(r, g, b);
         const isRimFg =
-          kraft || rimChroma > 24
-            ? effectiveBackdropDiff > 64
+          rimChroma > 28
+            ? effectiveBackdropDiff > 82
             : effectiveBackdropDiff > 108;
         if (x <= stepX) {
           rimLeftTotal++;
@@ -1309,10 +1587,10 @@ export function analyzeRgbaVisualCues(
       }
     }
     const edgeClippedOnRim =
-      (rimLeftTotal > 0 && rimLeftFg >= Math.max(4, Math.ceil(rimLeftTotal * 0.08))) ||
-      (rimRightTotal > 0 && rimRightFg >= Math.max(4, Math.ceil(rimRightTotal * 0.08))) ||
-      (rimTopTotal > 0 && rimTopFg >= Math.max(4, Math.ceil(rimTopTotal * 0.08))) ||
-      (rimBottomTotal > 0 && rimBottomFg >= Math.max(4, Math.ceil(rimBottomTotal * 0.08)));
+      (rimLeftTotal > 0 && rimLeftFg >= Math.max(5, Math.ceil(rimLeftTotal * 0.12))) ||
+      (rimRightTotal > 0 && rimRightFg >= Math.max(5, Math.ceil(rimRightTotal * 0.12))) ||
+      (rimTopTotal > 0 && rimTopFg >= Math.max(5, Math.ceil(rimTopTotal * 0.12))) ||
+      (rimBottomTotal > 0 && rimBottomFg >= Math.max(5, Math.ceil(rimBottomTotal * 0.12)));
 
     return {
       totalSamples,
@@ -1345,7 +1623,7 @@ export function analyzeRgbaVisualCues(
     calibrationDiagnostic = {
       reasonCode: 'not-found',
       message:
-        'Only one rectangular shape was visible with no separate object beside it. Place the calibration card beside the full item.',
+        'Photo is clear, but only one rectangular shape was visible without a separate calibration marker beside it. Place the card next to the item, or enter dimensions manually.',
     };
     seg = segmentPass(undefined);
   }
@@ -1386,21 +1664,36 @@ export function analyzeRgbaVisualCues(
   const meanLum = totalSamples > 0 ? lumSum / totalSamples : 128;
   const lumSpan = maxLum - minLum;
   const cardboardRatio = totalSamples > 0 ? cardboardPixels / totalSamples : 0;
-  const edgeRatio = totalSamples > 0 ? edgePixels / totalSamples : 0;
+  const edgeRatio = Math.max(
+    totalSamples > 0 ? edgePixels / totalSamples : 0,
+    effectiveSharpness.edgePixelRatio
+  );
   const darkCavityRatio =
     upperCenterPixels > 0 ? upperCenterDarkPixels / upperCenterPixels : 0;
   const cardboardFgRatio = fgPixels > 0 ? fgCardboardPixels / fgPixels : cardboardRatio;
   const nonKraftColorRatio = fgPixels > 0 ? fgNonKraftPixels / fgPixels : 0;
 
   let qualityIssue: string | null = null;
-  if (w < 64 || h < 64) {
-    qualityIssue = 'Photo resolution is too low to inspect object details clearly.';
+  if (origW < 120 || origH < 120 || w < 64 || h < 64) {
+    qualityIssue = `Image resolution is too low (${origW}×${origH} px) to inspect object details clearly. Upload a photo at least 120×120 px.`;
   } else if (meanLum < 26) {
-    qualityIssue = 'Photo is too dark—retake in brighter lighting for better inspection.';
-  } else if (meanLum > 246 && edgeRatio < 0.004) {
+    qualityIssue = 'Lighting is insufficient—photo is too dark. Retake in brighter, even lighting.';
+  } else if (meanLum > 246 && edgeRatio < 0.004 && effectiveSharpness.maxGrad < 12) {
     qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 20 || (edgeRatio < 0.0014 && fgPixels < totalSamples * 0.012)) {
-    qualityIssue = 'Subject contrast is too blurry or uniform to detect clear edges.';
+  } else if (lumSpan < 16 && effectiveSharpness.maxGrad < 9) {
+    qualityIssue =
+      'Subject contrast is too low—the item blends into the background. Use a plain contrasting surface.';
+  } else if (effectiveSharpness.isSevereBlur) {
+    qualityIssue =
+      effectiveSharpness.blurReason ??
+      'Image is genuinely blurry or out of focus—retake sharply focused on the object.';
+  } else if (
+    edgeRatio < 0.0012 &&
+    fgPixels < totalSamples * 0.01 &&
+    effectiveSharpness.edgeCount < 8
+  ) {
+    qualityIssue =
+      'No distinct object edges could be detected—upload a sharper photo with clear contrast against the background.';
   }
   const imageQualityOk = qualityIssue === null;
 
@@ -1453,6 +1746,9 @@ export function analyzeRgbaVisualCues(
     structureState,
     shapeAspectRatio,
     foregroundPx,
+    sourceWidth: origW,
+    sourceHeight: origH,
+    sharpness: effectiveSharpness,
     calibrationDetected,
     calibrationDiagnostic,
     checkerboardDetected: checkerRes.info !== null,
@@ -1519,9 +1815,17 @@ export function classifyProductImageContent(
   );
   if (
     !cues.hasForegroundBounds ||
-    cues.edgeRatio < 0.0018 ||
+    cues.edgeRatio < 0.0014 ||
     (cues.foregroundOccupancy < 0.04 && !isSlimProfileValid)
   ) {
+    if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.04 && !isSlimProfileValid) {
+      return {
+        valid: false,
+        reason: 'unrelated',
+        message:
+          'Object is too small in the photo. Move closer or zoom in so the item fills more of the frame.',
+      };
+    }
     return {
       valid: false,
       reason: 'unrelated',
@@ -1600,6 +1904,15 @@ export function classifyBoxImageContent(
       reason: 'unrelated',
       message:
         'No cardboard shipping box detected in this image. Upload a clear cardboard box photo.',
+    };
+  }
+
+  if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.032) {
+    return {
+      valid: false,
+      reason: 'uncertain',
+      message:
+        'Object is too small in the photo. Move closer so the cardboard box fills more of the frame.',
     };
   }
 
@@ -1859,10 +2172,11 @@ export async function analyzeSideDepthPhoto(
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error('The side photo does not look like a valid JPG, PNG, or WebP image.');
   }
-  const img = await decodeImageFile(sideFile);
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
+  const decoded = await decodeOrientedImageSource(sideFile);
+  const srcW = decoded.width;
+  const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
+    decoded.cleanup();
     throw new Error('Side photo resolution is too small.');
   }
   const maxEdge = 640;
@@ -1873,10 +2187,21 @@ export async function analyzeSideDepthPhoto(
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Canvas image processing unavailable.');
-  ctx.drawImage(img, 0, 0, targetW, targetH);
-
-  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
+  if (!ctx) {
+    decoded.cleanup();
+    throw new Error('Canvas image processing unavailable.');
+  }
+  let cues: VisualCueSummary;
+  try {
+    ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+    cues = analyzeCanvasVisualCues(ctx, targetW, targetH, undefined, {
+      origW: srcW,
+      origH: srcH,
+      sourceForNativeCheck: decoded.source,
+    });
+  } finally {
+    decoded.cleanup();
+  }
   if (!cues.imageQualityOk || !cues.foregroundPx) {
     throw new Error(cues.qualityIssue ?? 'Could not isolate object boundaries in the side view.');
   }
@@ -2044,10 +2369,11 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
   }
 
-  const img = await decodeImageFile(file);
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
+  const decoded = await decodeOrientedImageSource(file);
+  const srcW = decoded.width;
+  const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
+    decoded.cleanup();
     throw new Error('Photo resolution is too small to use.');
   }
 
@@ -2061,13 +2387,23 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   canvas.height = targetH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
+    decoded.cleanup();
     throw new Error('Canvas image processing is unavailable in this browser.');
   }
 
-  ctx.drawImage(img, 0, 0, targetW, targetH);
+  let cues: VisualCueSummary;
+  try {
+    ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+    cues = analyzeCanvasVisualCues(ctx, targetW, targetH, undefined, {
+      origW: srcW,
+      origH: srcH,
+      sourceForNativeCheck: decoded.source,
+    });
+  } finally {
+    decoded.cleanup();
+  }
 
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
 
   // Attempt on-device OCR via Chrome/Edge TextDetector when available (100% local)
   let ocrRawText = '';
@@ -2604,10 +2940,11 @@ export async function analyzeProductPhoto(
     throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
   }
 
-  const img = await decodeImageFile(file);
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
+  const decoded = await decodeOrientedImageSource(file);
+  const srcW = decoded.width;
+  const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
+    decoded.cleanup();
     throw new Error('Photo resolution is too small to use.');
   }
 
@@ -2621,12 +2958,22 @@ export async function analyzeProductPhoto(
   canvas.height = targetH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
+    decoded.cleanup();
     throw new Error('Canvas image processing is unavailable in this browser.');
   }
 
-  ctx.drawImage(img, 0, 0, targetW, targetH);
+  let cues: VisualCueSummary;
+  try {
+    ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+    cues = analyzeCanvasVisualCues(ctx, targetW, targetH, undefined, {
+      origW: srcW,
+      origH: srcH,
+      sourceForNativeCheck: decoded.source,
+    });
+  } finally {
+    decoded.cleanup();
+  }
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
 
   let ocrRawText = '';
   const TextDetectorCtor = getTextDetectorConstructor();
@@ -2831,15 +3178,15 @@ function evaluateMarkerAgainstRefSpec(params: {
   if (!markerKind || !basePixelsPerCm) {
     const defaultByType: Record<CalibrationReferenceType, string> = {
       checkerboard:
-        'Checkerboard not detected. Ensure the full alternating dark/light pattern is visible and well-lit beside the item.',
+        'Photo is clear, but a Calibration Checkerboard Grid was not detected. Place the alternating grid beside the item in even lighting, or enter dimensions manually.',
       'credit-card':
-        'CR80 ID / Credit Card (8.56 × 5.40 cm) not detected clearly. Place the card flat with all 4 contrasting edges visible.',
+        'Photo is clear, but a CR80 ID / Credit Card (8.56 × 5.40 cm) measurement reference is missing. Place the card flat beside the item with contrasting edges, or enter dimensions manually.',
       'a4-sheet':
-        'A4 Sheet (29.7 × 21.0 cm) not detected clearly. Ensure all 4 corners contrast with the surface and are unblocked.',
+        'Photo is clear, but an A4 Sheet (29.7 × 21.0 cm) measurement reference is missing. Ensure all 4 corners contrast with the surface, or enter dimensions manually.',
       custom:
-        'Custom rectangular reference card not detected clearly matching the entered width × height proportions.',
+        'Photo is clear, but the custom rectangular reference card matching your entered dimensions was not detected. Place it cleanly beside the item, or enter dimensions manually.',
       ruler:
-        'Ruler graduation ticks cannot be verified automatically. Use Checkerboard Grid, CR80 Card, or A4 Sheet.',
+        'Photo is clear, but ruler graduation ticks cannot be verified automatically. Switch Calibration Reference to Checkerboard Grid, CR80 ID / Credit Card, or A4 Sheet, or enter dimensions manually.',
     };
     return {
       valid: false,
@@ -3009,14 +3356,19 @@ export async function analyzeCaptureView(
     decoded.cleanup();
     throw new Error('Canvas image processing is unavailable in this browser.');
   }
+  let cues: VisualCueSummary;
   try {
     ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+    cues = analyzeCanvasVisualCues(ctx, targetW, targetH, refSpec, {
+      origW: srcW,
+      origH: srcH,
+      sourceForNativeCheck: decoded.source,
+    });
   } finally {
     decoded.cleanup();
   }
 
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH, refSpec);
   const imageFingerprint = computeFingerprint(
     `${targetKind}|${viewId}|${srcW}x${srcH}|${file.size}|${previewDataUrl}`
   );

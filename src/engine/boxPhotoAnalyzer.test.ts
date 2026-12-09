@@ -15,6 +15,7 @@ import {
   inferProductSuggestions,
   mapPointHomography,
   measureCalibratedDualView,
+  measureImageSharpness,
   parsePrintedBoxText,
   reprocessMeasurementViews,
   solveMultiViewReconstruction,
@@ -1335,5 +1336,169 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     await deleteBoxCaptureSet(boxId);
     const afterDelete = await loadBoxCaptureSet(boxId);
     expect(afterDelete).toBeNull();
+  });
+
+  it('distinguishes crisp anti-aliased gallery scenes from genuine defocus blur, low resolution, dark lighting, and small objects', () => {
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // Gaussian blur helper to synthesize a genuine out-of-focus photograph
+    const boxBlurRgba = (src: Uint8ClampedArray, w: number, h: number, radius: number, passes = 3) => {
+      let cur = new Uint8ClampedArray(src);
+      for (let p = 0; p < passes; p++) {
+        const horiz = new Uint8ClampedArray(cur.length);
+        const vert = new Uint8ClampedArray(cur.length);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            let sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (let dx = -radius; dx <= radius; dx++) {
+              const nx = Math.max(0, Math.min(w - 1, x + dx));
+              const idx = (y * w + nx) * 4;
+              sr += cur[idx];
+              sg += cur[idx + 1];
+              sb += cur[idx + 2];
+              cnt++;
+            }
+            const o = (y * w + x) * 4;
+            horiz[o] = sr / cnt;
+            horiz[o + 1] = sg / cnt;
+            horiz[o + 2] = sb / cnt;
+            horiz[o + 3] = 255;
+          }
+        }
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            let sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (let dy = -radius; dy <= radius; dy++) {
+              const ny = Math.max(0, Math.min(h - 1, y + dy));
+              const idx = (ny * w + x) * 4;
+              sr += horiz[idx];
+              sg += horiz[idx + 1];
+              sb += horiz[idx + 2];
+              cnt++;
+            }
+            const o = (y * w + x) * 4;
+            vert[o] = sr / cnt;
+            vert[o + 1] = sg / cnt;
+            vert[o + 2] = sb / cnt;
+            vert[o + 3] = 255;
+          }
+        }
+        cur = vert;
+      }
+      return cur;
+    };
+
+    // 1. Crisp 960x720 gallery landscape photo: warm cardboard box on subtle gradient wood tabletop + random soft white highlight patch (NO card)
+    const crispGalleryBox = mkRgba(960, 720, (x, y) => {
+      const tableVignette = Math.round(((x + y) / 1680) * 18);
+      const base: [number, number, number] = [212 - tableVignette, 198 - tableVignette, 178 - tableVignette];
+      // Anti-aliased 2px box boundary + cardboard highlight
+      if (x >= 240 && x <= 700 && y >= 150 && y <= 560) {
+        const edgeDist = Math.min(x - 240, 700 - x, y - 150, 560 - y);
+        const blend = Math.min(1, edgeDist / 1.5);
+        const kraft: [number, number, number] =
+          y >= 170 && y <= 290 && x >= 270 && x <= 670 ? [62, 48, 36] : [182, 136, 88];
+        return [
+          Math.round(base[0] * (1 - blend) + kraft[0] * blend),
+          Math.round(base[1] * (1 - blend) + kraft[1] * blend),
+          Math.round(base[2] * (1 - blend) + kraft[2] * blend),
+        ];
+      }
+      return base;
+    });
+    const boxGalleryCues = analyzeRgbaVisualCues(
+      crispGalleryBox,
+      960,
+      720,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card'],
+      { origW: 4000, origH: 3000 }
+    );
+    expect(boxGalleryCues.imageQualityOk).toBe(true);
+    expect(boxGalleryCues.qualityIssue).toBeNull();
+    expect(boxGalleryCues.sharpness?.isSevereBlur).toBe(false);
+    expect(boxGalleryCues.edgeClipped).toBe(false);
+    expect(boxGalleryCues.calibrationDiagnostic?.reasonCode).not.toBe('blurry-marker');
+    expect(classifyBoxImageContent(boxGalleryCues, '').valid).toBe(true);
+
+    // 2. Crisp 720x960 portrait matte low-contrast product photo (dark slate phone on neutral cool grey desk, no card)
+    const crispPortraitProduct = mkRgba(720, 960, (x, y) => {
+      if (x >= 250 && x <= 470 && y >= 180 && y <= 760) {
+        const edgeDist = Math.min(x - 250, 470 - x, y - 180, 760 - y);
+        if (edgeDist === 0) return [126, 130, 138];
+        return [92, 98, 110];
+      }
+      return [148, 150, 154];
+    });
+    const portraitCues = analyzeRgbaVisualCues(
+      crispPortraitProduct,
+      720,
+      960,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card'],
+      { origW: 1080, origH: 1440 }
+    );
+    expect(portraitCues.imageQualityOk).toBe(true);
+    expect(portraitCues.sharpness?.isSevereBlur).toBe(false);
+    expect(classifyProductImageContent(portraitCues, '').valid).toBe(true);
+
+    // 3. Soft-contrast anti-aliased A4 card on warm cream surface must NOT trigger false blurry-marker error
+    const softDeskA4 = mkRgba(420, 320, (x, y) => {
+      if (x >= 28 && x <= 128 && y >= 40 && y <= 230) return [32, 120, 195];
+      if (x >= 220 && x <= 361 && y >= 150 && y <= 250) {
+        const edgeDist = Math.min(x - 220, 361 - x, y - 150, 250 - y);
+        if (edgeDist === 0) return [218, 214, 206];
+        return [238, 236, 232];
+      }
+      return [182, 174, 162];
+    });
+    const softA4Res = analyzeRgbaVisualCues(softDeskA4, 420, 320, DEFAULT_CALIBRATION_REFERENCES['a4-sheet']);
+    expect(softA4Res.imageQualityOk).toBe(true);
+    expect(softA4Res.calibrationDetected?.kind).toBe('a4-sheet');
+
+    // 4. Genuine out-of-focus / Gaussian-blurred photo (high contrast scene smeared across ~10px edges) -> REJECTED as blurry
+    const sharpScene = mkRgba(320, 240, (x, y) =>
+      x >= 90 && x <= 230 && y >= 50 && y <= 190 ? [28, 95, 195] : [225, 225, 222]
+    );
+    const blurredScene = boxBlurRgba(sharpScene, 320, 240, 4, 3);
+    const blurSharpness = measureImageSharpness(blurredScene, 320, 240);
+    expect(blurSharpness.isSevereBlur).toBe(true);
+    const blurredCues = analyzeRgbaVisualCues(blurredScene, 320, 240);
+    expect(blurredCues.imageQualityOk).toBe(false);
+    expect(blurredCues.qualityIssue?.toLowerCase()).toContain('blurry');
+
+    // 5. Distinct non-blur failure reasons (low res vs dark lighting vs small object)
+    const lowResCues = analyzeRgbaVisualCues(sharpScene, 320, 240, undefined, { origW: 96, origH: 72 });
+    expect(lowResCues.imageQualityOk).toBe(false);
+    expect(lowResCues.qualityIssue?.toLowerCase()).toContain('resolution is too low');
+
+    const darkScene = mkRgba(240, 240, () => [14, 14, 16]);
+    const darkCues = analyzeRgbaVisualCues(darkScene, 240, 240);
+    expect(darkCues.imageQualityOk).toBe(false);
+    expect(darkCues.qualityIssue?.toLowerCase()).toContain('lighting');
+
+    const tinySubjectScene = mkRgba(320, 240, (x, y) =>
+      x >= 145 && x <= 170 && y >= 105 && y <= 130 ? [24, 100, 210] : [235, 235, 232]
+    );
+    const tinySubjectCues = analyzeRgbaVisualCues(tinySubjectScene, 320, 240);
+    expect(tinySubjectCues.imageQualityOk).toBe(true);
+    const tinyVal = classifyProductImageContent(tinySubjectCues, '');
+    expect(tinyVal.valid).toBe(false);
+    expect(tinyVal.message?.toLowerCase()).toContain('too small');
   });
 });
