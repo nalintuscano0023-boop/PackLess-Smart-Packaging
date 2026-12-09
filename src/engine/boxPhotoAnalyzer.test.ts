@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAnalysisMessages,
+  classifyBoxImageContent,
+  classifyProductImageContent,
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
   inferProductSuggestions,
@@ -345,5 +347,140 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(estimateOrthogonalFromReference(20, 0.5, 'height')).toBe(10);
     expect(estimateOrthogonalFromReference(12, 1.5, 'width')).toBe(8);
     expect(estimateOrthogonalFromReference(-5, 1.0, 'width')).toBeNull();
+  });
+
+  it('strictly validates product photos vs cardboard box photos across valid, wrong-type, unrelated, unclear, and uncertain inputs', () => {
+    const validProductCues = {
+      imageQualityOk: true,
+      qualityIssue: null,
+      cardboardFgRatio: 0.04,
+      nonKraftColorRatio: 0.42,
+      boxShapeDetected: false,
+      hasForegroundBounds: true,
+      edgeRatio: 0.09,
+      foregroundOccupancy: 0.35,
+    };
+
+    const validBoxCues = {
+      imageQualityOk: true,
+      qualityIssue: null,
+      cardboardToneDetected: true,
+      cardboardFgRatio: 0.68,
+      nonKraftColorRatio: 0.03,
+      boxShapeDetected: true,
+      hasForegroundBounds: true,
+      edgeRatio: 0.11,
+      foregroundOccupancy: 0.62,
+    };
+
+    // 1. Valid product in product upload -> accepted
+    expect(classifyProductImageContent(validProductCues)).toEqual({
+      valid: true,
+      reason: 'valid',
+      message: null,
+    });
+
+    // 2. Valid cardboard box in box upload -> accepted
+    expect(classifyBoxImageContent(validBoxCues)).toEqual({
+      valid: true,
+      reason: 'valid',
+      message: null,
+    });
+
+    // 3. Cardboard box uploaded to product slot -> rejected immediately
+    const boxInProductByVisual = classifyProductImageContent(validBoxCues);
+    expect(boxInProductByVisual.valid).toBe(false);
+    expect(boxInProductByVisual.reason).toBe('wrong-type-box');
+
+    const boxInProductByOcr = classifyProductImageContent(
+      validProductCues,
+      'CORRUGATED SHIPPING CARTON DOUBLE WALL'
+    );
+    expect(boxInProductByOcr.valid).toBe(false);
+    expect(boxInProductByOcr.reason).toBe('wrong-type-box');
+
+    // 4. Product uploaded to cardboard box slot -> rejected immediately
+    const productInBoxByVisual = classifyBoxImageContent({
+      ...validProductCues,
+      cardboardToneDetected: false,
+    });
+    expect(productInBoxByVisual.valid).toBe(false);
+    expect(productInBoxByVisual.reason).toBe('wrong-type-product');
+
+    const productInBoxByOcr = classifyBoxImageContent(
+      {
+        ...validProductCues,
+        cardboardToneDetected: false,
+      },
+      'Running Sneaker Footwear'
+    );
+    expect(productInBoxByOcr.valid).toBe(false);
+    expect(productInBoxByOcr.reason).toBe('wrong-type-product');
+
+    // 5. Unrelated / featureless scene in either upload -> rejected
+    const emptyScene = {
+      imageQualityOk: true,
+      qualityIssue: null,
+      cardboardToneDetected: false,
+      cardboardFgRatio: 0,
+      nonKraftColorRatio: 0.01,
+      boxShapeDetected: false,
+      hasForegroundBounds: false,
+      edgeRatio: 0.004,
+      foregroundOccupancy: 0.01,
+    };
+    expect(classifyProductImageContent(emptyScene)).toMatchObject({
+      valid: false,
+      reason: 'unrelated',
+    });
+    expect(classifyBoxImageContent(emptyScene)).toMatchObject({
+      valid: false,
+      reason: 'unrelated',
+    });
+
+    // 6. Unclear / blurry dark image in either upload -> requests clearer image
+    const unclearImage = {
+      imageQualityOk: false,
+      qualityIssue: 'Photo is too dark—retake in brighter lighting for better inspection.',
+      cardboardToneDetected: false,
+      cardboardFgRatio: 0,
+      nonKraftColorRatio: 0,
+      boxShapeDetected: false,
+      hasForegroundBounds: false,
+      edgeRatio: 0,
+      foregroundOccupancy: 0,
+    };
+    expect(classifyProductImageContent(unclearImage)).toMatchObject({
+      valid: false,
+      reason: 'unclear',
+    });
+    expect(classifyBoxImageContent(unclearImage)).toMatchObject({
+      valid: false,
+      reason: 'unclear',
+    });
+
+    // 7. Uncertain kraft-like scene in product upload or unstructured tan swatch in box upload -> rejected as uncertain
+    expect(
+      classifyProductImageContent({
+        ...validProductCues,
+        cardboardFgRatio: 0.42,
+        nonKraftColorRatio: 0.05,
+        boxShapeDetected: false,
+      })
+    ).toMatchObject({ valid: false, reason: 'uncertain' });
+
+    expect(
+      classifyBoxImageContent({
+        imageQualityOk: true,
+        qualityIssue: null,
+        cardboardToneDetected: true,
+        cardboardFgRatio: 0.2,
+        nonKraftColorRatio: 0.05,
+        boxShapeDetected: false,
+        hasForegroundBounds: false,
+        edgeRatio: 0.01,
+        foregroundOccupancy: 0.1,
+      })
+    ).toMatchObject({ valid: false, reason: 'uncertain' });
   });
 });

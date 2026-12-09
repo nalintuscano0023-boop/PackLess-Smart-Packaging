@@ -2,6 +2,7 @@ import {
   BoxPhotoAnalysisResult,
   DimensionSourceStatus,
   DimensionUnit,
+  ImageContentValidation,
   MaterialType,
   ParsedBoxStamp,
   PhotoAnalysisStatus,
@@ -264,14 +265,34 @@ export function parsePrintedBoxText(rawText: string): ParsedBoxStamp {
   };
 }
 
-interface VisualCueSummary {
+export interface VisualCueSummary {
   cardboardToneDetected: boolean;
+  cardboardFgRatio: number;
+  nonKraftColorRatio: number;
   boxShapeDetected: boolean;
+  hasForegroundBounds: boolean;
+  edgeRatio: number;
+  foregroundOccupancy: number;
+  darkCavityRatio: number;
   structureState: 'open' | 'closed' | 'unknown';
   shapeAspectRatio: number | null;
   aspectHint: string | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
+}
+
+function isWarmKraftPixel(r: number, g: number, b: number): boolean {
+  return (
+    r >= 100 &&
+    r <= 240 &&
+    g >= 68 &&
+    g <= 215 &&
+    b >= 35 &&
+    b <= 185 &&
+    r > g + 5 &&
+    g >= b + 3 &&
+    r - b >= 16
+  );
 }
 
 function analyzeCanvasVisualCues(
@@ -314,6 +335,9 @@ function analyzeCanvasVisualCues(
   let minLum = 255;
   let maxLum = 0;
   let cardboardPixels = 0;
+  let fgPixels = 0;
+  let fgCardboardPixels = 0;
+  let fgNonKraftPixels = 0;
   let edgePixels = 0;
   let upperCenterPixels = 0;
   let upperCenterDarkPixels = 0;
@@ -334,19 +358,8 @@ function analyzeCanvasVisualCues(
       if (lum < minLum) minLum = lum;
       if (lum > maxLum) maxLum = lum;
 
-      // Warm brown/kraft/cardboard tone heuristic
-      const isWarmKraft =
-        r >= 105 &&
-        r <= 238 &&
-        g >= 75 &&
-        g <= 212 &&
-        b >= 40 &&
-        b <= 178 &&
-        r > g + 6 &&
-        g >= b + 4 &&
-        r - b >= 18;
-
-      if (isWarmKraft) cardboardPixels++;
+      const kraft = isWarmKraftPixel(r, g, b);
+      if (kraft) cardboardPixels++;
 
       // Recessed dark cavity cue in upper-center zone (common for open box interiors)
       if (x > w * 0.28 && x < w * 0.72 && y > h * 0.18 && y < h * 0.56) {
@@ -362,11 +375,27 @@ function analyzeCanvasVisualCues(
       const hasEdge = Math.abs(lum - lumR) + Math.abs(lum - lumD) > 32;
 
       if (hasEdge) edgePixels++;
-      if (hasEdge || bgDiff > 72) {
+      const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
+      if (hasEdge || bgDiff > 68) {
         if (x < fgMinX) fgMinX = x;
         if (x > fgMaxX) fgMaxX = x;
         if (y < fgMinY) fgMinY = y;
         if (y > fgMaxY) fgMaxY = y;
+      }
+
+      if (bgDiff > 64 || (inInterior && kraft)) {
+        fgPixels++;
+        if (kraft) {
+          fgCardboardPixels++;
+        } else {
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
+          const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
+          if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
+            fgNonKraftPixels++;
+          }
+        }
       }
     }
   }
@@ -377,6 +406,8 @@ function analyzeCanvasVisualCues(
   const edgeRatio = totalSamples > 0 ? edgePixels / totalSamples : 0;
   const darkCavityRatio =
     upperCenterPixels > 0 ? upperCenterDarkPixels / upperCenterPixels : 0;
+  const cardboardFgRatio = fgPixels > 0 ? fgCardboardPixels / fgPixels : cardboardRatio;
+  const nonKraftColorRatio = fgPixels > 0 ? fgNonKraftPixels / fgPixels : 0;
 
   let qualityIssue: string | null = null;
   if (w < 64 || h < 64) {
@@ -390,9 +421,12 @@ function analyzeCanvasVisualCues(
   }
   const imageQualityOk = qualityIssue === null;
 
-  const cardboardToneDetected = cardboardRatio >= 0.14;
+  const cardboardToneDetected = cardboardRatio >= 0.14 || cardboardFgRatio >= 0.28;
   const hasForegroundBounds = imageQualityOk && fgMaxX > fgMinX && fgMaxY > fgMinY;
   const boxShapeDetected = edgeRatio >= 0.025 && hasForegroundBounds;
+  const foregroundOccupancy = hasForegroundBounds
+    ? ((fgMaxX - fgMinX) * (fgMaxY - fgMinY)) / Math.max(1, w * h)
+    : 0;
 
   let shapeAspectRatio: number | null = null;
   let aspectHint: string | null = null;
@@ -419,13 +453,165 @@ function analyzeCanvasVisualCues(
 
   return {
     cardboardToneDetected,
+    cardboardFgRatio,
+    nonKraftColorRatio,
     boxShapeDetected,
+    hasForegroundBounds,
+    edgeRatio,
+    foregroundOccupancy,
+    darkCavityRatio,
     structureState,
     shapeAspectRatio,
     aspectHint,
     imageQualityOk,
     qualityIssue,
   };
+}
+
+const CARTON_ONLY_OCR_RE =
+  /\b(?:inside|outside|single[\s-]?wall|double[\s-]?wall|heavy[\s-]?duty|32\s*ect|42\s*ect|44\s*ect|48\s*ect|corrugated|shipping\s+carton|cardboard\s+box|returnable\s+carton)\b/i;
+
+/**
+ * Validates whether an uploaded image represents a product (not a cardboard box or unclear/unrelated image).
+ */
+export function classifyProductImageContent(
+  cues: Pick<
+    VisualCueSummary,
+    | 'imageQualityOk'
+    | 'qualityIssue'
+    | 'cardboardFgRatio'
+    | 'nonKraftColorRatio'
+    | 'boxShapeDetected'
+    | 'hasForegroundBounds'
+    | 'edgeRatio'
+    | 'foregroundOccupancy'
+  >,
+  ocrRawText = ''
+): ImageContentValidation {
+  if (!cues.imageQualityOk) {
+    return {
+      valid: false,
+      reason: 'unclear',
+      message:
+        cues.qualityIssue ??
+        'This photo is too unclear or low contrast. Upload a sharp, well-lit product photo.',
+    };
+  }
+
+  const hasProductKeyword = PRODUCT_CATEGORY_RULES.some((r) => r.keywords.test(ocrRawText));
+  if (CARTON_ONLY_OCR_RE.test(ocrRawText) && !hasProductKeyword) {
+    return {
+      valid: false,
+      reason: 'wrong-type-box',
+      message:
+        'This image shows cardboard box or shipping carton text. Upload box photos in "Upload Cardboard Box Photo".',
+    };
+  }
+
+  if (cues.cardboardFgRatio >= 0.5 && cues.nonKraftColorRatio < 0.14 && cues.boxShapeDetected) {
+    return {
+      valid: false,
+      reason: 'wrong-type-box',
+      message:
+        'This appears to be a cardboard shipping box, not a product. Upload a product photo (e.g., phone, shoe, or bottle) here.',
+    };
+  }
+
+  if (!cues.hasForegroundBounds || cues.edgeRatio < 0.012 || cues.foregroundOccupancy < 0.04) {
+    return {
+      valid: false,
+      reason: 'unrelated',
+      message:
+        'No distinct product could be identified in this photo. Upload a clearer photo of the item to be shipped.',
+    };
+  }
+
+  if (cues.cardboardFgRatio >= 0.36 && cues.nonKraftColorRatio < 0.12 && !hasProductKeyword) {
+    return {
+      valid: false,
+      reason: 'uncertain',
+      message:
+        'Uncertain image content—looks similar to cardboard packaging. Upload a clearer photo showing your product.',
+    };
+  }
+
+  return { valid: true, reason: 'valid', message: null };
+}
+
+/**
+ * Validates whether an uploaded image represents a cardboard shipping box (not a product or unclear/unrelated image).
+ */
+export function classifyBoxImageContent(
+  cues: Pick<
+    VisualCueSummary,
+    | 'imageQualityOk'
+    | 'qualityIssue'
+    | 'cardboardToneDetected'
+    | 'cardboardFgRatio'
+    | 'nonKraftColorRatio'
+    | 'boxShapeDetected'
+    | 'hasForegroundBounds'
+    | 'edgeRatio'
+    | 'foregroundOccupancy'
+  >,
+  ocrRawText = ''
+): ImageContentValidation {
+  if (!cues.imageQualityOk) {
+    return {
+      valid: false,
+      reason: 'unclear',
+      message:
+        cues.qualityIssue ??
+        'This photo is too unclear or low contrast. Upload a sharp, well-lit cardboard box photo.',
+    };
+  }
+
+  const parsed = parsePrintedBoxText(ocrRawText);
+  const hasExplicitBoxOcr =
+    CARTON_ONLY_OCR_RE.test(ocrRawText) ||
+    (parsed.length !== null && parsed.width !== null) ||
+    parsed.materialHint !== null;
+  const hasProductKeyword = PRODUCT_CATEGORY_RULES.some((r) => r.keywords.test(ocrRawText));
+
+  if (hasProductKeyword && !hasExplicitBoxOcr && cues.cardboardFgRatio < 0.3) {
+    return {
+      valid: false,
+      reason: 'wrong-type-product',
+      message:
+        'This image shows product cues rather than a cardboard shipping box. Upload products in "Upload Product Photo".',
+    };
+  }
+
+  if (!cues.cardboardToneDetected && cues.cardboardFgRatio < 0.14 && !hasExplicitBoxOcr) {
+    if (cues.nonKraftColorRatio >= 0.16 || cues.hasForegroundBounds) {
+      return {
+        valid: false,
+        reason: 'wrong-type-product',
+        message:
+          'No cardboard shipping box detected. Upload a cardboard box photo here (phones, shoes, or bottles belong in "Upload Product Photo").',
+      };
+    }
+    return {
+      valid: false,
+      reason: 'unrelated',
+      message:
+        'No cardboard shipping box detected in this image. Upload a clear cardboard box photo.',
+    };
+  }
+
+  if (
+    !cues.boxShapeDetected ||
+    (cues.cardboardFgRatio < 0.24 && cues.nonKraftColorRatio > 0.3 && !hasExplicitBoxOcr)
+  ) {
+    return {
+      valid: false,
+      reason: 'uncertain',
+      message:
+        'Uncertain cardboard box structure. Upload a clearer photo showing the box walls or open interior.',
+    };
+  }
+
+  return { valid: true, reason: 'valid', message: null };
 }
 
 function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
@@ -581,6 +767,46 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     }
   }
 
+  const imageValidation = classifyBoxImageContent(cues, ocrRawText);
+
+  if (!imageValidation.valid) {
+    return {
+      status: 'needs-confirmation',
+      dimensionStatus: 'needs-confirmation',
+      structureState: cues.structureState,
+      shapeAspectRatio: cues.shapeAspectRatio,
+      imageQualityOk: cues.imageQualityOk,
+      qualityIssue: cues.qualityIssue ?? null,
+      imageValidation,
+      previewDataUrl,
+      imageWidthPx: targetW,
+      imageHeightPx: targetH,
+      compressedBytes: previewDataUrl.length,
+      boxShapeDetected: cues.boxShapeDetected,
+      cardboardToneDetected: cues.cardboardToneDetected,
+      aspectHint: cues.aspectHint,
+      ocrSupported,
+      ocrRawText,
+      parsed: {
+        length: null,
+        width: null,
+        height: null,
+        unit: null,
+        dimensionBasisHint: null,
+        materialHint: null,
+        reusableHint: false,
+        fragileHint: false,
+        matchedText: null,
+        missingFields: ['length', 'width', 'height', 'unit'],
+        confidence: 'manual-needed',
+        detectedFieldsCount: 0,
+      },
+      summaryMessage: imageValidation.message ?? 'Invalid cardboard box photo.',
+      cautionMessage:
+        'Only valid cardboard box photos can populate box dimensions. Remove or replace this image.',
+    };
+  }
+
   const parsed = parsePrintedBoxText(ocrRawText);
   const { status, summaryMessage, cautionMessage } = buildAnalysisMessages(
     parsed,
@@ -603,6 +829,7 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
     shapeAspectRatio: cues.shapeAspectRatio,
     imageQualityOk: cues.imageQualityOk,
     qualityIssue: cues.qualityIssue ?? null,
+    imageValidation,
     previewDataUrl,
     imageWidthPx: targetW,
     imageHeightPx: targetH,
@@ -728,7 +955,7 @@ export function inferProductSuggestions(
     imageQualityOk?: boolean;
     qualityIssue?: string | null;
   } = {}
-): Omit<ProductPhotoSuggestion, 'previewDataUrl' | 'ocrRawText'> {
+): Omit<ProductPhotoSuggestion, 'previewDataUrl' | 'ocrRawText' | 'imageValidation'> {
   const imageQualityOk = options.imageQualityOk ?? true;
   const qualityIssue = options.qualityIssue ?? null;
   const shapeAspectRatio = options.shapeAspectRatio ?? null;
@@ -934,8 +1161,34 @@ export async function analyzeProductPhoto(
     imageQualityOk: cues.imageQualityOk,
     qualityIssue: cues.qualityIssue,
   });
+
+  const imageValidation = classifyProductImageContent(cues, ocrRawText);
+  if (!imageValidation.valid) {
+    return {
+      category: 'general',
+      categoryLabel: 'Rejected Photo',
+      suggestedName: '',
+      suggestedFragile: false,
+      suggestedKeepUpright: false,
+      dimensionStatus: 'needs-confirmation',
+      estimatedDimensions: null,
+      shapeAspectRatio: null,
+      imageQualityOk: cues.imageQualityOk,
+      qualityIssue: cues.qualityIssue,
+      confidenceNote: imageValidation.message ?? 'Invalid product photo.',
+      dimensionsWarning: 'Remove or replace this rejected image before entering dimensions.',
+      printedDims: null,
+      matchedSavedProduct: null,
+      aspectHint: null,
+      imageValidation,
+      previewDataUrl,
+      ocrRawText,
+    };
+  }
+
   return {
     ...suggestions,
+    imageValidation,
     previewDataUrl,
     ocrRawText,
   };

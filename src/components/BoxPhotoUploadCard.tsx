@@ -26,8 +26,8 @@ interface BoxPhotoUploadCardProps {
   initialPhotoUrl?: string | null;
   defaultUnit?: DimensionUnit;
   compact?: boolean;
-  reanalyzeSignal?: number;
   onPhotoPresentChange?: (present: boolean) => void;
+  onBoxValidationChange?: (valid: boolean, rejected: boolean) => void;
   onSaveBoxWithPhoto: (box: BoxOption, photoDataUrl: string | null) => void;
   onCancel?: () => void;
 }
@@ -37,8 +37,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   initialPhotoUrl = null,
   defaultUnit = 'cm',
   compact = false,
-  reanalyzeSignal = 0,
   onPhotoPresentChange,
+  onBoxValidationChange,
   onSaveBoxWithPhoto,
   onCancel,
 }) => {
@@ -70,7 +70,6 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(
     initialPhotoUrl ?? initialBox?.photoAssetPath ?? null
   );
-  const [lastFile, setLastFile] = useState<File | null>(null);
   const [analysis, setAnalysis] = useState<BoxPhotoAnalysisResult | null>(null);
   const [stampInput, setStampInput] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -96,7 +95,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const nextPhoto = initialPhotoUrl ?? initialBox?.photoAssetPath ?? null;
     setPhotoDataUrl(nextPhoto);
     onPhotoPresentChange?.(Boolean(nextPhoto));
-    setLastFile(null);
+    onBoxValidationChange?.(Boolean(nextPhoto && initialBox?.hasPhoto), false);
     setAnalysis(null);
     setStampInput('');
     setErrorMsg(null);
@@ -132,10 +131,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     setIsAnalyzing(true);
     try {
       const result = await analyzeBoxPhoto(file);
-      setLastFile(file);
       setPhotoDataUrl(result.previewDataUrl);
       onPhotoPresentChange?.(true);
       setAnalysis(result);
+      if (!result.imageValidation.valid) {
+        setStampInput('');
+        setErrorMsg(result.imageValidation.message);
+        onBoxValidationChange?.(false, true);
+        return;
+      }
+      onBoxValidationChange?.(true, false);
       if (result.ocrRawText) {
         setStampInput(result.ocrRawText);
       }
@@ -144,16 +149,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to analyze this image.';
       setErrorMsg(msg);
+      onBoxValidationChange?.(false, true);
     } finally {
       setIsAnalyzing(false);
     }
   };
-
-  useEffect(() => {
-    if (reanalyzeSignal > 0 && lastFile) {
-      void handleSelectedFile(lastFile);
-    }
-  }, [reanalyzeSignal]);
 
   const handleApplyManualStamp = () => {
     const parsed = parsePrintedBoxText(stampInput);
@@ -187,8 +187,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const handleRemovePhoto = () => {
     setPhotoDataUrl(null);
-    setLastFile(null);
     onPhotoPresentChange?.(false);
+    onBoxValidationChange?.(false, false);
     setAnalysis(null);
     setStampInput('');
     setErrorMsg(null);
@@ -196,8 +196,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
+  const isRejectedPhoto = Boolean(analysis && !analysis.imageValidation.valid);
+
   const handleConfirmSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRejectedPhoto && analysis) {
+      setErrorMsg(analysis.imageValidation.message);
+      return;
+    }
     const l = parseFloat(length);
     const w = parseFloat(width);
     const h = parseFloat(height);
@@ -242,7 +248,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       isReusable,
       condition,
       notes: initialBox?.notes,
-      hasPhoto: Boolean(photoDataUrl),
+      hasPhoto: Boolean(photoDataUrl) && !isRejectedPhoto,
       dimensionsConfirmed: true,
       ...(initialBox?.photoAssetPath ? { photoAssetPath: initialBox.photoAssetPath } : {}),
     };
@@ -304,17 +310,17 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           </div>
           <div className="space-y-1">
             <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Upload Available Box Photo
+              Upload Cardboard Box Photo
             </div>
             <p className="text-xs text-[var(--text-secondary)]">
-              Upload the cardboard box you want to use for shipping.
+              Upload a photo of an actual cardboard shipping box (rejected if a product or unrelated image is uploaded).
             </p>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              disabled={isAnalyzing}
+              disabled={isAnalyzing || isRejectedPhoto}
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold shadow-xs cursor-pointer"
             >
@@ -323,7 +329,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </button>
             <button
               type="button"
-              disabled={isAnalyzing}
+              disabled={isAnalyzing || isRejectedPhoto}
               onClick={() => cameraInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] disabled:opacity-50 text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
             >
@@ -350,7 +356,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={isAnalyzing}
+                    disabled={isAnalyzing || isRejectedPhoto}
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
                   >
@@ -369,6 +375,20 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               </div>
 
               {analysis ? (
+                !analysis.imageValidation.valid ? (
+                  <div className="space-y-1.5 text-xs">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose-text)] border border-[var(--rose-border)] text-[11px] font-semibold">
+                      <AlertTriangle className="w-3 h-3" />
+                      Rejected — Box Photo Required
+                    </span>
+                    <p className="text-[var(--rose-text)] font-medium leading-snug">
+                      {analysis.imageValidation.message}
+                    </p>
+                    <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                      Remove or replace this image with a clear photo of an actual cardboard shipping box.
+                    </p>
+                  </div>
+                ) : (
                 <div className="space-y-1.5 text-xs">
                   <div className="flex flex-wrap gap-1.5">
                     {analysis.structureState !== 'unknown' && (
@@ -403,6 +423,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                     <span>{analysis.cautionMessage}</span>
                   </p>
                 </div>
+                )
               ) : (
                 <p className="text-xs text-[var(--text-secondary)]">
                   Saved box photo ready. Confirm dimensions below.
@@ -411,6 +432,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </div>
           </div>
 
+          {!isRejectedPhoto && (
           <div className="pt-2 border-t border-[var(--border-default)] flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">
             <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
               <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
@@ -435,6 +457,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               </button>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -618,7 +641,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <button
           type="submit"
-          disabled={isAnalyzing}
+          disabled={isAnalyzing || isRejectedPhoto}
           className="flex-1 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
           {initialBox ? 'Save Box Changes' : 'Confirm & Save Box'}

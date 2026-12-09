@@ -170,14 +170,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
-  const [lastProductFile, setLastProductFile] = useState<File | null>(null);
   const [productPhotoSuggestion, setProductPhotoSuggestion] =
     useState<ProductPhotoSuggestion | null>(null);
+  const [productPhotoValid, setProductPhotoValid] = useState(false);
   const [productPhotoError, setProductPhotoError] = useState<string | null>(null);
   const [isAnalyzingProductPhoto, setIsAnalyzingProductPhoto] = useState(false);
   const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
-  const [hasBoxPhotoAttached, setHasBoxPhotoAttached] = useState(false);
-  const [boxReanalyzeSignal, setBoxReanalyzeSignal] = useState(0);
+  const [boxUploadValid, setBoxUploadValid] = useState(false);
+  const [boxUploadRejected, setBoxUploadRejected] = useState(false);
   const [refAxis, setRefAxis] = useState<'width' | 'height'>('height');
   const [refKnownVal, setRefKnownVal] = useState('');
   const productFileRef = useRef<HTMLInputElement | null>(null);
@@ -201,7 +201,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   useEffect(() => {
     if (selectedProductId) {
-      setProductPhotoUrl(boxPhotos[selectedProductId] ?? null);
+      const savedPhoto = boxPhotos[selectedProductId] ?? null;
+      setProductPhotoUrl(savedPhoto);
+      setProductPhotoValid(Boolean(savedPhoto));
     }
   }, [selectedProductId, boxPhotos]);
 
@@ -237,12 +239,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setIsAnalyzingProductPhoto(true);
     try {
       const suggestion = await analyzeProductPhoto(file, savedProducts);
-      setLastProductFile(file);
       setProductPhotoUrl(suggestion.previewDataUrl);
       setProductPhotoSuggestion(suggestion);
       setJustSavedOpt(false);
       setJustSavedProduct(false);
 
+      if (!suggestion.imageValidation.valid) {
+        setProductPhotoValid(false);
+        setHasEstimatedDims(false);
+        setProductPhotoError(suggestion.imageValidation.message);
+        if (product.hasPhoto || product.photoAssetPath) {
+          onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
+        }
+        return;
+      }
+
+      setProductPhotoValid(true);
       const nextName =
         !product.name.trim() && suggestion.suggestedName
           ? suggestion.suggestedName
@@ -274,6 +286,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           : {}),
       });
     } catch (err) {
+      setProductPhotoValid(false);
       setProductPhotoError(
         err instanceof Error ? err.message : 'Could not inspect this product photo.'
       );
@@ -282,16 +295,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
   };
 
-  const handleAnalyseBothPhotos = async () => {
-    if (!lastProductFile || !hasBoxPhotoAttached) return;
-    await handleSelectedProductPhoto(lastProductFile);
-    setBoxReanalyzeSignal((n) => n + 1);
-  };
-
   const handleClearProductPhoto = () => {
     setProductPhotoUrl(null);
-    setLastProductFile(null);
     setProductPhotoSuggestion(null);
+    setProductPhotoValid(false);
     setProductPhotoError(null);
     setHasEstimatedDims(false);
     setRefKnownVal('');
@@ -315,8 +322,29 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     [boxes, selectedBoxIds]
   );
 
+  const isProductPhotoRejected = Boolean(
+    productPhotoSuggestion && !productPhotoSuggestion.imageValidation.valid
+  );
+  const hasValidatedProductPhoto =
+    !isProductPhotoRejected &&
+    (productPhotoValid ||
+      Boolean(
+        isSavedProductActive &&
+          product.hasPhoto &&
+          (boxPhotos[selectedProductId] ?? product.photoAssetPath)
+      ));
+  const hasValidatedBoxPhoto =
+    !boxUploadRejected &&
+    (boxUploadValid ||
+      activeBoxes.some((b) => Boolean(b.hasPhoto && (boxPhotos[b.id] ?? b.photoAssetPath))));
+
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
-  const canOptimize = liveValidationErrors.length === 0 && activeBoxes.length > 0 && !hasEstimatedDims;
+  const canOptimize =
+    hasValidatedProductPhoto &&
+    hasValidatedBoxPhoto &&
+    liveValidationErrors.length === 0 &&
+    activeBoxes.length > 0 &&
+    !hasEstimatedDims;
 
   const currentInputSignature = useMemo(() => {
     const boxSig = activeBoxes
@@ -414,9 +442,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setJustSavedOpt(false);
     setJustSavedProduct(false);
     setHasEstimatedDims(false);
+    const savedPhoto = boxPhotos[found.id] ?? null;
     setProductPhotoSuggestion(null);
     setProductPhotoError(null);
-    setProductPhotoUrl(boxPhotos[found.id] ?? null);
+    setProductPhotoUrl(savedPhoto);
+    setProductPhotoValid(Boolean(found.hasPhoto && (savedPhoto ?? found.photoAssetPath)));
     setOrderQty(found.defaultOrderQty || 1);
     setSubmittedRun(null);
     setSubmitError(null);
@@ -429,10 +459,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     // Only update an existing saved product when it is actively selected (not when saving a demo/fresh product)
     const id = isSavedProductActive ? selectedProductId : `prod-${Date.now()}`;
     const uploadedDataUrl =
-      productPhotoUrl && productPhotoUrl.startsWith('data:image/') ? productPhotoUrl : null;
+      productPhotoValid && productPhotoUrl && productPhotoUrl.startsWith('data:image/')
+        ? productPhotoUrl
+        : null;
     const presetAssetPath = uploadedDataUrl
       ? undefined
-      : (product.photoAssetPath ?? undefined);
+      : productPhotoValid
+        ? (product.photoAssetPath ?? undefined)
+        : undefined;
     const hasAnyPhoto = Boolean(uploadedDataUrl || presetAssetPath);
 
     const savedPayload: SavedProduct = {
@@ -452,6 +486,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   const handleOneClickOptimize = () => {
     if (isCalculating) return;
+    if (!hasValidatedProductPhoto) {
+      setSubmitError(
+        isProductPhotoRejected && productPhotoError
+          ? productPhotoError
+          : 'Upload a valid product photo before optimizing.'
+      );
+      return;
+    }
+    if (!hasValidatedBoxPhoto) {
+      setSubmitError(
+        boxUploadRejected
+          ? 'Replace or remove the rejected box upload image before optimizing.'
+          : 'Upload a valid cardboard box photo before optimizing.'
+      );
+      return;
+    }
     if (hasEstimatedDims) {
       setSubmitError('Confirm or adjust the estimated product dimensions before optimizing.');
       return;
@@ -719,23 +769,33 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           {productPhotoSuggestion && (
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                productPhotoSuggestion.dimensionStatus === 'verified'
-                                  ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
-                                  : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
+                                !productPhotoSuggestion.imageValidation.valid
+                                  ? 'bg-[var(--rose-bg)] text-[var(--rose-text)] border border-[var(--rose-border)]'
+                                  : productPhotoSuggestion.dimensionStatus === 'verified'
+                                    ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
+                                    : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
                               }`}
                             >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              {productPhotoSuggestion.dimensionStatus === 'verified'
-                                ? 'Verified'
-                                : productPhotoSuggestion.dimensionStatus === 'estimated'
-                                  ? 'Estimated'
-                                  : 'Needs confirmation'}
+                              {!productPhotoSuggestion.imageValidation.valid ? (
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                              ) : (
+                                <Sparkles className="w-2.5 h-2.5" />
+                              )}
+                              {!productPhotoSuggestion.imageValidation.valid
+                                ? 'Rejected — Product Photo Required'
+                                : productPhotoSuggestion.dimensionStatus === 'verified'
+                                  ? 'Verified'
+                                  : productPhotoSuggestion.dimensionStatus === 'estimated'
+                                    ? 'Estimated'
+                                    : 'Needs confirmation'}
                             </span>
                           )}
                         </div>
                         <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
                           {productPhotoSuggestion
-                            ? productPhotoSuggestion.confidenceNote
+                            ? !productPhotoSuggestion.imageValidation.valid
+                              ? 'Upload a photo showing an actual physical product (phone, bottle, shoes, etc.).'
+                              : productPhotoSuggestion.confidenceNote
                             : 'Product photo attached.'}
                         </p>
                         <div className="flex flex-wrap items-center gap-3 pt-0.5">
@@ -757,7 +817,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       </div>
                     </div>
 
-                    {productPhotoSuggestion && (
+                    {productPhotoSuggestion && productPhotoSuggestion.imageValidation.valid && (
                       <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-default)] text-[11px]">
                         <p className="text-[var(--text-secondary)] flex items-start gap-1">
                           <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
@@ -1112,7 +1172,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveCurrentProduct}
-                  disabled={liveValidationErrors.length > 0}
+                  disabled={liveValidationErrors.length > 0 || isProductPhotoRejected}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-text)] hover:underline disabled:opacity-40 cursor-pointer"
                 >
                   <PackagePlus className="w-3.5 h-3.5" />
@@ -1121,12 +1181,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             </section>
 
-            {/* SECTION 2 — UPLOAD AVAILABLE BOX PHOTO & AVAILABLE BOXES */}
+            {/* SECTION 2 — UPLOAD CARDBOARD BOX PHOTO & AVAILABLE BOXES */}
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    Upload Available Box Photo
+                    Upload Cardboard Box Photo
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)]">
                     Upload the cardboard box you want to use for shipping.
@@ -1151,8 +1211,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     initialBox={editingQuickBox}
                     initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
                     defaultUnit={product.dimensionUnit}
-                    reanalyzeSignal={boxReanalyzeSignal}
-                    onPhotoPresentChange={setHasBoxPhotoAttached}
+                    onBoxValidationChange={(valid, rejected) => {
+                      setBoxUploadValid(valid);
+                      setBoxUploadRejected(rejected);
+                    }}
                     onSaveBoxWithPhoto={(newBox, photoUrl) => {
                       onSaveBox(newBox, photoUrl);
                       setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
@@ -1167,18 +1229,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     }
                   />
                 </div>
-              )}
-
-              {(activeProductPhoto || hasBoxPhotoAttached) && (
-                <button
-                  type="button"
-                  onClick={handleAnalyseBothPhotos}
-                  disabled={!activeProductPhoto || !hasBoxPhotoAttached || isAnalyzingProductPhoto}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--brand-text)] py-2 px-3 text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Analyse Both Photos
-                </button>
               )}
 
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
@@ -1300,11 +1350,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
                     {submitError ??
-                      (hasEstimatedDims
-                        ? 'Confirm estimated product dimensions above before optimizing.'
-                        : activeBoxes.length === 0
-                          ? 'No boxes added yet. Add your available shipping boxes to begin.'
-                          : liveValidationErrors[0])}
+                      (isProductPhotoRejected && productPhotoError
+                        ? productPhotoError
+                        : !hasValidatedProductPhoto
+                          ? 'Upload a valid product photo above before optimizing.'
+                          : boxUploadRejected
+                            ? 'Replace or remove the rejected box upload image before optimizing.'
+                            : !hasValidatedBoxPhoto
+                              ? 'Upload a valid cardboard box photo above before optimizing.'
+                              : hasEstimatedDims
+                                ? 'Confirm estimated product dimensions above before optimizing.'
+                                : activeBoxes.length === 0
+                                  ? 'No boxes added yet. Add your available shipping boxes to begin.'
+                                  : liveValidationErrors[0])}
                   </span>
                 </div>
               )}

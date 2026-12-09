@@ -74,6 +74,20 @@ export type DimensionSourceStatus =
   | 'estimated'
   | 'needs-confirmation';
 
+export type ImageValidationReason =
+  | 'valid'
+  | 'wrong-type-box'
+  | 'wrong-type-product'
+  | 'unrelated'
+  | 'unclear'
+  | 'uncertain';
+
+export interface ImageContentValidation {
+  valid: boolean;
+  reason: ImageValidationReason;
+  message: string | null;
+}
+
 export interface ParsedBoxStamp {
   length: number | null;
   width: number | null;
@@ -122,6 +136,7 @@ export interface ProductPhotoSuggestion {
   printedDims: ParsedBoxStamp | null;
   matchedSavedProduct: SavedProduct | null;
   aspectHint: string | null;
+  imageValidation: ImageContentValidation;
 }
 
 export interface BoxPhotoAnalysisResult {
@@ -131,6 +146,7 @@ export interface BoxPhotoAnalysisResult {
   shapeAspectRatio: number | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
+  imageValidation: ImageContentValidation;
   previewDataUrl: string;
   imageWidthPx: number;
   imageHeightPx: number;
