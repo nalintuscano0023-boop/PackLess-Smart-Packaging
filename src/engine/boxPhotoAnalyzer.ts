@@ -2918,15 +2918,64 @@ function evaluateMarkerAgainstRefSpec(params: {
   };
 }
 
+export function inferDetectedViewAngle(
+  cues: Pick<VisualCueSummary, 'structureState' | 'darkCavityRatio' | 'shapeAspectRatio'>,
+  targetKind: 'product' | 'box',
+  fileName: string,
+  fallbackSlot: CaptureViewId
+): { role: CaptureViewId; label: string } {
+  const lower = fileName.toLowerCase();
+  if (targetKind === 'box') {
+    if (cues.structureState === 'open') {
+      const angled = /\bangled\b/.test(lower) || cues.darkCavityRatio < 0.34;
+      return angled
+        ? { role: 'angled', label: 'Open Interior (Angled)' }
+        : { role: 'top', label: 'Top / Open Interior' };
+    }
+    if (/\bside\b/.test(lower)) return { role: 'side', label: 'Side Exterior' };
+    if (/\btop\b/.test(lower)) return { role: 'top', label: 'Top Exterior' };
+    if (/\bangled\b/.test(lower)) return { role: 'angled', label: 'Angled View' };
+    if (
+      cues.shapeAspectRatio !== null &&
+      cues.shapeAspectRatio >= 0.72 &&
+      cues.shapeAspectRatio <= 1.25 &&
+      fallbackSlot !== 'front'
+    ) {
+      return { role: 'side', label: 'Side Exterior' };
+    }
+    return fallbackSlot === 'side'
+      ? { role: 'side', label: 'Side Exterior' }
+      : { role: 'front', label: 'Closed Exterior' };
+  }
+
+  if (/\btop\b/.test(lower)) return { role: 'top', label: 'Top / Overhead View' };
+  if (/\bside\b/.test(lower)) return { role: 'side', label: 'Side Profile' };
+  if (/\bangled\b/.test(lower)) return { role: 'angled', label: '3/4 Angled View' };
+  if (/\bfront\b/.test(lower)) return { role: 'front', label: 'Front View' };
+
+  if (cues.shapeAspectRatio !== null) {
+    if (cues.shapeAspectRatio < 0.48) return { role: 'side', label: 'Tall / Side Profile' };
+    if (cues.shapeAspectRatio > 1.9) return { role: 'top', label: 'Slim / Top Profile' };
+  }
+  return fallbackSlot === 'side'
+    ? { role: 'side', label: 'Side / Second Angle' }
+    : fallbackSlot === 'top'
+      ? { role: 'top', label: 'Top / Third Angle' }
+      : fallbackSlot === 'angled'
+        ? { role: 'angled', label: 'Additional Angle' }
+        : { role: 'front', label: 'Primary / Front View' };
+}
+
 /**
- * Validates and extracts calibrated geometric cues for a single capture slot (front, side, top, or angled)
- * in either Product or Cardboard Box capture workflows.
+ * Validates and extracts calibrated geometric cues for a photo upload in either
+ * Product or Cardboard Box flexible multi-photo workflows (1 to 4 photos).
  */
 export async function analyzeCaptureView(
   file: File,
   viewId: CaptureViewId,
   targetKind: 'product' | 'box',
-  refSpec: CalibrationReferenceSpec
+  refSpec: CalibrationReferenceSpec,
+  options?: { requireOpenInterior?: boolean }
 ): Promise<CapturedViewAnalysis> {
   const validation = validatePhotoFile(file);
   if (!validation.valid) {
@@ -3062,10 +3111,11 @@ export async function analyzeCaptureView(
         })
       : null;
 
+  const detectedAngle = inferDetectedViewAngle(cues, targetKind, file.name || '', viewId);
   const viewIdentificationSummary =
     targetKind === 'product'
-      ? `Product view identified${prodMeta?.categoryLabel ? `: ${prodMeta.categoryLabel}` : ''}${cues.aspectHint ? ` · ${cues.aspectHint}` : ''}`
-      : `Cardboard box view identified (${cues.structureState === 'open' ? 'open interior visible' : cues.structureState === 'closed' ? 'closed exterior' : 'exterior structure'})`;
+      ? `${detectedAngle.label}${prodMeta?.categoryLabel ? ` · ${prodMeta.categoryLabel}` : ''}${cues.aspectHint ? ` · ${cues.aspectHint}` : ''}`
+      : `${detectedAngle.label} (${cues.structureState === 'open' ? 'open interior visible' : cues.structureState === 'closed' ? 'closed exterior' : 'box structure'})`;
 
   const markerCheck = evaluateMarkerAgainstRefSpec({
     refSpec,
@@ -3095,6 +3145,9 @@ export async function analyzeCaptureView(
       ocrRawText,
       parsedStamp,
       viewIdentificationSummary,
+      detectedViewRole: detectedAngle.role,
+      detectedViewLabel: detectedAngle.label,
+      measuredPlaneCm: null,
       ...(prodMeta
         ? {
             categoryHint: prodMeta.category,
@@ -3107,9 +3160,17 @@ export async function analyzeCaptureView(
   }
 
   const calibrated = markerCheck.calibrated;
+  const measuredPlaneCm =
+    cues.foregroundPx && calibrated.pixelsPerCm > 0
+      ? {
+          widthCm: Number((cues.foregroundPx.width / calibrated.pixelsPerCm).toFixed(1)),
+          heightCm: Number((cues.foregroundPx.height / calibrated.pixelsPerCm).toFixed(1)),
+        }
+      : null;
 
-  // For cardboard box top/interior view, require an open interior cavity unless explicit inside stamp exists
+  // Enforce open interior strictly when requested by caller
   if (
+    options?.requireOpenInterior &&
     targetKind === 'box' &&
     viewId === 'top' &&
     cues.structureState === 'closed' &&
@@ -3131,6 +3192,9 @@ export async function analyzeCaptureView(
       ocrRawText,
       parsedStamp,
       viewIdentificationSummary,
+      detectedViewRole: detectedAngle.role,
+      detectedViewLabel: detectedAngle.label,
+      measuredPlaneCm,
     });
   }
 
@@ -3149,6 +3213,9 @@ export async function analyzeCaptureView(
     ocrRawText,
     parsedStamp,
     viewIdentificationSummary,
+    detectedViewRole: detectedAngle.role,
+    detectedViewLabel: detectedAngle.label,
+    measuredPlaneCm,
     ...(prodMeta
       ? {
           categoryHint: prodMeta.category,
@@ -3208,6 +3275,7 @@ export function recalibrateCaptureView(
       rejectedReason: markerCheck.rejectedReason,
       errorMessage: markerCheck.errorMessage,
       calibrationDetected: null,
+      measuredPlaneCm: null,
       imageFingerprint: imgFp,
       calibrationInputFingerprint: calInputFp,
       calibrationVersion: makeCalVersion(markerCheck.rejectedReason ?? 'invalid-calibration'),
@@ -3215,25 +3283,13 @@ export function recalibrateCaptureView(
   }
 
   const nextCal = markerCheck.calibrated;
-
-  if (
-    targetKind === 'box' &&
-    view.viewId === 'top' &&
-    view.structureState === 'closed' &&
-    view.parsedStamp.length === null
-  ) {
-    return {
-      ...view,
-      valid: false,
-      rejectedReason: 'closed-interior',
-      errorMessage:
-        'Top/Interior box view appears closed. Open the box flaps to show the interior for internal dimension measurement.',
-      calibrationDetected: nextCal,
-      imageFingerprint: imgFp,
-      calibrationInputFingerprint: calInputFp,
-      calibrationVersion: makeCalVersion('closed-interior'),
-    };
-  }
+  const nextPlaneCm =
+    view.foregroundPx && nextCal.pixelsPerCm > 0
+      ? {
+          widthCm: Number((view.foregroundPx.width / nextCal.pixelsPerCm).toFixed(1)),
+          heightCm: Number((view.foregroundPx.height / nextCal.pixelsPerCm).toFixed(1)),
+        }
+      : null;
 
   return {
     ...view,
@@ -3241,6 +3297,7 @@ export function recalibrateCaptureView(
     rejectedReason: null,
     errorMessage: null,
     calibrationDetected: nextCal,
+    measuredPlaneCm: nextPlaneCm,
     imageFingerprint: imgFp,
     calibrationInputFingerprint: calInputFp,
     calibrationVersion: makeCalVersion(String(nextCal.pixelsPerCm)),
@@ -3393,8 +3450,12 @@ export function reprocessMeasurementViews(params: {
 }
 
 /**
- * Combines calibrated Front, Side, Top (+ optional Angled) captures, validates cross-view scale consistency,
- * deducts wall thickness for cardboard boxes when established, and computes 3D Length x Width x Height in cm.
+ * Combines 1–4 calibrated views using flexible orthogonal axis matching:
+ * - 1 valid calibrated view: computes visible 2D plane dimensions honestly (partialDimensionsCm),
+ *   reports Insufficient Data for missing depth without fabricating a 3rd axis.
+ * - 2 valid calibrated views: matches shared perpendicular axis (<= 25% error) to estimate L x W x H.
+ * - 3–4 valid calibrated views: validates all 3 shared axis pairs, deducts box walls when applicable,
+ *   and reports honest status ('verified' only if full camera intrinsics/6-DoF are validated, else 'estimated').
  */
 export function solveMultiViewReconstruction(
   views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
@@ -3410,160 +3471,342 @@ export function solveMultiViewReconstruction(
   }
 ): MultiViewReconstructionResult {
   const isBox = options.targetKind === 'box';
-  const required: CaptureViewId[] = ['front', 'side', 'top'];
-  const missingViews = required.filter((id) => !views[id] || !views[id]?.valid);
+  const orderedIds: CaptureViewId[] = ['front', 'side', 'top', 'angled'];
+  const presentViews = orderedIds
+    .map((id) => views[id])
+    .filter((v): v is CapturedViewAnalysis => Boolean(v));
+  const validViews = presentViews.filter(
+    (v) => Boolean(v.valid && v.foregroundPx && v.calibrationDetected)
+  );
+  const invalidViews = presentViews.filter((v) => !v.valid);
 
-  if (missingViews.length > 0) {
+  if (invalidViews.length > 0) {
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    const firstErr = invalidViews[0]?.errorMessage ?? 'An uploaded photo failed validation.';
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
+      partialDimensionsCm: null,
       isInternalBox: isBox,
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
       cameraCalibrated: false,
-      missingViews,
-      summaryMessage: `Waiting for calibrated views: ${missingViews.join(', ')}.`,
+      missingViews: invalidViews.map((v) => v.viewId),
+      summaryMessage: `${invalidViews.length} uploaded photo${invalidViews.length === 1 ? '' : 's'} need attention.`,
+      cautionMessage: firstErr,
+      lineage,
+    };
+  }
+
+  if (validViews.length === 0) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      partialDimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
+      missingViews: ['front'],
+      summaryMessage: 'Upload 1–4 calibrated photos to estimate dimensions.',
       cautionMessage: isBox
-        ? 'Upload calibrated Front, Side, and open Top/Interior box views with the calibration reference visible.'
-        : 'Upload calibrated Front, Side, and Top product views with the calibration reference visible.',
+        ? 'Upload a calibrated box photo with the reference visible, or enter dimensions manually below.'
+        : 'Upload a calibrated product photo with the reference visible, or enter dimensions manually below.',
       lineage,
     };
   }
 
-  const front = views.front!;
-  const side = views.side!;
-  const top = views.top!;
+  // Case 1: 1 valid calibrated view -> compute 2 visible axes honestly; never fabricate depth
+  if (validViews.length === 1) {
+    const single = validViews[0];
+    const wSingle = single.foregroundPx!.width / single.calibrationDetected!.pixelsPerCm;
+    const hSingle = single.foregroundPx!.height / single.calibrationDetected!.pixelsPerCm;
+    if (!Number.isFinite(wSingle) || !Number.isFinite(hSingle) || wSingle <= 0 || hSingle <= 0) {
+      const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+      return {
+        status: 'insufficient-data',
+        dimensionsCm: null,
+        partialDimensionsCm: null,
+        isInternalBox: isBox,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: null,
+        cameraCalibrated: false,
+        missingViews: [],
+        summaryMessage: 'Dimension calculation returned invalid values.',
+        cautionMessage:
+          'Scale could not be established reliably from this photo. Check clarity and reference placement.',
+        lineage,
+      };
+    }
 
-  if (
-    !front.foregroundPx ||
-    !side.foregroundPx ||
-    !top.foregroundPx ||
-    !front.calibrationDetected ||
-    !side.calibrationDetected ||
-    !top.calibrationDetected
-  ) {
+    const major = Number(Math.max(wSingle, hSingle).toFixed(1));
+    const minor = Number(Math.min(wSingle, hSingle).toFixed(1));
+    const note = isBox
+      ? `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth and internal clearance require a perpendicular view (or enter the 3rd size manually).`
+      : `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth cannot be inferred from one 2D photo — add 1 perpendicular photo with the reference or enter depth manually.`;
+
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
+      partialDimensionsCm: { axis1Cm: major, axis2Cm: minor, axis3Cm: null, note },
       isInternalBox: isBox,
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
-      cameraCalibrated: false,
-      missingViews: [],
-      summaryMessage: 'Insufficient calibration data across one or more views.',
-      cautionMessage: 'Ensure both subject and calibration marker are clear in Front, Side, and Top views.',
+      cameraCalibrated: Boolean(single.calibrationDetected?.cameraCalibrated),
+      missingViews: ['side'],
+      summaryMessage: `Visible 2D plane: ${major} × ${minor} cm (missing depth axis).`,
+      cautionMessage: note,
       lineage,
     };
   }
 
-  const wFront = front.foregroundPx.width / front.calibrationDetected.pixelsPerCm;
-  const hFront = front.foregroundPx.height / front.calibrationDetected.pixelsPerCm;
-  const dSide = side.foregroundPx.width / side.calibrationDetected.pixelsPerCm;
-  const hSide = side.foregroundPx.height / side.calibrationDetected.pixelsPerCm;
-  const wTop = top.foregroundPx.width / top.calibrationDetected.pixelsPerCm;
-  const dTop = top.foregroundPx.height / top.calibrationDetected.pixelsPerCm;
+  const extractDims = (v: CapturedViewAnalysis) => ({
+    w: v.foregroundPx!.width / v.calibrationDetected!.pixelsPerCm,
+    h: v.foregroundPx!.height / v.calibrationDetected!.pixelsPerCm,
+  });
 
-  if (![wFront, hFront, dSide, hSide, wTop, dTop].every((v) => Number.isFinite(v) && v > 0)) {
-    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
-    return {
-      status: 'insufficient-data',
-      dimensionsCm: null,
-      isInternalBox: isBox,
-      wallDeductionMm: 0,
-      crossViewDiscrepancyPct: null,
-      cameraCalibrated: false,
-      missingViews: [],
-      summaryMessage: 'Dimension calculation returned invalid values.',
-      cautionMessage:
-        'Scale could not be established reliably from the uploaded views. Retake photos with the calibration reference clear and flat.',
-      lineage,
-    };
+  for (const v of validViews) {
+    const { w, h } = extractDims(v);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+      return {
+        status: 'insufficient-data',
+        dimensionsCm: null,
+        partialDimensionsCm: null,
+        isInternalBox: isBox,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: null,
+        cameraCalibrated: false,
+        missingViews: [],
+        summaryMessage: 'Dimension calculation returned invalid values.',
+        cautionMessage:
+          'Scale could not be established reliably from the uploaded views. Retake photos with the calibration reference clear and flat.',
+        lineage,
+      };
+    }
   }
 
-  const errH = Math.abs(hFront - hSide) / Math.max(0.1, hFront, hSide);
-  const errW = Math.abs(wFront - wTop) / Math.max(0.1, wFront, wTop);
-  const errD = Math.abs(dSide - dTop) / Math.max(0.1, dSide, dTop);
-  const maxErrPct = Math.round(Math.max(errH, errW, errD) * 1000) / 10;
+  const applyWallAndFinalize = (
+    rawAxes: [number, number, number],
+    maxErrPct: number,
+    usedViews: CapturedViewAnalysis[]
+  ): MultiViewReconstructionResult => {
+    const hasOpenInterior = usedViews.some((v) => v.structureState === 'open');
+    const parsedMaterial =
+      usedViews.map((v) => v.parsedStamp.materialHint).find(Boolean) ?? null;
+    const wallMmPerWall =
+      options.establishedWallThicknessMm ??
+      (parsedMaterial
+        ? getWallThicknessMm(parsedMaterial)
+        : options.materialType
+          ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
+          : null);
 
-  if (maxErrPct > 25) {
-    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    let finalDims = [...rawAxes];
+    let wallDeductionMm = 0;
+    let wallUncertain = false;
+
+    if (isBox) {
+      const appliedWallMm = wallMmPerWall ?? MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall;
+      wallDeductionMm = appliedWallMm * 2;
+      const wallCm = wallDeductionMm / 10;
+      finalDims = finalDims.map((v) => Math.max(0.5, v - wallCm));
+      wallUncertain = wallMmPerWall === null;
+    }
+
+    const sorted = finalDims
+      .map((v) => Number(v.toFixed(1)))
+      .sort((a, b) => b - a);
+
+    const allCameraCalibrated = usedViews.every((v) =>
+      Boolean(v.calibrationDetected?.cameraCalibrated)
+    );
+    const status: DimensionSourceStatus =
+      allCameraCalibrated && maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
+
+    const dimsOut = { length: sorted[0], width: sorted[1], height: sorted[2] };
+    const lineage = buildLineageRecord(views, options, status, dimsOut);
+
     return {
-      status: 'insufficient-data',
-      dimensionsCm: null,
+      status,
+      dimensionsCm: dimsOut,
+      partialDimensionsCm: null,
       isInternalBox: isBox,
-      wallDeductionMm: 0,
+      wallDeductionMm,
       crossViewDiscrepancyPct: maxErrPct,
+      cameraCalibrated: allCameraCalibrated,
+      missingViews: [],
+      lineage,
+      summaryMessage: isBox
+        ? `Internal box dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% variance, ${validViews.length} views).`
+        : `Product dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% variance, ${validViews.length} views).`,
+      cautionMessage:
+        status === 'verified'
+          ? 'Camera intrinsics, 6-DoF pose, and multi-view consistency verified.'
+          : !allCameraCalibrated
+            ? `Estimated via ${validViews.length}-photo planar calibration (${maxErrPct}% cross-view variance)${isBox && !hasOpenInterior ? ' without an open-interior view (wall deduction assumed from material preset)' : ''}. Camera intrinsics are unavailable in-browser — confirm dimensions below.`
+            : wallUncertain
+              ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to confirm wall thickness.`
+              : `Moderate perspective/scale variance (${maxErrPct}%). Retake views parallel to the reference plane for tighter consistency.`,
+    };
+  };
+
+  // Case 2: Exactly 2 valid calibrated photos -> pair across best shared perpendicular axis
+  if (validViews.length === 2) {
+    const [v1, v2] = validViews;
+    if (v1.imageFingerprint && v2.imageFingerprint && v1.imageFingerprint === v2.imageFingerprint) {
+      const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+      return {
+        status: 'insufficient-data',
+        dimensionsCm: null,
+        partialDimensionsCm: null,
+        isInternalBox: isBox,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: null,
+        cameraCalibrated: false,
+        missingViews: ['side'],
+        summaryMessage: 'Duplicate photo detected across both uploads.',
+        cautionMessage:
+          'Upload a different perpendicular angle (e.g., side or top view beside the reference) to establish the 3rd dimension.',
+        lineage,
+      };
+    }
+
+    const d1 = extractDims(v1);
+    const d2 = extractDims(v2);
+    const hypotheses: Array<{ err: number; dims: [number, number, number] }> = [
+      {
+        err: Math.abs(d1.h - d2.h) / Math.max(0.1, d1.h, d2.h),
+        dims: [d1.w, (d1.h + d2.h) / 2, d2.w],
+      },
+      {
+        err: Math.abs(d1.w - d2.w) / Math.max(0.1, d1.w, d2.w),
+        dims: [(d1.w + d2.w) / 2, d1.h, d2.h],
+      },
+      {
+        err: Math.abs(d1.h - d2.w) / Math.max(0.1, d1.h, d2.w),
+        dims: [d1.w, (d1.h + d2.w) / 2, d2.h],
+      },
+      {
+        err: Math.abs(d1.w - d2.h) / Math.max(0.1, d1.w, d2.h),
+        dims: [(d1.w + d2.h) / 2, d1.h, d2.w],
+      },
+    ];
+    hypotheses.sort((a, b) => a.err - b.err);
+    const best = hypotheses[0];
+    const bestErrPct = Math.round(best.err * 1000) / 10;
+
+    if (bestErrPct > 25) {
+      const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+      return {
+        status: 'insufficient-data',
+        dimensionsCm: null,
+        partialDimensionsCm: null,
+        isInternalBox: isBox,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: bestErrPct,
+        cameraCalibrated: false,
+        missingViews: ['top'],
+        summaryMessage: `2-view scale mismatch (${bestErrPct}% discrepancy).`,
+        cautionMessage:
+          'The two angles do not share a consistent axis at matching scale. Capture perpendicular front/side/top views with the reference card flat beside the object.',
+        lineage,
+      };
+    }
+
+    return applyWallAndFinalize(best.dims, bestErrPct, validViews);
+  }
+
+  // Case 3: 3 or 4 valid calibrated views -> prefer explicit front/side/top if aligned,
+  // otherwise find the optimal orthogonal permutation across any uploaded angles.
+  const evaluateTriplet = (
+    vF: CapturedViewAnalysis,
+    vS: CapturedViewAnalysis,
+    vT: CapturedViewAnalysis
+  ): { maxErrPct: number; dims: [number, number, number] } => {
+    const f = extractDims(vF);
+    const s = extractDims(vS);
+    const t = extractDims(vT);
+    const errH = Math.abs(f.h - s.h) / Math.max(0.1, f.h, s.h);
+    const errW = Math.abs(f.w - t.w) / Math.max(0.1, f.w, t.w);
+    const errD = Math.abs(s.w - t.h) / Math.max(0.1, s.w, t.h);
+    return {
+      maxErrPct: Math.round(Math.max(errH, errW, errD) * 1000) / 10,
+      dims: [(f.w + t.w) / 2, (f.h + s.h) / 2, (s.w + t.h) / 2],
+    };
+  };
+
+  let bestTriplet: { maxErrPct: number; dims: [number, number, number]; isPermuted: boolean } | null = null;
+  if (
+    views.front?.valid &&
+    views.side?.valid &&
+    views.top?.valid &&
+    views.front.foregroundPx &&
+    views.side.foregroundPx &&
+    views.top.foregroundPx &&
+    views.front.calibrationDetected &&
+    views.side.calibrationDetected &&
+    views.top.calibrationDetected
+  ) {
+    const direct = evaluateTriplet(views.front, views.side, views.top);
+    if (direct.maxErrPct <= 25) {
+      bestTriplet = { ...direct, isPermuted: false };
+    }
+  }
+
+  // Only search view-order permutations when direct ordering did not align cleanly;
+  // require tighter consistency (<= 18%) on reordered angles so mismatched objects are rejected.
+  const allCameraCalibratedForDirect = validViews.every((v) =>
+    Boolean(v.calibrationDetected?.cameraCalibrated)
+  );
+  if (!bestTriplet && !(allCameraCalibratedForDirect && views.front && views.side && views.top)) {
+    for (let i = 0; i < validViews.length; i++) {
+      for (let j = 0; j < validViews.length; j++) {
+        if (j === i) continue;
+        for (let k = 0; k < validViews.length; k++) {
+          if (k === i || k === j) continue;
+          const res = evaluateTriplet(validViews[i], validViews[j], validViews[k]);
+          if (!bestTriplet || res.maxErrPct < bestTriplet.maxErrPct) {
+            bestTriplet = { ...res, isPermuted: true };
+          }
+        }
+      }
+    }
+  }
+
+  const maxAllowedErrPct = bestTriplet?.isPermuted ? 18 : 25;
+  if (!bestTriplet || bestTriplet.maxErrPct > maxAllowedErrPct) {
+    const directFallbackErr =
+      views.front?.valid &&
+      views.side?.valid &&
+      views.top?.valid &&
+      views.front.foregroundPx &&
+      views.side.foregroundPx &&
+      views.top.foregroundPx &&
+      views.front.calibrationDetected &&
+      views.side.calibrationDetected &&
+      views.top.calibrationDetected
+        ? evaluateTriplet(views.front, views.side, views.top).maxErrPct
+        : null;
+    const errPct = directFallbackErr ?? (bestTriplet ? bestTriplet.maxErrPct : null);
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      partialDimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: errPct,
       cameraCalibrated: false,
       missingViews: ['angled'],
-      summaryMessage: `Cross-view scale mismatch (${maxErrPct}% discrepancy).`,
+      summaryMessage: `Cross-view scale mismatch (${errPct ?? 0}% discrepancy).`,
       cautionMessage:
         'Views disagree beyond tolerance (different camera distance, reference off-plane, perspective tilt, or mismatched objects). Retake aligned views.',
       lineage,
     };
   }
 
-  const avgW = (wFront + wTop) / 2;
-  const avgH = (hFront + hSide) / 2;
-  const avgD = (dSide + dTop) / 2;
-
-  const wallMmPerWall =
-    options.establishedWallThicknessMm ??
-    (front.parsedStamp.materialHint || side.parsedStamp.materialHint || top.parsedStamp.materialHint
-      ? getWallThicknessMm(front.parsedStamp.materialHint ?? side.parsedStamp.materialHint ?? top.parsedStamp.materialHint)
-      : options.materialType
-        ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
-        : null);
-
-  let finalDims = [avgW, avgH, avgD];
-  let wallDeductionMm = 0;
-  let wallUncertain = false;
-
-  if (isBox) {
-    const appliedWallMm = wallMmPerWall ?? MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall;
-    wallDeductionMm = appliedWallMm * 2;
-    const wallCm = wallDeductionMm / 10;
-    finalDims = finalDims.map((v) => Math.max(0.5, v - wallCm));
-    wallUncertain = wallMmPerWall === null;
-  }
-
-  const sorted = finalDims
-    .map((v) => Number(v.toFixed(1)))
-    .sort((a, b) => b - a);
-
-  const hasAngled = Boolean(views.angled?.valid);
-  const allCameraCalibrated = Boolean(
-    front.calibrationDetected.cameraCalibrated &&
-      side.calibrationDetected.cameraCalibrated &&
-      top.calibrationDetected.cameraCalibrated
-  );
-  // Strictly reserve 'verified' for full intrinsic/pose camera calibration + ground-truth validated captures
-  const status: DimensionSourceStatus =
-    allCameraCalibrated && maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
-
-  const dimsOut = { length: sorted[0], width: sorted[1], height: sorted[2] };
-  const lineage = buildLineageRecord(views, options, status, dimsOut);
-
-  return {
-    status,
-    dimensionsCm: dimsOut,
-    isInternalBox: isBox,
-    wallDeductionMm,
-    crossViewDiscrepancyPct: maxErrPct,
-    cameraCalibrated: allCameraCalibrated,
-    missingViews: [],
-    lineage,
-    summaryMessage: isBox
-      ? `Internal box dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`
-      : `Product dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`,
-    cautionMessage:
-      status === 'verified'
-        ? 'Camera intrinsics, 6-DoF pose, and multi-view consistency verified.'
-        : !allCameraCalibrated
-          ? `Estimated via planar marker scale (${maxErrPct}% cross-view variance). Full camera intrinsics, distortion correction, and marker-vs-object plane verification are unavailable without OpenCV/pose calibration — confirm dimensions below.`
-          : wallUncertain
-            ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to confirm wall thickness.`
-            : `Moderate perspective/scale variance (${maxErrPct}%). Retake views parallel to the reference plane for tighter consistency.`,
-  };
+  return applyWallAndFinalize(bestTriplet.dims, bestTriplet.maxErrPct, validViews);
 }

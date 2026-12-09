@@ -166,11 +166,20 @@ export interface CapturedViewAnalysis {
   rawMarkerRectSpanPx?: number | null;
   isDemoExample?: boolean;
   viewIdentificationSummary?: string;
+  detectedViewRole?: CaptureViewId;
+  detectedViewLabel?: string;
+  measuredPlaneCm?: { widthCm: number; heightCm: number } | null;
 }
 
 export interface MultiViewReconstructionResult {
   status: DimensionSourceStatus;
   dimensionsCm: { length: number; width: number; height: number } | null;
+  partialDimensionsCm?: {
+    axis1Cm: number;
+    axis2Cm: number;
+    axis3Cm: number | null;
+    note: string;
+  } | null;
   isInternalBox: boolean;
   wallDeductionMm: number;
   crossViewDiscrepancyPct: number | null;

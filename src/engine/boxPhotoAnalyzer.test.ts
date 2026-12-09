@@ -11,6 +11,7 @@ import {
   estimateBoxDimensionsFromAnalysis,
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
+  inferDetectedViewAngle,
   inferProductSuggestions,
   mapPointHomography,
   measureCalibratedDualView,
@@ -705,14 +706,17 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       parsedStamp: emptyStamp,
     });
 
-    // 1. Missing required views -> Insufficient data
+    // 1. Single view -> Insufficient data (needs at least 1 perpendicular view, returns honest 2D plane)
     const incomplete = solveMultiViewReconstruction(
       { front: mkView('front', 200, 120, 10) },
       { targetKind: 'product' }
     );
     expect(incomplete.status).toBe('insufficient-data');
     expect(incomplete.dimensionsCm).toBeNull();
-    expect(incomplete.missingViews).toEqual(['side', 'top']);
+    expect(incomplete.missingViews).toContain('side');
+    expect(incomplete.partialDimensionsCm?.axis1Cm).toBe(20);
+    expect(incomplete.partialDimensionsCm?.axis2Cm).toBe(12);
+    expect(incomplete.partialDimensionsCm?.axis3Cm).toBeNull();
 
     // 2. Uncalibrated camera intrinsics (cameraCalibrated=false) -> strictly Estimated, never Verified
     const uncalibratedCam = solveMultiViewReconstruction(
@@ -1169,5 +1173,114 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(invalidRec.status).toBe('insufficient-data');
     expect(invalidRec.dimensionsCm).toBeNull();
     expect(invalidRec.summaryMessage).toContain('invalid values');
+  });
+
+  it('supports flexible 1-to-4 photo reconstruction without fabricating depth and detects view angles', () => {
+    const makeCalibratedView = (
+      viewId: CaptureViewId,
+      widthPx: number,
+      heightPx: number,
+      pxPerCm: number,
+      fingerprint: string,
+      structureState: 'open' | 'closed' | 'unknown' = 'unknown'
+    ): CapturedViewAnalysis => ({
+      viewId,
+      valid: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: `data:image/png;base64,${fingerprint}`,
+      imageFingerprint: fingerprint,
+      foregroundPx: { width: widthPx, height: heightPx },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: {
+        label: 'CR80 Card',
+        pixelsPerCm: pxPerCm,
+        kind: 'credit-card',
+      },
+      checkerboardDetected: false,
+      structureState,
+      ocrRawText: '',
+      parsedStamp: parsePrintedBoxText(''),
+    });
+
+    // 1. Single calibrated photo -> honest 2D partialDimensionsCm, NEVER guesses 3rd axis
+    const singleViewResult = solveMultiViewReconstruction(
+      { front: makeCalibratedView('front', 200, 120, 10, 'fp-single-1') },
+      { targetKind: 'product' }
+    );
+    expect(singleViewResult.status).toBe('insufficient-data');
+    expect(singleViewResult.dimensionsCm).toBeNull();
+    expect(singleViewResult.partialDimensionsCm).not.toBeNull();
+    expect(singleViewResult.partialDimensionsCm?.axis1Cm).toBe(20);
+    expect(singleViewResult.partialDimensionsCm?.axis2Cm).toBe(12);
+    expect(singleViewResult.partialDimensionsCm?.axis3Cm).toBeNull();
+
+    // 2. Two identical fingerprints -> rejected rather than faking 3D from duplicate image
+    const duplicatePair = solveMultiViewReconstruction(
+      {
+        front: makeCalibratedView('front', 200, 120, 10, 'fp-dup'),
+        side: makeCalibratedView('side', 200, 120, 10, 'fp-dup'),
+      },
+      { targetKind: 'product' }
+    );
+    expect(duplicatePair.status).toBe('insufficient-data');
+    expect(duplicatePair.dimensionsCm).toBeNull();
+    expect(duplicatePair.summaryMessage.toLowerCase()).toContain('duplicate');
+
+    // 3. Two distinct orthogonal views sharing height (~12 cm): 20x12 and 8x12 -> sorted 20 x 12 x 8 cm
+    const twoViewProduct = solveMultiViewReconstruction(
+      {
+        front: makeCalibratedView('front', 200, 120, 10, 'fp-v1'),
+        side: makeCalibratedView('side', 80, 120, 10, 'fp-v2'),
+      },
+      { targetKind: 'product' }
+    );
+    expect(twoViewProduct.status).toBe('estimated');
+    expect(twoViewProduct.dimensionsCm).not.toBeNull();
+    expect(twoViewProduct.dimensionsCm?.length).toBeCloseTo(20, 1);
+    expect(twoViewProduct.dimensionsCm?.width).toBeCloseTo(12, 1);
+    expect(twoViewProduct.dimensionsCm?.height).toBeCloseTo(8, 1);
+
+    // 4. Three & four box photos including angled/random slots -> deducts established wall thickness
+    const threeViewBox = solveMultiViewReconstruction(
+      {
+        front: makeCalibratedView('front', 300, 200, 10, 'fp-b1'),
+        side: makeCalibratedView('side', 220, 200, 10, 'fp-b2'),
+        angled: makeCalibratedView('angled', 300, 220, 10, 'fp-b3', 'open'),
+      },
+      { targetKind: 'box', materialType: 'single-wall', establishedWallThicknessMm: 4 }
+    );
+    expect(threeViewBox.status).toBe('estimated');
+    expect(threeViewBox.dimensionsCm).not.toBeNull();
+    expect(threeViewBox.dimensionsCm?.length).toBeCloseTo(29.2, 1);
+    expect(threeViewBox.dimensionsCm?.width).toBeCloseTo(21.2, 1);
+    expect(threeViewBox.dimensionsCm?.height).toBeCloseTo(19.2, 1);
+
+    // 5. Angle inference from filename hints & structure cues
+    expect(
+      inferDetectedViewAngle(
+        {
+          structureState: 'open',
+          darkCavityRatio: 0.45,
+          shapeAspectRatio: 1.2,
+        },
+        'box',
+        'IMG_1024.jpg',
+        'angled'
+      ).label
+    ).toBe('Top / Open Interior');
+    expect(
+      inferDetectedViewAngle(
+        {
+          structureState: 'unknown',
+          darkCavityRatio: 0.05,
+          shapeAspectRatio: 0.55,
+        },
+        'product',
+        'shoe-side-profile.png',
+        'front'
+      ).role
+    ).toBe('side');
   });
 });

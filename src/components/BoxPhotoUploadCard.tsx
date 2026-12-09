@@ -230,8 +230,32 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         isDemo: hasDemo,
         reconstruction,
       });
+    } else if (reconstruction?.partialDimensionsCm && !rejected && viewList.length === 1) {
+      const partial = reconstruction.partialDimensionsCm;
+      setLength(String(partial.axis1Cm));
+      setWidth(String(partial.axis2Cm));
+      if (previousResult?.dimensionsCm && !initialBox) {
+        setHeight('');
+      }
+      setUnit('cm');
+      setDimensionBasis('internal');
+      if (!nameRef.current.trim() || nameRef.current.startsWith('Calibrated Box (')) {
+        const autoName = `Calibrated Box (${partial.axis1Cm}×${partial.axis2Cm}×? cm)`;
+        nameRef.current = autoName;
+        setName(autoName);
+      }
+      onBoxValidationChange?.(true, false);
+      emitPipelineState({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: true,
+        valid: true,
+        rejected: false,
+        pendingConfirm: false,
+        isDemo: hasDemo,
+        reconstruction,
+      });
     } else {
-      // Clear stale extracted dimensions immediately on invalid or incomplete replacement
+      // Clear stale extracted dimensions immediately on invalid or conflicting multi-view replacement
       setLength('');
       setWidth('');
       setHeight('');
@@ -401,7 +425,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       setErrorMsg('Replace or remove the rejected box view photo before saving.');
       return;
     }
-    if (boxReconstruction && boxReconstruction.status === 'insufficient-data') {
+    if (
+      boxReconstruction &&
+      boxReconstruction.status === 'insufficient-data' &&
+      !boxReconstruction.partialDimensionsCm
+    ) {
       setErrorMsg(boxReconstruction.cautionMessage);
       return;
     }
@@ -433,12 +461,15 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       `Box ${l}×${w}×${h} ${unit}`;
 
     const boxId = initialBox?.id ?? activeTargetBoxId ?? `box-${Date.now()}`;
-    const resolvedLineage = boxReconstruction?.lineage
-      ? {
-          ...boxReconstruction.lineage,
-          targetId: boxId,
-        }
-      : initialBox?.measurementLineage;
+    const hasActivePhotos = Object.keys(boxViews).length > 0;
+    const resolvedLineage =
+      hasActivePhotos && boxReconstruction?.lineage && !hasRejectedBoxView
+        ? {
+            ...boxReconstruction.lineage,
+            targetId: boxId,
+            ...(boxReconstruction.dimensionsCm ? {} : { processingStatus: 'valid' as const }),
+          }
+        : undefined;
 
     const box: BoxOption = {
       id: boxId,
@@ -464,16 +495,44 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const nextVer = resolvedLineage?.measurementResultVersion ?? null;
     setConfirmedBoxResultVersion(nextVer);
     setErrorMsg(null);
-    emitPipelineState({
-      targetBoxId: boxId,
-      hasActiveViews: Object.keys(boxViews).length > 0,
-      valid: true,
-      rejected: false,
-      pendingConfirm: false,
-      isDemo: false,
-      reconstruction: boxReconstruction,
-    });
     onSaveBoxWithPhoto(box, activeThumbUrl);
+
+    if (!initialBox) {
+      boxViewsRef.current = {};
+      boxReconstructionRef.current = null;
+      setBoxViews({});
+      setBoxReconstruction(null);
+      setSavedPhotoUrl(null);
+      setName('');
+      nameRef.current = '';
+      setLength('');
+      setWidth('');
+      setHeight('');
+      setAvailableQty('');
+      setStampInput('');
+      setConfirmedBoxResultVersion(null);
+      onPhotoPresentChange?.(false);
+      onBoxValidationChange?.(false, false);
+      emitPipelineState({
+        targetBoxId: null,
+        hasActiveViews: false,
+        valid: false,
+        rejected: false,
+        pendingConfirm: false,
+        isDemo: false,
+        reconstruction: null,
+      });
+    } else {
+      emitPipelineState({
+        targetBoxId: boxId,
+        hasActiveViews: hasActivePhotos,
+        valid: true,
+        rejected: false,
+        pendingConfirm: false,
+        isDemo: false,
+        reconstruction: boxReconstruction,
+      });
+    }
   };
 
   const missingLength = !length || parseFloat(length) <= 0;
@@ -484,15 +543,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     if (boxReconstruction.status === 'verified' && fieldValue && parseFloat(fieldValue) > 0) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>;
     }
-    if (boxReconstruction.status === 'estimated' && fieldValue && parseFloat(fieldValue) > 0) {
+    if (
+      (boxReconstruction.status === 'estimated' || boxReconstruction.partialDimensionsCm) &&
+      fieldValue &&
+      parseFloat(fieldValue) > 0
+    ) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
     }
     return <span className="ml-1 text-[10px] font-semibold text-[var(--rose-text)]">Insufficient data</span>;
   };
 
+  const isBrokenMultiView =
+    boxReconstruction !== null &&
+    boxReconstruction.status === 'insufficient-data' &&
+    !boxReconstruction.partialDimensionsCm;
   const submitBlocked =
     hasRejectedBoxView ||
-    (boxReconstruction !== null && boxReconstruction.status === 'insufficient-data') ||
+    isBrokenMultiView ||
     missingLength ||
     missingWidth ||
     missingHeight;

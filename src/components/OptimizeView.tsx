@@ -344,8 +344,37 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             }
           : {}),
       });
+    } else if (!rejected && viewList.length === 1 && reconstruction?.partialDimensionsCm) {
+      const partial = reconstruction.partialDimensionsCm;
+      setProductPhotoValid(true);
+      setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      setSubmitError(null);
+      const nextName = nextIsDemo
+        ? metaView?.suggestedName || currentProduct.name || 'Measured Product'
+        : !currentProduct.name.trim() && metaView?.suggestedName
+          ? metaView.suggestedName
+          : currentProduct.name || 'Measured Product';
+      onChangeProduct({
+        ...currentProduct,
+        name: nextName,
+        category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
+        length: partial.axis1Cm,
+        width: partial.axis2Cm,
+        height: previousResult?.dimensionsCm ? 0 : currentProduct.height,
+        dimensionUnit: 'cm',
+        hasPhoto: true,
+        photoAssetPath: undefined,
+        measurementLineage: undefined,
+        ...(metaView && (nextIsDemo || !currentProduct.name.trim())
+          ? {
+              fragile: Boolean(metaView.suggestedFragile),
+              keepUpright: Boolean(metaView.suggestedKeepUpright),
+            }
+          : {}),
+      });
     } else {
-      // Prevent stale product dimensions or previous optimization results from surviving failed/incomplete replacement
+      // Prevent stale product dimensions or previous optimization results from surviving failed or conflicting multi-view capture
       setProductPhotoValid(false);
       setHasEstimatedDims(false);
       setSubmittedRun(null);
@@ -438,20 +467,34 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const rejectedProductView = Object.values(productViews).find((v) => v && !v.valid);
   const isProductPhotoRejected = Boolean(rejectedProductView);
   const productPhotoError = rejectedProductView?.errorMessage ?? null;
+  const isProductPartialOneView =
+    hasActiveProductViews &&
+    !isProductPhotoRejected &&
+    Boolean(productReconstruction?.partialDimensionsCm) &&
+    !productReconstruction?.dimensionsCm;
   const productLineageBroken =
     product.measurementLineage?.processingStatus === 'failed' ||
     product.measurementLineage?.processingStatus === 'invalidated';
 
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
   const isAnalyzingPhotos = isProductAnalyzing || Boolean(boxPipelineState.isAnalyzing);
-  const isPhotoGateBlocked =
-    isProductPhotoRejected ||
-    productLineageBroken ||
-    (hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm)) ||
-    hasEstimatedDims ||
+  const isBoxDraftBrokenOrPending =
     boxUploadRejected ||
     boxPipelineState.pendingConfirm ||
-    (boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm));
+    (boxPipelineState.hasActiveViews &&
+      (activeBoxes.length === 0 || boxPipelineState.targetBoxId === editingQuickBox?.id) &&
+      (!boxPipelineState.valid ||
+        (!boxPipelineState.reconstruction?.dimensionsCm &&
+          !boxPipelineState.reconstruction?.partialDimensionsCm)));
+
+  const isPhotoGateBlocked =
+    isProductPhotoRejected ||
+    (productLineageBroken && !isProductPartialOneView) ||
+    (hasActiveProductViews &&
+      !isProductPartialOneView &&
+      (!productPhotoValid || !productReconstruction?.dimensionsCm)) ||
+    hasEstimatedDims ||
+    isBoxDraftBrokenOrPending;
 
   const canOptimize =
     !isAnalyzingPhotos &&
@@ -546,6 +589,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setSubmitError(null);
     if (key === 'length' || key === 'width' || key === 'height' || key === 'dimensionUnit') {
       setHasEstimatedDims(false);
+      onChangeProduct({ ...product, [key]: value, measurementLineage: undefined });
+      return;
     }
     onChangeProduct({ ...product, [key]: value });
   };
@@ -608,8 +653,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
     if (
       isProductPhotoRejected ||
-      productLineageBroken ||
-      (hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm))
+      (productLineageBroken && !isProductPartialOneView) ||
+      (hasActiveProductViews &&
+        !isProductPartialOneView &&
+        (!productPhotoValid || !productReconstruction?.dimensionsCm))
     ) {
       setSubmitError(
         isProductPhotoRejected && productPhotoError
@@ -618,11 +665,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       );
       return;
     }
-    if (
-      boxUploadRejected ||
-      boxPipelineState.pendingConfirm ||
-      (boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm))
-    ) {
+    if (isBoxDraftBrokenOrPending) {
       setSubmitError(
         boxUploadRejected
           ? 'Replace or remove the rejected box upload image before optimizing.'
@@ -1163,14 +1206,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   }}
                   onPipelineStateChange={(nextState) => {
                     setBoxPipelineState(nextState);
+                    const isBrokenOrDuplicateMultiView =
+                      nextState.hasActiveViews &&
+                      !nextState.valid &&
+                      !nextState.reconstruction?.partialDimensionsCm;
                     if (
                       nextState.hasActiveViews &&
-                      (!nextState.valid || nextState.rejected || nextState.pendingConfirm)
+                      (nextState.rejected || nextState.pendingConfirm || isBrokenOrDuplicateMultiView)
                     ) {
                       setSubmittedRun(null);
                       const targetId = nextState.targetBoxId;
-                      // Do not alter or invalidate saved user boxes when previewing a demo example
-                      if (!nextState.isDemo && targetId && (!nextState.valid || nextState.rejected)) {
+                      // Only invalidate an existing saved box if a photo actively failed on that target box (never while drafting/editing partials)
+                      if (!nextState.isDemo && targetId && (nextState.rejected || isBrokenOrDuplicateMultiView)) {
                         const existingBox = boxes.find((b) => b.id === targetId);
                         if (
                           existingBox &&
@@ -1217,10 +1264,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     onSaveBox(newBox, photoUrl);
                     setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
                     setSubmitError(null);
-                    if (!editingQuickBox) {
-                      setActiveMeasuredBoxId(newBox.id);
-                    }
+                    setActiveMeasuredBoxId(null);
                     setEditingQuickBox(null);
+                    setBoxUploadValid(false);
+                    setBoxUploadRejected(false);
                   }}
                   onCancel={
                     editingQuickBox
@@ -1364,14 +1411,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         ? 'Photo calibration is still analyzing. Wait a moment before optimizing.'
                         : isProductPhotoRejected && productPhotoError
                           ? productPhotoError
-                          : hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm)
-                            ? 'Complete calibrated Front, Side, and Top product views or clear photos to enter dimensions manually.'
+                          : hasActiveProductViews &&
+                              !isProductPartialOneView &&
+                              (!productPhotoValid || !productReconstruction?.dimensionsCm)
+                            ? 'Add another product angle or remove conflicting photos to compute L × W × H.'
                             : boxUploadRejected
                               ? 'Replace or remove the rejected box upload image before optimizing.'
                               : boxPipelineState.pendingConfirm
                                 ? 'Box images updated — click "Save Box Changes" above before optimizing.'
-                                : boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm)
-                                  ? 'Complete calibrated Front, Side, and open Top box views or click "Confirm & Save Box".'
+                                : isBoxDraftBrokenOrPending
+                                  ? 'Add another box angle, enter dimensions manually, or click "Confirm & Save Box".'
                                   : hasEstimatedDims
                                     ? 'Confirm estimated product dimensions above before optimizing.'
                                     : activeBoxes.length === 0

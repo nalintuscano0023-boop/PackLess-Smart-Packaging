@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
+  Plus,
   RefreshCw,
   Ruler,
   Trash2,
@@ -111,17 +112,15 @@ const BOX_DEMO_EXAMPLES: readonly DemoExampleSpec[] = [
   },
 ];
 
-const VIEW_SLOTS: Array<{
-  id: CaptureViewId;
-  productLabel: string;
-  boxLabel: string;
-  required: boolean;
-}> = [
-  { id: 'front', productLabel: 'Front View', boxLabel: 'Front Exterior', required: true },
-  { id: 'side', productLabel: 'Side View', boxLabel: 'Side Exterior', required: true },
-  { id: 'top', productLabel: 'Top View', boxLabel: 'Top / Open Box', required: true },
-  { id: 'angled', productLabel: 'Angled View', boxLabel: 'Interior / Angled', required: false },
-];
+const MAX_CAPTURE_PHOTOS = 4;
+const ORDERED_VIEW_SLOTS: CaptureViewId[] = ['front', 'side', 'top', 'angled'];
+
+const VIEW_FALLBACK_LABELS: Record<CaptureViewId, { product: string; box: string }> = {
+  front: { product: 'Front View', box: 'Front Exterior' },
+  side: { product: 'Side View', box: 'Side Exterior' },
+  top: { product: 'Top View', box: 'Top / Open Box' },
+  angled: { product: 'Angled View', box: 'Interior / Angled' },
+};
 
 export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   targetKind,
@@ -134,6 +133,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   reconstruction,
   onProcessingChange,
 }) => {
+  const addInputRef = useRef<HTMLInputElement | null>(null);
   const inputRefs = useRef<Record<CaptureViewId, HTMLInputElement | null>>({
     front: null,
     side: null,
@@ -160,11 +160,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     }
   }, [views, activeDemoId]);
 
-  const handleFile = async (viewId: CaptureViewId, file: File | undefined | null) => {
+  const handleReplaceFile = async (viewId: CaptureViewId, file: File | undefined | null) => {
     if (!file) return;
     setSlotError(null);
-    const hasOtherDemo = VIEW_SLOTS.some(
-      (s) => s.id !== viewId && Boolean(views[s.id]?.isDemoExample)
+    const hasOtherDemo = ORDERED_VIEW_SLOTS.some(
+      (id) => id !== viewId && Boolean(views[id]?.isDemoExample)
     );
     if (!hasOtherDemo) {
       setActiveDemoId(null);
@@ -186,6 +186,58 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       setLoadingSlot((prev) => (prev === viewId ? null : prev));
       const inp = inputRefs.current[viewId];
       if (inp) inp.value = '';
+    }
+  };
+
+  const handleAddFiles = async (fileList: FileList | File[] | undefined | null) => {
+    const files = fileList ? Array.from(fileList) : [];
+    if (files.length === 0) return;
+
+    const freeSlots = ORDERED_VIEW_SLOTS.filter((id) => !views[id]);
+    if (freeSlots.length === 0) {
+      setSlotError(
+        `Maximum of ${MAX_CAPTURE_PHOTOS} photos allowed (${MAX_CAPTURE_PHOTOS}/${MAX_CAPTURE_PHOTOS}). Replace or remove a photo before adding another.`
+      );
+      if (addInputRef.current) addInputRef.current.value = '';
+      return;
+    }
+
+    const overflowCount = Math.max(0, files.length - freeSlots.length);
+    const toProcess = files.slice(0, freeSlots.length);
+    const overflowMsg =
+      overflowCount > 0
+        ? `Maximum of ${MAX_CAPTURE_PHOTOS} photos allowed — ${overflowCount} extra photo${overflowCount === 1 ? ' was' : 's were'} skipped.`
+        : null;
+
+    setSlotError(overflowMsg);
+    const hasExistingDemo = ORDERED_VIEW_SLOTS.some((id) => Boolean(views[id]?.isDemoExample));
+    if (!hasExistingDemo) {
+      setActiveDemoId(null);
+    }
+
+    try {
+      for (let i = 0; i < toProcess.length; i++) {
+        const slotId = freeSlots[i];
+        const file = toProcess[i];
+        setLoadingSlot(slotId);
+        try {
+          const result = await analyzeCaptureView(file, slotId, targetKind, refSpec);
+          onUpdateView(slotId, result);
+          if (!result.valid && result.errorMessage) {
+            setSlotError(
+              overflowMsg ? `${overflowMsg} ${result.errorMessage}` : result.errorMessage
+            );
+          }
+        } catch (err) {
+          setSlotError(
+            err instanceof Error ? err.message : `Image decoding failed for ${file.name}.`
+          );
+        } finally {
+          setLoadingSlot((prev) => (prev === slotId ? null : prev));
+        }
+      }
+    } finally {
+      if (addInputRef.current) addInputRef.current.value = '';
     }
   };
 
@@ -214,7 +266,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     // Protect existing real user-uploaded photos from accidental overwrite
     if (hasAnyUserView) {
       setSlotError(
-        'Remove or clear your uploaded photos before loading a 4-view demo example.'
+        'Remove or clear your uploaded photos before loading a demo example.'
       );
       return;
     }
@@ -289,10 +341,14 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     }
   };
 
-  const validRequiredCount = (['front', 'side', 'top'] as CaptureViewId[]).filter(
-    (id) => views[id]?.valid
-  ).length;
-  const rejectedSlot = VIEW_SLOTS.map((s) => views[s.id]).find((v) => v && !v.valid);
+  const uploadedEntries = ORDERED_VIEW_SLOTS.filter((id) => Boolean(views[id])).map((id) => ({
+    id,
+    data: views[id]!,
+  }));
+  const uploadedCount = uploadedEntries.length;
+  const validUploadedCount = uploadedEntries.filter((e) => e.data.valid).length;
+  const rejectedSlot = uploadedEntries.map((e) => e.data).find((v) => !v.valid);
+  const canAddMore = uploadedCount < MAX_CAPTURE_PHOTOS;
 
   return (
     <div className="space-y-2.5">
@@ -305,12 +361,13 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           </div>
           <span
             className={`text-[11px] font-semibold ${
-              validRequiredCount === 3
+              validUploadedCount > 0
                 ? 'text-[var(--brand-text)]'
                 : 'text-[var(--text-secondary)]'
             }`}
           >
-            {validRequiredCount}/3 required views
+            {uploadedCount}/{MAX_CAPTURE_PHOTOS} photos
+            {uploadedCount > 0 ? ` · ${validUploadedCount} calibrated` : ''}
           </span>
         </div>
 
@@ -411,125 +468,211 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
 
         <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
           {targetKind === 'box'
-            ? 'Place marker flat beside the box in clear focus. Open box flaps for Top / Interior view.'
-            : 'Place calibration marker flat beside the complete product in all views.'}
+            ? 'Upload 1 to 4 box photos with the reference marker flat beside the box. Add 2+ angles (open/interior top & side) for automatic 3D calculation.'
+            : 'Upload 1 to 4 product photos with the reference marker flat beside the item. Add 2+ angles for automatic 3D depth estimation.'}
         </p>
       </div>
 
-      {/* 4-Slot Guided Multi-View Upload Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        {VIEW_SLOTS.map((slot) => {
-          const viewData = views[slot.id];
-          const isBusy = loadingSlot === slot.id || Boolean(loadingDemoId);
-          const label = targetKind === 'box' ? slot.boxLabel : slot.productLabel;
-          const ariaLabel = `Upload ${targetKind} ${slot.id} view`;
+      <input
+        ref={addInputRef}
+        type="file"
+        multiple
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        className="hidden"
+        aria-label={
+          targetKind === 'box'
+            ? 'Upload cardboard box photo (1 to 4)'
+            : 'Upload product photo (1 to 4)'
+        }
+        onChange={(e) => void handleAddFiles(e.target.files)}
+      />
 
-          return (
-            <div
-              key={slot.id}
-              className={`rounded-lg border p-2 text-center transition-colors flex flex-col justify-between min-h-[108px] ${
-                viewData
-                  ? viewData.valid
-                    ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/45'
-                    : 'border-[var(--rose-border)] bg-[var(--rose-bg)]/70'
-                  : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)]'
-              }`}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                void handleFile(slot.id, e.dataTransfer.files?.[0]);
-              }}
-            >
-              <input
-                ref={(el) => {
-                  inputRefs.current[slot.id] = el;
-                }}
-                type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                className="hidden"
-                aria-label={ariaLabel}
-                onChange={(e) => handleFile(slot.id, e.target.files?.[0])}
-              />
+      {/* Flexible 1-4 Photo Upload Area */}
+      {uploadedCount === 0 ? (
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => addInputRef.current?.click()}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            void handleAddFiles(e.dataTransfer.files);
+          }}
+          className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)] hover:bg-[var(--bg-surface)] px-4 py-5 text-center transition-colors flex flex-col items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+        >
+          {isProcessing ? (
+            <>
+              <Loader2 className="w-5 h-5 animate-spin text-[var(--brand-text)]" />
+              <span className="text-xs font-medium text-[var(--text-primary)]">
+                Calibrating photo…
+              </span>
+            </>
+          ) : (
+            <>
+              <Camera className="w-5 h-5 text-[var(--brand-text)]" />
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                {targetKind === 'box'
+                  ? 'Upload Cardboard Box Photo (1–4)'
+                  : 'Upload Product Photo (1–4)'}
+              </span>
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                Start with 1 photo — drag & drop or click to upload up to 4 angles
+              </span>
+            </>
+          )}
+        </button>
+      ) : (
+        <div
+          className="space-y-2"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            void handleAddFiles(e.dataTransfer.files);
+          }}
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {uploadedEntries.map(({ id: slotId, data: viewData }) => {
+              const isBusy = loadingSlot === slotId || Boolean(loadingDemoId);
+              const label =
+                viewData.detectedViewLabel ||
+                (targetKind === 'box'
+                  ? VIEW_FALLBACK_LABELS[slotId].box
+                  : VIEW_FALLBACK_LABELS[slotId].product);
+              const replaceAriaLabel = `Replace ${targetKind} ${label} photo`;
 
-              <div className="flex items-center justify-between gap-1 text-[10px] font-semibold">
-                <span className="text-[var(--text-primary)] truncate">
-                  {label}
-                  {slot.required ? ' *' : ''}
-                </span>
-                {viewData &&
-                  (viewData.valid ? (
-                    <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0">
-                      <CheckCircle2 className="w-2.5 h-2.5" /> Passed
+              return (
+                <div
+                  key={slotId}
+                  className={`rounded-lg border p-2 text-center transition-colors flex flex-col justify-between min-h-[112px] ${
+                    viewData.valid
+                      ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/45'
+                      : 'border-[var(--rose-border)] bg-[var(--rose-bg)]/70'
+                  }`}
+                >
+                  <input
+                    ref={(el) => {
+                      inputRefs.current[slotId] = el;
+                    }}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    className="hidden"
+                    aria-label={replaceAriaLabel}
+                    onChange={(e) => void handleReplaceFile(slotId, e.target.files?.[0])}
+                  />
+
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-semibold">
+                    <span className="text-[var(--text-primary)] truncate" title={label}>
+                      {label}
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
-                      <AlertTriangle className="w-2.5 h-2.5" /> Failed
-                    </span>
-                  ))}
-              </div>
-
-              {isBusy ? (
-                <div className="py-4 flex flex-col items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--brand-text)]" />
-                  <span>Calibrating...</span>
-                </div>
-              ) : viewData ? (
-                <div className="space-y-1.5 pt-1">
-                  <div className="relative">
-                    <img
-                      src={viewData.previewDataUrl}
-                      alt={`${targetKind} ${label} preview`}
-                      className="w-full h-12 object-contain rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
-                    />
-                    {viewData.isDemoExample && (
-                      <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-white text-[9px] font-semibold leading-tight shadow-xs">
-                        Demo
+                    {viewData.valid ? (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0">
+                        <CheckCircle2 className="w-2.5 h-2.5" /> Passed
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
+                        <AlertTriangle className="w-2.5 h-2.5" /> Failed
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center justify-center gap-2 text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => inputRefs.current[slot.id]?.click()}
-                      className="inline-flex items-center gap-0.5 text-[var(--brand-text)] font-medium hover:underline cursor-pointer"
-                    >
-                      <RefreshCw className="w-2.5 h-2.5" /> Replace
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSlotError(null);
-                        const hasOtherDemo = VIEW_SLOTS.some(
-                          (s) => s.id !== slot.id && views[s.id]?.isDemoExample
-                        );
-                        if (!hasOtherDemo) setActiveDemoId(null);
-                        onRemoveView(slot.id);
-                      }}
-                      className="inline-flex items-center gap-0.5 text-[var(--rose-text)] font-medium hover:underline cursor-pointer"
-                    >
-                      <Trash2 className="w-2.5 h-2.5" /> Remove
-                    </button>
-                  </div>
+
+                  {isBusy ? (
+                    <div className="py-4 flex flex-col items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[var(--brand-text)]" />
+                      <span>Calibrating...</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1 pt-1">
+                      <div className="relative">
+                        <img
+                          src={viewData.previewDataUrl}
+                          alt={`${targetKind} ${label} preview`}
+                          className="w-full h-12 object-contain rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
+                        />
+                        {viewData.isDemoExample && (
+                          <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-white text-[9px] font-semibold leading-tight shadow-xs">
+                            Demo
+                          </span>
+                        )}
+                      </div>
+                      {viewData.valid && viewData.measuredPlaneCm && (
+                        <div className="text-[9px] font-mono text-[var(--text-secondary)] truncate">
+                          2D: {viewData.measuredPlaneCm.widthCm} × {viewData.measuredPlaneCm.heightCm} cm
+                        </div>
+                      )}
+                      <div className="flex items-center justify-center gap-2 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => inputRefs.current[slotId]?.click()}
+                          className="inline-flex items-center gap-0.5 text-[var(--brand-text)] font-medium hover:underline cursor-pointer"
+                        >
+                          <RefreshCw className="w-2.5 h-2.5" /> Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSlotError(null);
+                            const hasOtherDemo = ORDERED_VIEW_SLOTS.some(
+                              (otherId) =>
+                                otherId !== slotId && Boolean(views[otherId]?.isDemoExample)
+                            );
+                            if (!hasOtherDemo) setActiveDemoId(null);
+                            onRemoveView(slotId);
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[var(--rose-text)] font-medium hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" /> Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => inputRefs.current[slot.id]?.click()}
-                  className="flex-1 flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium text-[var(--brand-text)] hover:opacity-80 cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>{slot.required ? 'Upload' : 'Optional'}</span>
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+              );
+            })}
+
+            {canAddMore && (
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => addInputRef.current?.click()}
+                aria-label={
+                  targetKind === 'box'
+                    ? 'Add another box photo'
+                    : 'Add another product photo'
+                }
+                className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)] hover:bg-[var(--bg-surface)] p-2 text-center transition-colors flex flex-col items-center justify-center gap-1 min-h-[112px] cursor-pointer disabled:opacity-60"
+              >
+                {loadingSlot && !views[loadingSlot] ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--brand-text)]" />
+                    <span className="text-[10px] text-[var(--text-secondary)]">Adding...</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-[var(--brand-text)]" />
+                    <span className="text-[11px] font-semibold text-[var(--brand-text)]">
+                      Add Photo
+                    </span>
+                    <span className="text-[9px] text-[var(--text-secondary)]">
+                      {uploadedCount}/{MAX_CAPTURE_PHOTOS} photos
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          {!canAddMore && (
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Maximum 4/4 photos reached. Replace or remove a photo above to test a different angle.
+            </p>
+          )}
+        </div>
+      )}
 
       {loadingSlot && (
         <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)]/45 px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] flex items-center gap-1.5">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-text)] shrink-0" />
-          <span>Reprocessing {loadingSlot} view and dependent calibration stages…</span>
+          <span>Processing photo and recalculating calibrated dimensions…</span>
         </div>
       )}
 
@@ -544,7 +687,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         </div>
       )}
 
-      {reconstruction && Object.keys(views).length > 0 && (
+      {reconstruction && uploadedCount > 0 && (
         <div
           className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1 ${
             reconstruction.status === 'verified'
@@ -561,18 +704,25 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 : reconstruction.status === 'estimated'
                   ? 'Estimated'
                   : 'Insufficient data'}
-              {reconstruction.lineage?.processingStatus === 'failed' && ' · Measurements invalidated'}
+              {reconstruction.lineage?.processingStatus === 'failed' &&
+                !reconstruction.partialDimensionsCm &&
+                ' · Measurements invalidated'}
             </span>
-            {reconstruction.dimensionsCm && (
+            {reconstruction.dimensionsCm ? (
               <span className="font-mono font-semibold">
                 {reconstruction.dimensionsCm.length} × {reconstruction.dimensionsCm.width} ×{' '}
                 {reconstruction.dimensionsCm.height} cm
               </span>
-            )}
+            ) : reconstruction.partialDimensionsCm ? (
+              <span className="font-mono font-semibold">
+                2D: {reconstruction.partialDimensionsCm.axis1Cm} ×{' '}
+                {reconstruction.partialDimensionsCm.axis2Cm} cm · depth pending
+              </span>
+            ) : null}
           </div>
-          {views.front?.viewIdentificationSummary && (
+          {uploadedEntries[0]?.data.viewIdentificationSummary && (
             <p className="text-[10px] font-medium opacity-95">
-              {views.front.viewIdentificationSummary}
+              {uploadedEntries[0].data.viewIdentificationSummary}
             </p>
           )}
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>
@@ -600,7 +750,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             Try a demo
           </span>
           <span className="text-[10px] text-[var(--text-secondary)]">
-            Demo examples · auto-fills all 4 views through calibration pipeline
+            Demo examples · loads 4 calibrated angles (1–4 photos supported)
           </span>
         </div>
         <div
@@ -610,7 +760,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           {demoExamples.map((demo) => {
             const isSelected =
               activeDemoId === demo.id &&
-              VIEW_SLOTS.some((s) => Boolean(views[s.id]?.isDemoExample));
+              ORDERED_VIEW_SLOTS.some((id) => Boolean(views[id]?.isDemoExample));
             const isLoadingThis = loadingDemoId === demo.id;
             return (
               <button
