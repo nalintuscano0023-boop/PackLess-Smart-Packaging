@@ -129,6 +129,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   );
   const prevInitialBoxIdRef = useRef<string | null>(initialBox?.id ?? null);
   const savedJustNowBoxIdRef = useRef<string | null>(null);
+  const getBoxPropSignature = (b: BoxOption | null): string =>
+    b
+      ? `${b.id}|${b.name}|${b.length}x${b.width}x${b.height}|${b.dimensionUnit}|${b.dimensionBasis}|${b.materialType}|${b.availableQty ?? 'any'}|${Boolean(b.isReusable)}|${b.condition ?? 'good'}|${b.hasPhoto ? 1 : 0}`
+      : '';
+  const lastSyncedBoxSigRef = useRef<string>(getBoxPropSignature(initialBox));
   const latestPipelineRef = useRef<BoxPipelineStatus>({
     targetBoxId: initialBox?.id ?? activeTargetBoxId ?? null,
     hasActiveViews: false,
@@ -301,17 +306,24 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
   };
 
-  // Preserve saved photos/measurements after Save Box; hydrate saved capture sets when switching or reloading boxes
+  // Preserve saved photos/measurements after Save Box; hydrate saved capture sets & sync external edits cleanly
   useEffect(() => {
     const incomingId = initialBox?.id ?? null;
+    const incomingSig = getBoxPropSignature(initialBox);
 
     if (incomingId && savedJustNowBoxIdRef.current === incomingId) {
       savedJustNowBoxIdRef.current = null;
       prevInitialBoxIdRef.current = incomingId;
+      lastSyncedBoxSigRef.current = incomingSig;
       return;
     }
 
-    if (incomingId !== null && incomingId === prevInitialBoxIdRef.current) {
+    const externalBoxModified =
+      incomingId !== null &&
+      incomingId === prevInitialBoxIdRef.current &&
+      incomingSig !== lastSyncedBoxSigRef.current;
+
+    if (incomingId !== null && incomingId === prevInitialBoxIdRef.current && !externalBoxModified) {
       if (Object.keys(boxViewsRef.current).length === 0) {
         const hydratedViews = initialCaptureSet?.views ?? {};
         const hydratedThumb =
@@ -347,6 +359,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
 
     prevInitialBoxIdRef.current = incomingId;
+    lastSyncedBoxSigRef.current = incomingSig;
     setJustSavedBox(false);
     setName(initialBox?.name ?? '');
     nameRef.current = initialBox?.name ?? '';
@@ -410,7 +423,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     });
     setStampInput('');
     setErrorMsg(null);
-  }, [initialBox?.id, initialCaptureSet, initialPhotoUrl]);
+  }, [initialBox, initialCaptureSet, initialPhotoUrl]);
 
   useEffect(() => {
     if (!initialBox && Object.keys(boxViewsRef.current).length === 0) {
@@ -604,6 +617,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const nextVer = resolvedLineage?.measurementResultVersion ?? null;
     savedJustNowBoxIdRef.current = boxId;
     prevInitialBoxIdRef.current = boxId;
+    lastSyncedBoxSigRef.current = getBoxPropSignature(box);
     confirmedBoxResultVersionRef.current = nextVer;
     if (activeThumbUrl) {
       setSavedPhotoUrl(activeThumbUrl);
@@ -951,6 +965,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             type="button"
             onClick={() => {
               prevInitialBoxIdRef.current = null;
+              lastSyncedBoxSigRef.current = '';
               savedJustNowBoxIdRef.current = null;
               boxViewsRef.current = {};
               boxReconstructionRef.current = null;

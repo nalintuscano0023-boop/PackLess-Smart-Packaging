@@ -79,7 +79,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDeleteBox,
 }) => {
   const [entryMode, setEntryMode] = useState<'photo' | 'manual'>('photo');
-  const [editingBox, setEditingBox] = useState<BoxOption | null>(null);
+  const [editingBoxId, setEditingBoxId] = useState<string | null>(null);
+  const editingBox = useMemo(
+    () => (editingBoxId ? boxes.find((b) => b.id === editingBoxId) ?? null : null),
+    [editingBoxId, boxes]
+  );
   const [form, setForm] = useState<BoxFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -185,10 +189,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
 
     const cleanNotes = sanitizeText(form.notes, SECURITY_LIMITS.MAX_NOTES_LENGTH);
+    const savedId = form.id ?? `box-${Date.now()}`;
+    const existingSet = form.id ? boxCaptureSets[form.id] : undefined;
+    const syncedCaptureSet: PersistedBoxCaptureSet | null | undefined = existingSet
+      ? {
+          ...existingSet,
+          reconstruction: null,
+          updatedAt: new Date().toISOString(),
+        }
+      : undefined;
     setFormError(null);
     onSaveBox(
       {
-        id: form.id ?? `box-${Date.now()}`,
+        id: savedId,
         name: cleanName,
         length: l,
         width: w,
@@ -202,19 +215,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         isReusable: form.isReusable,
         condition: form.condition,
         notes: cleanNotes || undefined,
-        hasPhoto: editingBox?.hasPhoto,
+        hasPhoto: Boolean(editingBox?.hasPhoto || boxPhotos[savedId] || editingBox?.photoAssetPath),
         dimensionsConfirmed: true,
         ...(editingBox?.photoAssetPath ? { photoAssetPath: editingBox.photoAssetPath } : {}),
       },
-      undefined
+      undefined,
+      syncedCaptureSet
     );
-    setEditingBox(null);
+    setEditingBoxId(null);
     setForm(EMPTY_FORM);
   };
 
   const startEdit = (box: BoxOption) => {
     setFormError(null);
-    setEditingBox(box);
+    setEditingBoxId(box.id);
     setEntryMode(boxPhotos[box.id] || box.hasPhoto ? 'photo' : 'manual');
     setForm({
       id: box.id,
@@ -272,7 +286,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setEditingBox(null);
+                setEditingBoxId(null);
                 setForm(EMPTY_FORM);
                 setFormError(null);
               }}
@@ -316,17 +330,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             initialCaptureSet={editingBox ? (boxCaptureSets[editingBox.id] ?? null) : null}
             storageError={photoStorageError}
             onStartNewBox={() => {
-              setEditingBox(null);
+              setEditingBoxId(null);
               setForm(EMPTY_FORM);
             }}
             onSaveBoxWithPhoto={(savedBox, photoUrl, captureSet) => {
               onSaveBox(savedBox, photoUrl, captureSet);
-              setEditingBox(savedBox);
+              setEditingBoxId(savedBox.id);
             }}
             onCancel={
               editingBox
                 ? () => {
-                    setEditingBox(null);
+                    setEditingBoxId(null);
                     setForm(EMPTY_FORM);
                   }
                 : undefined
@@ -684,7 +698,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteBox(box.id)}
+                      onClick={() => {
+                        if (editingBoxId === box.id) {
+                          setEditingBoxId(null);
+                          setForm(EMPTY_FORM);
+                        }
+                        onDeleteBox(box.id);
+                      }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-[var(--rose-text)] hover:bg-[var(--rose-bg)] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

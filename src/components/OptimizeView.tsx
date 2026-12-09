@@ -177,7 +177,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 }) => {
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
-  const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
+  const [editingQuickBoxId, setEditingQuickBoxId] = useState<string | null>(null);
+  const editingQuickBox = useMemo(
+    () => (editingQuickBoxId ? boxes.find((b) => b.id === editingQuickBoxId) ?? null : null),
+    [editingQuickBoxId, boxes]
+  );
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
   const [productRefSpec, setProductRefSpec] = useState<CalibrationReferenceSpec>(
@@ -847,7 +851,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print">
           <button
             type="button"
-            onClick={() => onChangeSubTab('single')}
+            onClick={() => {
+              setSubmitError(null);
+              if (!editingQuickBoxId) {
+                setBoxUploadRejected(false);
+                setBoxPipelineState({
+                  targetBoxId: null,
+                  hasActiveViews: false,
+                  valid: false,
+                  rejected: false,
+                  pendingConfirm: false,
+                  isDemo: false,
+                  reconstruction: null,
+                });
+              }
+              onChangeSubTab('single');
+            }}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -870,8 +889,25 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           boxPhotos={boxPhotos}
           boxCaptureSets={boxCaptureSets}
           photoStorageError={photoStorageError}
-          onSaveBox={onSaveBox}
-          onDeleteBox={onDeleteBox}
+          onSaveBox={(savedBox, photoUrl, captureSet) => {
+            onSaveBox(savedBox, photoUrl, captureSet);
+            setSelectedBoxIds((prev) => ({ ...prev, [savedBox.id]: prev[savedBox.id] !== false }));
+            setSubmitError(null);
+            setBoxUploadRejected(false);
+            setBoxPipelineState((prev) => ({
+              ...prev,
+              rejected: false,
+              pendingConfirm: false,
+              isAnalyzing: false,
+            }));
+          }}
+          onDeleteBox={(id) => {
+            if (editingQuickBoxId === id || activeMeasuredBoxId === id) {
+              setEditingQuickBoxId(null);
+              setActiveMeasuredBoxId(null);
+            }
+            onDeleteBox(id);
+          }}
         />
       ) : subTab === 'whatif' ? (
         <WhatIfSimulatorPanel
@@ -1260,7 +1296,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     }
                   }}
                   onStartNewBox={() => {
-                    setEditingQuickBox(null);
+                    setEditingQuickBoxId(null);
                     setActiveMeasuredBoxId(null);
                     setBoxPipelineState({
                       targetBoxId: null,
@@ -1279,14 +1315,15 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
                     setSubmitError(null);
                     setActiveMeasuredBoxId(newBox.id);
-                    setEditingQuickBox(newBox);
+                    setEditingQuickBoxId(newBox.id);
                     setBoxUploadValid(Boolean(photoUrl || captureSet || newBox.hasPhoto));
                     setBoxUploadRejected(false);
                   }}
                   onCancel={
                     editingQuickBox
                       ? () => {
-                          setEditingQuickBox(null);
+                          setEditingQuickBoxId(null);
+                          setActiveMeasuredBoxId(null);
                         }
                       : undefined
                   }
@@ -1336,7 +1373,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setEditingQuickBox(box);
+                            setEditingQuickBoxId(box.id);
                             setActiveMeasuredBoxId(box.id);
                           }}
                           aria-label={`Edit ${box.name}`}
@@ -1348,9 +1385,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (activeMeasuredBoxId === box.id || editingQuickBox?.id === box.id) {
+                            if (activeMeasuredBoxId === box.id || editingQuickBoxId === box.id) {
                               setActiveMeasuredBoxId(null);
-                              setEditingQuickBox(null);
+                              setEditingQuickBoxId(null);
                             }
                             onDeleteBox(box.id);
                           }}
@@ -1920,7 +1957,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingQuickBox(null);
+                      setEditingQuickBoxId(null);
                       boxUploadSectionRef.current?.scrollIntoView({
                         behavior: 'smooth',
                         block: 'center',
