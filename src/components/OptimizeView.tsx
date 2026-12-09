@@ -166,7 +166,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 }) => {
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
-  const [showQuickAddBox, setShowQuickAddBox] = useState(true);
+  const [isDraggingProductPhoto, setIsDraggingProductPhoto] = useState(false);
   const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
@@ -198,6 +198,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   } | null>(null);
   const calcTimerRef = useRef<number | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
+  const boxUploadSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (selectedProductId) {
@@ -680,14 +681,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           {/* LEFT COLUMN: Steps 1, 2, 3 */}
           <div className="lg:col-span-5 space-y-4 no-print">
             {/* SECTION 1 — UPLOAD PRODUCT PHOTO & PRODUCT DETAILS */}
-            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
+            <section
+              aria-label="Upload Product Photo"
+              className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-4 shadow-xs space-y-3"
+            >
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
                     Upload Product Photo
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Upload the item you want to pack.
+                    Upload a product or item photo (phone, shoes, bottle, electronics).
                   </p>
                 </div>
                 <button
@@ -726,34 +730,63 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
               />
 
-              <div className="rounded-xl border border-dashed border-[var(--border-sage)] bg-[var(--bg-sage)]/45 p-3.5 space-y-3">
-                {!activeProductPhoto ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      JPG, PNG, or WebP · Automatically analyzed on upload
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={isAnalyzingProductPhoto}
-                        onClick={() => productFileRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        <ImagePlus className="w-3.5 h-3.5" />
-                        {isAnalyzingProductPhoto ? 'Analysing...' : 'Choose Photo'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isAnalyzingProductPhoto}
-                        onClick={() => productCameraRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
-                      >
-                        <Camera className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                        Camera
-                      </button>
-                    </div>
+              {!activeProductPhoto ? (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingProductPhoto(true);
+                  }}
+                  onDragLeave={() => setIsDraggingProductPhoto(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingProductPhoto(false);
+                    handleSelectedProductPhoto(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`rounded-xl border-2 border-dashed p-3.5 text-center transition-colors space-y-2 ${
+                    isDraggingProductPhoto
+                      ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
+                      : 'border-[var(--border-sage)] bg-[var(--bg-sage)]/55'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] flex items-center justify-center mx-auto shadow-2xs">
+                    <ImagePlus className="w-4 h-4" />
                   </div>
-                ) : (
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      Drop product photo here or choose a file
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Products only (boxes belong below) · Analysed automatically on upload
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={isAnalyzingProductPhoto}
+                      onClick={() => productFileRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold shadow-xs cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      {isAnalyzingProductPhoto ? 'Checking photo...' : 'Choose Photo'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAnalyzingProductPhoto}
+                      onClick={() => productCameraRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] disabled:opacity-50 text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+                      Take Photo
+                    </button>
+                  </div>
+                  {productPhotoError && (
+                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)] text-left">
+                      {productPhotoError}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[var(--border-sage)] bg-[var(--bg-sage)]/45 p-3 space-y-2">
                   <div className="space-y-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-surface)] p-2.5">
                     <div className="flex items-start gap-2.5">
                       <img
@@ -924,20 +957,15 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       </div>
                     )}
                   </div>
-                )}
-
-                {productPhotoError && (
-                  <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
-                    {productPhotoError}
-                  </div>
-                )}
-              </div>
-
-              {sortedSavedProducts.length === 0 ? (
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  No products added yet. Add your first product to get started.
+                  {productPhotoError && (
+                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
+                      {productPhotoError}
+                    </div>
+                  )}
                 </div>
-              ) : (
+              )}
+
+              {sortedSavedProducts.length > 0 && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[var(--text-secondary)]">
@@ -1001,56 +1029,56 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Product name
-                </label>
-                <input
-                  type="text"
-                  maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
-                  value={product.name}
-                  onChange={(e) => updateField('name', e.target.value)}
-                  placeholder="Enter product name"
-                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
-                />
-                {nameMatchSavedProduct && (
-                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] px-2.5 py-1 text-[11px]">
-                    <span className="text-[var(--text-primary)] truncate">
-                      Saved: <strong>{nameMatchSavedProduct.name}</strong> ({nameMatchSavedProduct.length}×{nameMatchSavedProduct.width}×{nameMatchSavedProduct.height} {nameMatchSavedProduct.dimensionUnit})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSaved(nameMatchSavedProduct.id)}
-                      className="font-semibold text-[var(--brand-text)] hover:underline shrink-0 cursor-pointer"
-                    >
-                      Reuse
-                    </button>
-                  </div>
-                )}
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Product name
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
+                    value={product.name}
+                    onChange={(e) => updateField('name', e.target.value)}
+                    placeholder="Enter product name"
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
+                  />
+                  {nameMatchSavedProduct && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] px-2.5 py-1 text-[11px]">
+                      <span className="text-[var(--text-primary)] truncate">
+                        Saved: <strong>{nameMatchSavedProduct.name}</strong> ({nameMatchSavedProduct.length}×{nameMatchSavedProduct.width}×{nameMatchSavedProduct.height} {nameMatchSavedProduct.dimensionUnit})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSaved(nameMatchSavedProduct.id)}
+                        className="font-semibold text-[var(--brand-text)] hover:underline shrink-0 cursor-pointer"
+                      >
+                        Reuse
+                      </button>
+                    </div>
+                  )}
+                </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                     Category (optional)
                   </label>
+                  <select
+                    aria-label="Product category"
+                    value={product.category ?? ''}
+                    onChange={(e) => {
+                      const cat = (e.target.value || undefined) as ProductSpec['category'];
+                      updateField('category', cat);
+                    }}
+                    className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-xs bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
+                  >
+                    <option value="">General / Custom Dimensions</option>
+                    {CATEGORY_DIMENSION_ESTIMATES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  aria-label="Product category"
-                  value={product.category ?? ''}
-                  onChange={(e) => {
-                    const cat = (e.target.value || undefined) as ProductSpec['category'];
-                    updateField('category', cat);
-                  }}
-                  className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
-                >
-                  <option value="">General / Custom Dimensions</option>
-                  {CATEGORY_DIMENSION_ESTIMATES.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               <div>
@@ -1080,7 +1108,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </button>
                   </div>
                 )}
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div>
                     <input
                       type="number"
@@ -1090,9 +1118,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       aria-label="Product length"
                       value={product.length || ''}
                       onChange={(e) => updateField('length', parseFloat(e.target.value) || 0)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
-                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Length</span>
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Product Length</span>
                   </div>
                   <div>
                     <input
@@ -1103,9 +1131,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       aria-label="Product width"
                       value={product.width || ''}
                       onChange={(e) => updateField('width', parseFloat(e.target.value) || 0)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
-                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Width</span>
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Product Width</span>
                   </div>
                   <div>
                     <input
@@ -1116,9 +1144,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       aria-label="Product height"
                       value={product.height || ''}
                       onChange={(e) => updateField('height', parseFloat(e.target.value) || 0)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-sm font-mono focus:border-[var(--brand-primary)] focus:outline-none"
                     />
-                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Height</span>
+                    <span className="text-[10px] text-[var(--text-secondary)] block mt-0.5">Product Height</span>
                   </div>
                   <div>
                     <select
@@ -1129,7 +1157,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         updateField('dimensionUnit', unit);
                         onChangeUserPreferences({ ...userPreferences, defaultDimensionUnit: unit });
                       }}
-                      className="w-full rounded-lg border border-[var(--border-strong)] px-2 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--border-strong)] px-2 py-1.5 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
                     >
                       <option value="cm">cm</option>
                       <option value="mm">mm</option>
@@ -1182,54 +1210,44 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             </section>
 
             {/* SECTION 2 — UPLOAD CARDBOARD BOX PHOTO & AVAILABLE BOXES */}
-            <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3.5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    Upload Cardboard Box Photo
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Upload the cardboard box you want to use for shipping.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingQuickBox(null);
-                    setShowQuickAddBox((v) => !v);
-                  }}
-                  className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer shrink-0"
-                >
-                  {showQuickAddBox ? 'Hide upload' : 'Add box'}
-                </button>
+            <section
+              ref={boxUploadSectionRef}
+              aria-label="Upload Cardboard Box Photo"
+              className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-4 shadow-xs space-y-3"
+            >
+              <div>
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                  Upload Cardboard Box Photo
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Upload the cardboard shipping box you want to use (separate from your product photo above).
+                </p>
               </div>
 
-              {showQuickAddBox && (
-                <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-surface-subtle)] p-3.5">
-                  <BoxPhotoUploadCard
-                    compact
-                    initialBox={editingQuickBox}
-                    initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
-                    defaultUnit={product.dimensionUnit}
-                    onBoxValidationChange={(valid, rejected) => {
-                      setBoxUploadValid(valid);
-                      setBoxUploadRejected(rejected);
-                    }}
-                    onSaveBoxWithPhoto={(newBox, photoUrl) => {
-                      onSaveBox(newBox, photoUrl);
-                      setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
-                      setEditingQuickBox(null);
-                    }}
-                    onCancel={
-                      editingQuickBox
-                        ? () => {
-                            setEditingQuickBox(null);
-                          }
-                        : undefined
-                    }
-                  />
-                </div>
-              )}
+              <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-surface-subtle)] p-3">
+                <BoxPhotoUploadCard
+                  compact
+                  initialBox={editingQuickBox}
+                  initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
+                  defaultUnit={product.dimensionUnit}
+                  onBoxValidationChange={(valid, rejected) => {
+                    setBoxUploadValid(valid);
+                    setBoxUploadRejected(rejected);
+                  }}
+                  onSaveBoxWithPhoto={(newBox, photoUrl) => {
+                    onSaveBox(newBox, photoUrl);
+                    setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+                    setEditingQuickBox(null);
+                  }}
+                  onCancel={
+                    editingQuickBox
+                      ? () => {
+                          setEditingQuickBox(null);
+                        }
+                      : undefined
+                  }
+                />
+              </div>
 
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                 {boxes.length === 0 ? (
@@ -1275,7 +1293,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           type="button"
                           onClick={() => {
                             setEditingQuickBox(box);
-                            setShowQuickAddBox(true);
                           }}
                           aria-label={`Edit ${box.name}`}
                           title="Edit saved box"
@@ -1838,7 +1855,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setShowQuickAddBox(true)}
+                    onClick={() => {
+                      setEditingQuickBox(null);
+                      boxUploadSectionRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'center',
+                      });
+                    }}
                     className="px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
                   >
                     + Add a larger box

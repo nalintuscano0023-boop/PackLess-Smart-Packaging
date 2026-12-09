@@ -273,6 +273,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       <input
         ref={fileInputRef}
         type="file"
+        aria-label="Upload cardboard box photo file"
         accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
         className="hidden"
         onChange={(e) => handleSelectedFile(e.target.files?.[0])}
@@ -280,6 +281,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       <input
         ref={cameraInputRef}
         type="file"
+        aria-label="Take cardboard box photo with camera"
         accept="image/jpeg,image/png,image/webp"
         capture="environment"
         className="hidden"
@@ -299,21 +301,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             setIsDragging(false);
             handleSelectedFile(e.dataTransfer.files?.[0]);
           }}
-          className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors space-y-3 ${
+          className={`rounded-xl border-2 border-dashed ${
+            compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3'
+          } text-center transition-colors ${
             isDragging
               ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
               : 'border-[var(--border-sage)] bg-[var(--bg-sage)]/55'
           }`}
         >
-          <div className="w-10 h-10 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] flex items-center justify-center mx-auto shadow-2xs">
-            <ImagePlus className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] flex items-center justify-center mx-auto shadow-2xs">
+            <ImagePlus className="w-4 h-4" />
           </div>
-          <div className="space-y-1">
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Upload Cardboard Box Photo
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              Drop cardboard box photo here or choose a file
             </div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Upload a photo of an actual cardboard shipping box (rejected if a product or unrelated image is uploaded).
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Cardboard shipping boxes only · Analysed automatically on upload
             </p>
           </div>
 
@@ -488,16 +492,17 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 : 'Ready to save'}
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Length {detectedBadge(analysis?.parsed.length ?? null)}
+                Box Length {detectedBadge(analysis?.parsed.length ?? null)}
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 placeholder="L"
+                aria-label="Box length"
                 value={length}
                 onChange={(e) => setLength(e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
@@ -509,13 +514,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Width {detectedBadge(analysis?.parsed.width ?? null)}
+                Box Width {detectedBadge(analysis?.parsed.width ?? null)}
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 placeholder="W"
+                aria-label="Box width"
                 value={width}
                 onChange={(e) => setWidth(e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
@@ -527,13 +533,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Height {detectedBadge(analysis?.parsed.height ?? null)}
+                Box Height {detectedBadge(analysis?.parsed.height ?? null)}
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 placeholder="H"
+                aria-label="Box height"
                 value={height}
                 onChange={(e) => setHeight(e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${

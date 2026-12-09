@@ -129,7 +129,10 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  const handleNavigate = (tab: AppTab) => {
+  const handleNavigate = (tab: AppTab, nextSubTab?: OptimizeSubTab) => {
+    if (tab === 'optimize') {
+      setOptimizeSubTab(nextSubTab ?? 'single');
+    }
     setActiveTab(tab);
     setMobileMenuOpen(false);
   };
@@ -489,8 +492,7 @@ export function App() {
             savedOptimizations={savedOptimizations}
             onNavigate={handleNavigate}
             onOpenLibrary={() => {
-              setOptimizeSubTab('library');
-              handleNavigate('optimize');
+              handleNavigate('optimize', 'library');
             }}
           />
         )}
