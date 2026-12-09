@@ -31,6 +31,8 @@ export interface ProductSpec {
   hasPhoto?: boolean;
   photoAssetPath?: string;
   measurementLineage?: MeasurementLineage;
+  measurementStatus?: 'verified' | 'estimated' | 'manual';
+  measurementVariancePct?: number | null;
 }
 
 export type DecisionMode = 'balanced' | 'material-savings' | 'max-protection';
@@ -56,6 +58,8 @@ export interface BoxOption {
   isDemo?: boolean;
   photoAssetPath?: string;
   measurementLineage?: MeasurementLineage;
+  measurementStatus?: 'verified' | 'estimated' | 'manual';
+  measurementVariancePct?: number | null;
 }
 
 export interface DemoBoxPreset {

@@ -1925,4 +1925,62 @@ describe('Shared Primary Inventory Allocation Priority', () => {
     expect(invalidBoxRes.recommended).toBeNull();
     expect(invalidBoxRes.evaluations[0].status).toBe('rejected');
   });
+
+  it('applies measurement uncertainty safety buffer for Estimated dimensions without blocking Verified/Manual fit', () => {
+    const baseProd: ProductSpec = {
+      name: 'Estimated Camera Bottle',
+      length: 20,
+      width: 10,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 450,
+      weightUnit: 'g',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: true,
+    };
+
+    const mkBox = (id: string, name: string, l: number, w: number, h: number): BoxOption => ({
+      id,
+      name,
+      length: l,
+      width: w,
+      height: h,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 500,
+      availableQty: 40,
+      isReusable: false,
+      condition: 'good',
+    });
+
+    // Borderline box has 6 mm/side clearance (nominal non-fragile requires 5 mm/side,
+    // while Estimated 20 cm item with 6% variance adds +6 mm/side safety buffer => requires 11 mm/side!)
+    const tightBorderlineBox = mkBox('tight-borderline', 'Tight Borderline Box', 21.2, 11.2, 9.2);
+    const safeMarginBox = mkBox('safe-margin', 'Safe Margin Box', 22.8, 12.8, 10.8);
+
+    // 1. With Manual / Verified dimensions, the tight borderline box fits cleanly
+    const verifiedRes = optimizePackaging(
+      { ...baseProd, measurementStatus: 'verified' },
+      [tightBorderlineBox, safeMarginBox],
+      DEFAULT_SETTINGS
+    );
+    expect(verifiedRes.recommended?.box.id).toBe('tight-borderline');
+    expect(verifiedRes.alerts.some((a) => a.id === 'alert-estimated-uncertainty')).toBe(false);
+
+    // 2. With Estimated photo dimensions, the borderline box is rejected for uncertainty and safer box is picked!
+    const estimatedRes = optimizePackaging(
+      { ...baseProd, measurementStatus: 'estimated', measurementVariancePct: 6 },
+      [tightBorderlineBox, safeMarginBox],
+      DEFAULT_SETTINGS
+    );
+    expect(estimatedRes.recommended?.box.id).toBe('safe-margin');
+    const rejectedTight = estimatedRes.evaluations.find((e) => e.box.id === 'tight-borderline');
+    expect(rejectedTight?.status).toBe('rejected');
+    expect(rejectedTight?.rejectionReason).toContain('measurement uncertainty');
+    expect(estimatedRes.alerts.some((a) => a.id === 'alert-estimated-uncertainty')).toBe(true);
+    expect(estimatedRes.explanation.some((line) => line.includes('Estimated'))).toBe(true);
+  });
 });

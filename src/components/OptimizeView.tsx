@@ -356,6 +356,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         hasPhoto: true,
         photoAssetPath: undefined,
         measurementLineage: reconstruction.lineage,
+        measurementStatus: reconstruction.status === 'verified' ? 'verified' : 'estimated',
+        measurementVariancePct: reconstruction.crossViewDiscrepancyPct ?? null,
         ...(metaView && (nextIsDemo || !currentProduct.name.trim())
           ? {
               fragile: Boolean(metaView.suggestedFragile),
@@ -385,6 +387,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         hasPhoto: true,
         photoAssetPath: undefined,
         measurementLineage: undefined,
+        measurementStatus: 'manual',
+        measurementVariancePct: null,
         ...(metaView && (nextIsDemo || !currentProduct.name.trim())
           ? {
               fragile: Boolean(metaView.suggestedFragile),
@@ -414,6 +418,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         hasPhoto: true,
         photoAssetPath: undefined,
         measurementLineage: reconstruction?.lineage,
+        measurementStatus: 'manual',
+        measurementVariancePct: null,
         ...(metaView && !currentProduct.name.trim()
           ? {
               fragile: Boolean(metaView.suggestedFragile),
@@ -436,6 +442,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         hasPhoto: false,
         photoAssetPath: undefined,
         measurementLineage: reconstruction?.lineage,
+        measurementStatus: undefined,
+        measurementVariancePct: null,
       });
     }
   };
@@ -660,7 +668,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setSubmitError(null);
     if (key === 'length' || key === 'width' || key === 'height' || key === 'dimensionUnit') {
       setHasEstimatedDims(false);
-      onChangeProduct({ ...product, [key]: value, measurementLineage: undefined });
+      onChangeProduct({
+        ...product,
+        [key]: value,
+        measurementLineage: undefined,
+        measurementStatus: 'manual',
+        measurementVariancePct: null,
+      });
       return;
     }
     onChangeProduct({ ...product, [key]: value });
@@ -736,7 +750,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         isProductPhotoRejected && productPhotoError
           ? productPhotoError
           : isProductCalibrationMissingOnly
-            ? 'Photo is clear, but scale reference is missing. Add a calibrated photo above, or enter Product Length, Width, and Height manually.'
+            ? 'Your photo is clear. Add a known-size reference above or enter Product Length, Width, and Height manually below.'
             : 'Complete or replace invalid product photos above before optimizing.'
       );
       return;
@@ -1171,10 +1185,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           : isProductCalibrationMissingOnly
                             ? liveValidationErrors.length === 0
                               ? 'Manual Confirmed'
-                              : 'Calibration required'
+                              : 'Needs More Information'
                             : productReconstruction.status === 'insufficient-data' &&
                                 liveValidationErrors.length > 0
-                              ? 'Insufficient data'
+                              ? 'Needs More Information'
                               : 'Confirmed'}
                     </span>
                   )}
@@ -1545,7 +1559,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               !isProductPartialOneView &&
                               isProductCalibrationMissingOnly &&
                               liveValidationErrors.length > 0
-                            ? 'Photo is clear, but calibration reference is missing. Add a calibrated photo above, or enter Product Length, Width, and Height manually.'
+                            ? 'Your photo is clear. Add a known-size reference above or enter Product Length, Width, and Height manually.'
                             : hasActiveProductViews &&
                                 !isProductPartialOneView &&
                                 !(isProductCalibrationMissingOnly && liveValidationErrors.length === 0) &&

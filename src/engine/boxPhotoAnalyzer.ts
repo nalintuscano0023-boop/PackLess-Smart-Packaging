@@ -1520,16 +1520,16 @@ export function measureImageSharpness(
 
   let isSevereBlur = false;
   let blurReason: string | null = null;
-  if (lumSpan >= 28 && (maxGrad < 6 || edgeCount === 0)) {
+  if (lumSpan >= 28 && (maxGrad < 5 || edgeCount === 0)) {
     isSevereBlur = true;
     blurReason =
       'Image is genuinely blurry or out of focus—no crisp object edges could be resolved. Hold steady or tap to focus and retake.';
   } else if (
     lumSpan >= 24 &&
     edgeCount >= 10 &&
-    strongEdgeAcuity < 0.3 &&
-    edgeAcuity < 0.34 &&
-    (maxAbsLap < 14 || (normMaxLap < 0.12 && sharpEdgeRatio < 0.16 && edgeLapVariance < 70))
+    strongEdgeAcuity < 0.22 &&
+    edgeAcuity < 0.25 &&
+    (maxAbsLap < 11 || (normMaxLap < 0.085 && sharpEdgeRatio < 0.11 && edgeLapVariance < 42))
   ) {
     isSevereBlur = true;
     blurReason =
@@ -1649,12 +1649,12 @@ export function analyzeRgbaVisualCues(
   const nativeBlurConfirmed = Boolean(
     scaleFactor < 0.75 &&
       nativeSharpness &&
-      canvasSharpness.strongEdgeAcuity < 0.44 &&
+      canvasSharpness.strongEdgeAcuity < 0.34 &&
       nativeSharpness.lumSpan >= 24 &&
       nativeSharpness.edgeCount >= 12 &&
-      nativeSharpness.strongEdgeAcuity < 0.28 &&
-      nativeSharpness.maxAbsLap < 12 &&
-      nativeSharpness.sharpEdgeRatio < 0.15
+      nativeSharpness.strongEdgeAcuity < 0.21 &&
+      nativeSharpness.maxAbsLap < 10 &&
+      nativeSharpness.sharpEdgeRatio < 0.11
   );
   const effectiveSharpness: ImageSharpnessMetrics = nativeBlurConfirmed
     ? {
@@ -1903,12 +1903,12 @@ export function analyzeRgbaVisualCues(
         }
 
         // Check outer rim foreground against local neutral backdrop to avoid
-        // false crop flags from natural warm wood/stone table gradients or shadows
+        // false crop flags from minor framing imperfections, table edges, or shadows
         const rimChroma = Math.max(r, g, b) - Math.min(r, g, b);
         const isRimFg =
           rimChroma > 28
-            ? effectiveBackdropDiff > 82
-            : effectiveBackdropDiff > 108;
+            ? effectiveBackdropDiff > 96
+            : effectiveBackdropDiff > 114;
         if (x <= stepX) {
           rimLeftTotal++;
           if (isRimFg) rimLeftFg++;
@@ -1942,11 +1942,16 @@ export function analyzeRgbaVisualCues(
         }
       }
     }
-    const edgeClippedOnRim =
-      (rimLeftTotal > 0 && rimLeftFg >= Math.max(5, Math.ceil(rimLeftTotal * 0.12))) ||
-      (rimRightTotal > 0 && rimRightFg >= Math.max(5, Math.ceil(rimRightTotal * 0.12))) ||
-      (rimTopTotal > 0 && rimTopFg >= Math.max(5, Math.ceil(rimTopTotal * 0.12))) ||
-      (rimBottomTotal > 0 && rimBottomFg >= Math.max(5, Math.ceil(rimBottomTotal * 0.12)));
+    const leftClip = rimLeftTotal > 0 && rimLeftFg >= Math.max(6, Math.ceil(rimLeftTotal * 0.24));
+    const rightClip = rimRightTotal > 0 && rimRightFg >= Math.max(6, Math.ceil(rimRightTotal * 0.24));
+    const topClip = rimTopTotal > 0 && rimTopFg >= Math.max(6, Math.ceil(rimTopTotal * 0.24));
+    const bottomClip = rimBottomTotal > 0 && rimBottomFg >= Math.max(6, Math.ceil(rimBottomTotal * 0.24));
+    const multiRimSides =
+      (rimLeftTotal > 0 && rimLeftFg >= Math.max(5, Math.ceil(rimLeftTotal * 0.14)) ? 1 : 0) +
+      (rimRightTotal > 0 && rimRightFg >= Math.max(5, Math.ceil(rimRightTotal * 0.14)) ? 1 : 0) +
+      (rimTopTotal > 0 && rimTopFg >= Math.max(5, Math.ceil(rimTopTotal * 0.14)) ? 1 : 0) +
+      (rimBottomTotal > 0 && rimBottomFg >= Math.max(5, Math.ceil(rimBottomTotal * 0.14)) ? 1 : 0);
+    const edgeClippedOnRim = leftClip || rightClip || topClip || bottomClip || multiRimSides >= 2;
 
     return {
       totalSamples,
@@ -2032,11 +2037,14 @@ export function analyzeRgbaVisualCues(
   let qualityIssue: string | null = null;
   if (origW < 120 || origH < 120 || w < 64 || h < 64) {
     qualityIssue = `Image resolution is too low (${origW}×${origH} px) to inspect object details clearly. Upload a photo at least 120×120 px.`;
-  } else if (meanLum < 26) {
-    qualityIssue = 'Lighting is insufficient—photo is too dark. Retake in brighter, even lighting.';
-  } else if (meanLum > 246 && edgeRatio < 0.004 && effectiveSharpness.maxGrad < 12) {
+  } else if (
+    meanLum < 16 ||
+    (meanLum < 24 && lumSpan < 22 && effectiveSharpness.maxGrad < 10)
+  ) {
+    qualityIssue = 'Lighting is insufficient—photo is too dark to resolve item edges cleanly. Retake in brighter lighting.';
+  } else if (meanLum > 248 && edgeRatio < 0.003 && effectiveSharpness.maxGrad < 10) {
     qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 16 && effectiveSharpness.maxGrad < 9) {
+  } else if (lumSpan < 12 && effectiveSharpness.maxGrad < 7) {
     qualityIssue =
       'Subject contrast is too low—the item blends into the background. Use a plain contrasting surface.';
   } else if (effectiveSharpness.isSevereBlur) {
@@ -2044,9 +2052,9 @@ export function analyzeRgbaVisualCues(
       effectiveSharpness.blurReason ??
       'Image is genuinely blurry or out of focus—retake sharply focused on the object.';
   } else if (
-    edgeRatio < 0.0012 &&
-    fgPixels < totalSamples * 0.01 &&
-    effectiveSharpness.edgeCount < 8
+    edgeRatio < 0.0009 &&
+    fgPixels < totalSamples * 0.008 &&
+    effectiveSharpness.edgeCount < 6
   ) {
     qualityIssue =
       'No distinct object edges could be detected—upload a sharper photo with clear contrast against the background.';
@@ -2165,16 +2173,16 @@ export function classifyProductImageContent(
 
   const isSlimProfileValid = Boolean(
     cues.foregroundPx &&
-      Math.max(cues.foregroundPx.width, cues.foregroundPx.height) >= 48 &&
+      Math.max(cues.foregroundPx.width, cues.foregroundPx.height) >= 40 &&
       Math.min(cues.foregroundPx.width, cues.foregroundPx.height) >= 6 &&
-      cues.edgeRatio >= 0.0018
+      cues.edgeRatio >= 0.001
   );
   if (
     !cues.hasForegroundBounds ||
-    cues.edgeRatio < 0.0014 ||
-    (cues.foregroundOccupancy < 0.04 && !isSlimProfileValid)
+    cues.edgeRatio < 0.001 ||
+    (cues.foregroundOccupancy < 0.025 && !isSlimProfileValid)
   ) {
-    if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.04 && !isSlimProfileValid) {
+    if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.025 && !isSlimProfileValid) {
       return {
         valid: false,
         reason: 'unrelated',
@@ -2263,7 +2271,7 @@ export function classifyBoxImageContent(
     };
   }
 
-  if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.032) {
+  if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.022) {
     return {
       valid: false,
       reason: 'uncertain',
@@ -2274,7 +2282,7 @@ export function classifyBoxImageContent(
 
   if (
     !cues.boxShapeDetected ||
-    (cues.cardboardFgRatio < 0.24 && cues.nonKraftColorRatio > 0.3 && !hasExplicitBoxOcr)
+    (cues.cardboardFgRatio < 0.18 && cues.nonKraftColorRatio > 0.36 && !hasExplicitBoxOcr)
   ) {
     return {
       valid: false,
@@ -3533,15 +3541,15 @@ function evaluateMarkerAgainstRefSpec(params: {
   if (!markerKind || !basePixelsPerCm) {
     const defaultByType: Record<CalibrationReferenceType, string> = {
       checkerboard:
-        'Photo is clear, but a Calibration Checkerboard Grid was not detected. Place the alternating grid flat beside the item in even lighting, add another calibrated photo, or enter dimensions manually.',
+        'Your photo is clear. Add a Calibration Checkerboard Grid beside the item or enter dimensions below for accurate sizing.',
       'credit-card':
-        'Photo is clear, but a CR80 ID / Credit / Debit Card (8.56 × 5.40 cm) measurement reference is missing. Place any standard bank/ID card flat beside the item, switch reference type, or enter dimensions manually.',
+        'Your photo is clear. Add a known-size reference (such as a CR80 ID / Credit / Debit Card · 8.56 × 5.40 cm) or enter dimensions below to calculate accurate dimensions.',
       'a4-sheet':
-        'Photo is clear, but an A4 Sheet (29.7 × 21.0 cm) measurement reference is missing. Place a sheet flat with all 4 corners contrasting the surface, or enter dimensions manually.',
+        'Your photo is clear. Add an A4 Sheet (29.7 × 21.0 cm) flat beside the item with all 4 corners visible, or enter dimensions below.',
       custom:
-        'Photo is clear, but the custom rectangular reference card matching your entered dimensions was not detected. Place it cleanly beside the item, or enter dimensions manually.',
+        'Your photo is clear. Add the custom rectangular card matching your entered dimensions, or enter item dimensions manually below.',
       ruler:
-        'Photo is clear, but a graduated Physical Ruler matching your entered length was not detected. Place the full ruler flat with clear markings beside the item, or switch to Card / A4 / Checkerboard.',
+        'Your photo is clear. Add a graduated Physical Ruler matching your entered length, or switch to Card / A4 / Checkerboard or manual entry.',
     };
     const isPlacementIssue =
       diagnostic?.reasonCode === 'partially-occluded' ||
@@ -4261,8 +4269,8 @@ export function solveMultiViewReconstruction(
         crossViewDiscrepancyPct: null,
         cameraCalibrated: false,
         missingViews: missingRefViews.map((v) => v.viewId),
-        summaryMessage: 'Calibration Required · Scale reference missing',
-        cautionMessage: `Photo${missingRefViews.length > 1 ? 's are' : ' is'} clear and object classification is preserved, but physical dimensions require a scale reference (${refLabel}) flat beside the item. Add another calibrated photo or enter dimensions manually below.`,
+        summaryMessage: 'Needs More Information · Add a known-size reference or enter dimensions',
+        cautionMessage: `Your photo is clear and object classification is preserved. Add a known-size reference (${refLabel}) beside the item to calculate accurate dimensions, or enter dimensions manually below.`,
         lineage,
       };
     }

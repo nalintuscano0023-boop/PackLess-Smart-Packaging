@@ -616,6 +616,20 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           }
         : undefined;
 
+    const dimsMatchReconstruction = Boolean(
+      boxReconstruction?.dimensionsCm &&
+        !hasRejectedBoxView &&
+        unit === 'cm' &&
+        Math.abs(l - boxReconstruction.dimensionsCm.length) < 0.05 &&
+        Math.abs(w - boxReconstruction.dimensionsCm.width) < 0.05 &&
+        Math.abs(h - boxReconstruction.dimensionsCm.height) < 0.05
+    );
+    const boxMeasurementStatus: BoxOption['measurementStatus'] = dimsMatchReconstruction
+      ? boxReconstruction?.status === 'verified'
+        ? 'verified'
+        : 'estimated'
+      : 'manual';
+
     const box: BoxOption = {
       id: boxId,
       name: cleanName,
@@ -633,6 +647,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       notes: initialBox?.notes,
       hasPhoto: Boolean(activeThumbUrl) && !hasRejectedBoxView,
       dimensionsConfirmed: true,
+      measurementStatus: boxMeasurementStatus,
+      measurementVariancePct:
+        boxMeasurementStatus === 'estimated'
+          ? boxReconstruction?.crossViewDiscrepancyPct ?? null
+          : null,
       ...(initialBox?.photoAssetPath ? { photoAssetPath: initialBox.photoAssetPath } : {}),
       ...(resolvedLineage ? { measurementLineage: resolvedLineage } : {}),
     };
@@ -688,7 +707,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     if (onlyMissingBoxRef && (!fieldValue || parseFloat(fieldValue) <= 0)) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Manual</span>;
     }
-    return <span className="ml-1 text-[10px] font-semibold text-[var(--rose-text)]">Insufficient data</span>;
+    return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs More Information</span>;
   };
 
   const isBrokenMultiView =

@@ -217,6 +217,41 @@ export function calcVolumeCm3(dimsMm: DimensionsMm): number {
   return (dimsMm.length * dimsMm.width * dimsMm.height) / 1000;
 }
 
+export function computeMeasurementUncertaintyBufferPerSideMm(
+  product: ProductSpec,
+  box: BoxOption,
+  productDimsMm: DimensionsMm,
+  internalMm: DimensionsMm
+): number {
+  const prodBuf =
+    product.measurementStatus === 'estimated'
+      ? Math.max(
+          4,
+          Math.min(
+            12,
+            Math.round(
+              Math.max(productDimsMm.length, productDimsMm.width, productDimsMm.height) *
+                Math.max(0.03, (product.measurementVariancePct ?? 6) / 200)
+            )
+          )
+        )
+      : 0;
+  const boxBuf =
+    box.measurementStatus === 'estimated'
+      ? Math.max(
+          3,
+          Math.min(
+            8,
+            Math.round(
+              Math.max(internalMm.length, internalMm.width, internalMm.height) *
+                Math.max(0.025, (box.measurementVariancePct ?? 5) / 200)
+            )
+          )
+        )
+      : 0;
+  return prodBuf + boxBuf;
+}
+
 /**
  * Evaluates a single box option against the product, orientations, and required clearance.
  */
@@ -343,7 +378,20 @@ export function evaluateBox(
     warnings.push('Out of stock in library');
   }
 
-  const totalRequiredClearancePerAxis = clearancePerSideMm * 2;
+  const nominalProductDimsMm: DimensionsMm = {
+    length: Math.max(0, toMm(product.length || 0, product.dimensionUnit)),
+    width: Math.max(0, toMm(product.width || 0, product.dimensionUnit)),
+    height: Math.max(0, toMm(product.height || 0, product.dimensionUnit)),
+  };
+  const uncertaintyBufferPerSideMm = computeMeasurementUncertaintyBufferPerSideMm(
+    product,
+    box,
+    nominalProductDimsMm,
+    internalMm
+  );
+  const effectiveClearancePerSideMm = clearancePerSideMm + uncertaintyBufferPerSideMm;
+  const totalRequiredClearancePerAxis = effectiveClearancePerSideMm * 2;
+  const nominalRequiredClearancePerAxis = clearancePerSideMm * 2;
   const fittingOrientations: Array<{
     orientation: OrientedProduct;
     minSideMarginMm: number;
@@ -409,7 +457,15 @@ export function evaluateBox(
   }
 
   if (fittingOrientations.length === 0) {
-    // Check if the raw product fits without clearance so we can give an even clearer explanation
+    // Distinguish borderline boxes excluded by Estimated measurement uncertainty vs nominal clearance vs raw fit
+    const fitsWithNominalClearance =
+      uncertaintyBufferPerSideMm > 0 &&
+      orientations.some(
+        (o) =>
+          internalMm.length >= o.dimsMm.length + nominalRequiredClearancePerAxis - EPSILON &&
+          internalMm.width >= o.dimsMm.width + nominalRequiredClearancePerAxis - EPSILON &&
+          internalMm.height >= o.dimsMm.height + nominalRequiredClearancePerAxis - EPSILON
+      );
     const fitsRawWithoutClearance = orientations.some(
       (o) =>
         internalMm.length >= o.dimsMm.length - EPSILON &&
@@ -417,9 +473,11 @@ export function evaluateBox(
         internalMm.height >= o.dimsMm.height - EPSILON
     );
 
-    const reasonPrefix = fitsRawWithoutClearance
-      ? `Insufficient protective clearance (${formatDim(clearancePerSideMm, product.dimensionUnit)} ${product.dimensionUnit}/side required):`
-      : 'Box too small for product:';
+    const reasonPrefix = fitsWithNominalClearance
+      ? `Excluded due to measurement uncertainty (+${formatDim(uncertaintyBufferPerSideMm, product.dimensionUnit)} ${product.dimensionUnit}/side safety buffer on Estimated dimensions):`
+      : fitsRawWithoutClearance
+        ? `Insufficient protective clearance (${formatDim(clearancePerSideMm, product.dimensionUnit)} ${product.dimensionUnit}/side required):`
+        : 'Box too small for product:';
 
     return {
       box,
@@ -467,6 +525,11 @@ export function evaluateBox(
       ? Math.min(100, (requiredEnvelopeVolumeCm3 / internalVolumeCm3) * 100)
       : 0;
 
+  if (uncertaintyBufferPerSideMm > 0) {
+    warnings.push(
+      `Includes +${formatDim(uncertaintyBufferPerSideMm, product.dimensionUnit)} ${product.dimensionUnit}/side safety buffer for Estimated photo measurements.`
+    );
+  }
   if (product.fragile && box.materialType === 'kraft-mailer') {
     warnings.push('Thin corrugated mailer may offer less crush resistance for fragile items.');
   }
@@ -656,6 +719,22 @@ function buildExplanation(
   lines.push(
     `Maintains at least ${formatDim(minMargin, unit)} ${unit} of side clearance (target: ${formatDim(clearancePerSideMm, unit)} ${unit}/side for ${product.fragile ? 'fragile protection' : 'standard fit'}), leaving ${formatDim(side.length, unit)} × ${formatDim(side.width, unit)} × ${formatDim(side.height, unit)} ${unit} per-side margins.`
   );
+
+  if (product.measurementStatus === 'estimated' || recommended.box.measurementStatus === 'estimated') {
+    const recBufferMm = computeMeasurementUncertaintyBufferPerSideMm(
+      product,
+      recommended.box,
+      {
+        length: Math.max(0, toMm(product.length || 0, product.dimensionUnit)),
+        width: Math.max(0, toMm(product.width || 0, product.dimensionUnit)),
+        height: Math.max(0, toMm(product.height || 0, product.dimensionUnit)),
+      },
+      recommended.internalMm
+    );
+    lines.push(
+      `Measurement status notice: Uses Estimated dimensions (not Verified), with a +${formatDim(recBufferMm, unit)} ${unit}/side safety buffer so minor measurement variance does not cause an undersized fit.`
+    );
+  }
 
   if (comparison) {
     if (comparison.baselineEval.box.id === recommended.box.id) {
@@ -974,6 +1053,31 @@ function buildSmartAlerts(
       title: 'Current Baseline Box Fails Protection Check',
       problem: `"${baseline.box.name}" was rejected: ${baseline.rejectionReason}`,
       correction: `Use "${recommended.box.name}" to restore required protective clearance.`,
+    });
+  }
+
+  // 8. Measurement uncertainty notice when Estimated dimensions govern box selection
+  if (product.measurementStatus === 'estimated' || recommended.box.measurementStatus === 'estimated') {
+    const bufMm = computeMeasurementUncertaintyBufferPerSideMm(
+      product,
+      recommended.box,
+      productDimsMm,
+      recommended.internalMm
+    );
+    const uncertaintyRejected = rejected.filter((r) =>
+      r.rejectionReason?.includes('measurement uncertainty')
+    );
+    alerts.push({
+      id: 'alert-estimated-uncertainty',
+      severity: 'info',
+      category: 'inconsistent-data',
+      title: 'Estimated Dimensions Used (+Safety Buffer Applied)',
+      problem: `${product.measurementStatus === 'estimated' ? 'Product' : 'Box'} dimensions come from photo-based estimation rather than Verified physical measurement.${
+        uncertaintyRejected.length > 0
+          ? ` ${uncertaintyRejected.length} tight borderline box${uncertaintyRejected.length === 1 ? ' was' : 'es were'} excluded to prevent an undersized fit.`
+          : ''
+      }`,
+      correction: `Applied a +${formatDim(bufMm, unit)} ${unit}/side uncertainty buffer cleanly. Measure with a ruler or caliper to confirm tight fits.`,
     });
   }
 

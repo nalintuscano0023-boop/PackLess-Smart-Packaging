@@ -1586,7 +1586,7 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     );
     expect(uncalBottleRec.status).toBe('insufficient-data');
     expect(uncalBottleRec.dimensionsCm).toBeNull();
-    expect(uncalBottleRec.summaryMessage).toContain('Calibration Required');
+    expect(uncalBottleRec.summaryMessage).toContain('Needs More Information');
 
     // 5. Mixed views: 1 calibrated bottle side view (22 x 7 cm) + 1 uncalibrated view -> preserves 2D partial dims, never transfers scale across photos
     const calFrontBottle: CapturedViewAnalysis = {
@@ -1632,5 +1632,17 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(mixedPairRec.status).toBe('estimated');
     expect(mixedPairRec.dimensionsCm).toEqual({ length: 22, width: 7.2, height: 7 });
     expect(mixedPairRec.cautionMessage).toContain('excluded');
+
+    // 7. Forgiving usable quality: dim indoor lighting with clear contrast & minor 1-edge shadow touch must PASS
+    const dimUsableProduct = mkRgba(400, 300, (x, y) => {
+      // Dark ambient backdrop (~17 lum) + clearly visible product (~62 lum) + slight bottom table shadow touching ~15% of bottom rim
+      if (x >= 120 && x <= 260 && y >= 50 && y <= 230) return [52, 68, 92];
+      if (y >= 295 && x >= 150 && x <= 210) return [180, 120, 75]; // minor ~15% warm distraction on bottom edge
+      return [17, 18, 20];
+    });
+    const dimCues = analyzeRgbaVisualCues(dimUsableProduct, 400, 300);
+    expect(dimCues.imageQualityOk).toBe(true);
+    expect(dimCues.edgeClipped).toBe(false);
+    expect(classifyProductImageContent(dimCues, '').valid).toBe(true);
   });
 });

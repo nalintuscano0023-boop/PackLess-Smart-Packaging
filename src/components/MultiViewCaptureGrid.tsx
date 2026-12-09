@@ -615,7 +615,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       </span>
                     ) : viewData.rejectedReason === 'missing-reference' ? (
                       <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0">
-                        <Ruler className="w-2.5 h-2.5" /> Calibration Required
+                        <Ruler className="w-2.5 h-2.5" /> Photo Clear
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
@@ -752,13 +752,10 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 ? 'Verified'
                 : reconstruction.status === 'estimated'
                   ? 'Estimated'
-                  : isCalibrationMissingOnly
-                    ? 'Calibration Required · Scale Reference Missing'
-                    : 'Insufficient data'}
+                  : 'Needs More Information'}
               {!isCalibrationMissingOnly &&
-                reconstruction.lineage?.processingStatus === 'failed' &&
-                !reconstruction.partialDimensionsCm &&
-                ' · Measurements invalidated'}
+                hardRejectedSlot &&
+                ' · Photo attention needed'}
             </span>
             {reconstruction.dimensionsCm ? (
               <span className="font-mono font-semibold">
