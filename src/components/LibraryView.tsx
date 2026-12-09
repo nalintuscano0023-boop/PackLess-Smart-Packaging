@@ -6,6 +6,7 @@ import {
   DimensionUnit,
   MaterialType,
   PackagingCondition,
+  PersistedBoxCaptureSet,
 } from '../types/packaging';
 import {
   MATERIAL_PRESETS,
@@ -25,7 +26,13 @@ import {
 interface LibraryViewProps {
   boxes: BoxOption[];
   boxPhotos?: Record<string, string>;
-  onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
+  boxCaptureSets?: Record<string, PersistedBoxCaptureSet>;
+  photoStorageError?: string | null;
+  onSaveBox: (
+    box: BoxOption,
+    photoDataUrl?: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => void;
   onDeleteBox: (id: string) => void;
 }
 
@@ -66,6 +73,8 @@ const EMPTY_FORM: BoxFormState = {
 export const LibraryView: React.FC<LibraryViewProps> = ({
   boxes,
   boxPhotos = {},
+  boxCaptureSets = {},
+  photoStorageError = null,
   onSaveBox,
   onDeleteBox,
 }) => {
@@ -227,13 +236,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const duplicateBox = (box: BoxOption) => {
     const copyId = `box-${Date.now()}`;
+    const existingSet = boxCaptureSets[box.id];
+    const copiedSet: PersistedBoxCaptureSet | undefined = existingSet
+      ? {
+          ...existingSet,
+          boxId: copyId,
+          updatedAt: new Date().toISOString(),
+        }
+      : undefined;
     onSaveBox(
       {
         ...box,
         id: copyId,
         name: `${box.name} (Copy)`,
       },
-      boxPhotos[box.id]
+      boxPhotos[box.id],
+      copiedSet
     );
   };
 
@@ -295,10 +313,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <BoxPhotoUploadCard
             initialBox={editingBox}
             initialPhotoUrl={editingBox ? (boxPhotos[editingBox.id] ?? null) : null}
-            onSaveBoxWithPhoto={(savedBox, photoUrl) => {
-              onSaveBox(savedBox, photoUrl);
+            initialCaptureSet={editingBox ? (boxCaptureSets[editingBox.id] ?? null) : null}
+            storageError={photoStorageError}
+            onStartNewBox={() => {
               setEditingBox(null);
               setForm(EMPTY_FORM);
+            }}
+            onSaveBoxWithPhoto={(savedBox, photoUrl, captureSet) => {
+              onSaveBox(savedBox, photoUrl, captureSet);
+              setEditingBox(savedBox);
             }}
             onCancel={
               editingBox

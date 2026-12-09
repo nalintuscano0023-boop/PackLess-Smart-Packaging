@@ -34,10 +34,15 @@ import {
   CapturedViewAnalysis,
 } from '../types/packaging';
 import {
+  deleteBoxCaptureSet,
   deleteBoxPhoto,
+  loadAllBoxCaptureSets,
   loadAllBoxPhotos,
+  loadBoxCaptureSet,
   loadBoxPhoto,
+  saveBoxCaptureSet,
   saveBoxPhoto,
+  saveBoxPhotoDetailed,
 } from '../storage/photoStore';
 import { BoxOption, ProductSpec } from '../types/packaging';
 
@@ -1282,5 +1287,53 @@ describe('PackLess Box Photo Analysis & Storage', () => {
         'front'
       ).role
     ).toBe('side');
+  });
+
+  it('persists multi-photo capture sets and reconstruction results cleanly and reports invalid image writes', async () => {
+    const validView = (viewId: CaptureViewId): CapturedViewAnalysis => ({
+      viewId,
+      valid: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+      imageFingerprint: `fp-${viewId}`,
+      foregroundPx: { width: 200, height: 150 },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: { label: 'CR80', pixelsPerCm: 10, kind: 'credit-card' },
+      checkerboardDetected: false,
+      structureState: 'closed',
+      ocrRawText: '',
+      parsedStamp: parsePrintedBoxText(''),
+    });
+
+    const boxId = 'box-capture-persist-1';
+    const captureRes = await saveBoxCaptureSet(boxId, {
+      boxId,
+      refSpec: DEFAULT_CALIBRATION_REFERENCES['credit-card'],
+      views: { front: validView('front'), side: validView('side') },
+      reconstruction: solveMultiViewReconstruction(
+        { front: validView('front'), side: validView('side') },
+        { targetKind: 'box' }
+      ),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(captureRes.ok).toBe(true);
+
+    const loadedOne = await loadBoxCaptureSet(boxId);
+    expect(loadedOne).not.toBeNull();
+    expect(Object.keys(loadedOne!.views)).toEqual(['front', 'side']);
+    expect(loadedOne!.reconstruction?.dimensionsCm).not.toBeNull();
+
+    const loadedBatch = await loadAllBoxCaptureSets([boxId]);
+    expect(loadedBatch[boxId]?.boxId).toBe(boxId);
+
+    const invalidSave = await saveBoxPhotoDetailed(boxId, 'javascript:alert(1)');
+    expect(invalidSave.ok).toBe(false);
+    expect(invalidSave.error).toBeTruthy();
+
+    await deleteBoxCaptureSet(boxId);
+    const afterDelete = await loadBoxCaptureSet(boxId);
+    expect(afterDelete).toBeNull();
   });
 });

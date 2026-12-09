@@ -5,6 +5,7 @@ import {
   AppTab,
   BoxOption,
   OptimizationSettings,
+  PersistedBoxCaptureSet,
   ProductSpec,
   SavedOptimization,
   SavedProduct,
@@ -32,9 +33,13 @@ import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
 import { ImpactReportView } from './components/ImpactReportView';
 import { AboutView } from './components/AboutView';
 import {
+  deleteBoxCaptureSet,
   deleteBoxPhoto,
+  loadAllBoxCaptureSets,
   loadAllBoxPhotos,
+  saveBoxCaptureSet,
   saveBoxPhoto,
+  saveBoxPhotoDetailed,
 } from './storage/photoStore';
 import { ThemeProvider } from './theme/useTheme';
 import { ThemeToggle } from './components/ThemeToggle';
@@ -75,6 +80,8 @@ export function App() {
   );
   const [allocations, setAllocations] = useState<AllocationRecord[]>(() => loadAllocations());
   const [boxPhotos, setBoxPhotos] = useState<Record<string, string>>({});
+  const [boxCaptureSets, setBoxCaptureSets] = useState<Record<string, PersistedBoxCaptureSet>>({});
+  const [photoStorageError, setPhotoStorageError] = useState<string | null>(null);
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => savedProducts[0]?.id ?? ''
@@ -168,12 +175,30 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const allIds = [...boxes.map((b) => b.id), ...savedProducts.map((p) => p.id)];
-    loadAllBoxPhotos(allIds).then((loaded) => {
-      if (active && Object.keys(loaded).length > 0) {
-        setBoxPhotos((prev) => ({ ...loaded, ...prev }));
+    const boxIds = boxes.map((b) => b.id);
+    const allIds = [...boxIds, ...savedProducts.map((p) => p.id)];
+    Promise.all([loadAllBoxPhotos(allIds), loadAllBoxCaptureSets(boxIds)]).then(
+      ([loadedPhotos, loadedCaptureSets]) => {
+        if (!active) return;
+        const hydratedThumbs: Record<string, string> = { ...loadedPhotos };
+        for (const [bId, captureSet] of Object.entries(loadedCaptureSets)) {
+          if (!hydratedThumbs[bId]) {
+            const firstViewThumb =
+              captureSet.views.front?.previewDataUrl ??
+              captureSet.views.side?.previewDataUrl ??
+              captureSet.views.top?.previewDataUrl ??
+              captureSet.views.angled?.previewDataUrl;
+            if (firstViewThumb) hydratedThumbs[bId] = firstViewThumb;
+          }
+        }
+        if (Object.keys(hydratedThumbs).length > 0) {
+          setBoxPhotos((prev) => ({ ...hydratedThumbs, ...prev }));
+        }
+        if (Object.keys(loadedCaptureSets).length > 0) {
+          setBoxCaptureSets((prev) => ({ ...loadedCaptureSets, ...prev }));
+        }
       }
-    });
+    );
     return () => {
       active = false;
     };
@@ -210,7 +235,12 @@ export function App() {
     setAllocations((prev) => prev.filter((a) => a.id !== allocationId));
   };
 
-  const handleSaveBox = (box: BoxOption, photoDataUrl?: string | null) => {
+  const handleSaveBox = (
+    box: BoxOption,
+    photoDataUrl?: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => {
+    setPhotoStorageError(null);
     setBoxes((prev) => {
       const exists = prev.some((b) => b.id === box.id);
       return exists ? prev.map((b) => (b.id === box.id ? box : b)) : [box, ...prev];
@@ -218,7 +248,11 @@ export function App() {
     if (photoDataUrl !== undefined) {
       if (photoDataUrl) {
         setBoxPhotos((prev) => ({ ...prev, [box.id]: photoDataUrl }));
-        void saveBoxPhoto(box.id, photoDataUrl);
+        void saveBoxPhotoDetailed(box.id, photoDataUrl).then((res) => {
+          if (!res.ok && res.error) {
+            setPhotoStorageError(res.error);
+          }
+        });
       } else {
         setBoxPhotos((prev) => {
           const next = { ...prev };
@@ -226,6 +260,23 @@ export function App() {
           return next;
         });
         void deleteBoxPhoto(box.id);
+      }
+    }
+    if (captureSet !== undefined) {
+      if (captureSet) {
+        setBoxCaptureSets((prev) => ({ ...prev, [box.id]: captureSet }));
+        void saveBoxCaptureSet(box.id, captureSet).then((res) => {
+          if (!res.ok && res.error) {
+            setPhotoStorageError(res.error);
+          }
+        });
+      } else {
+        setBoxCaptureSets((prev) => {
+          const next = { ...prev };
+          delete next[box.id];
+          return next;
+        });
+        void deleteBoxCaptureSet(box.id);
       }
     }
   };
@@ -237,7 +288,13 @@ export function App() {
       delete next[id];
       return next;
     });
+    setBoxCaptureSets((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     void deleteBoxPhoto(id);
+    void deleteBoxCaptureSet(id);
     if (baselineBoxId === id) {
       setBaselineBoxId('');
     }
@@ -515,6 +572,8 @@ export function App() {
             onDetachSavedSelection={() => setSelectedProductId('')}
             boxes={boxes}
             boxPhotos={boxPhotos}
+            boxCaptureSets={boxCaptureSets}
+            photoStorageError={photoStorageError}
             onSaveBox={handleSaveBox}
             onDeleteBox={handleDeleteBox}
             settings={settings}

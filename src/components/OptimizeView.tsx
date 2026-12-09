@@ -39,6 +39,7 @@ import {
   OptimizationObjective,
   OptimizationResult,
   OptimizationSettings,
+  PersistedBoxCaptureSet,
   ProductSpec,
   SavedOptimization,
   SavedProduct,
@@ -90,7 +91,13 @@ interface OptimizeViewProps {
   onDetachSavedSelection?: () => void;
   boxes: BoxOption[];
   boxPhotos?: Record<string, string>;
-  onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
+  boxCaptureSets?: Record<string, PersistedBoxCaptureSet>;
+  photoStorageError?: string | null;
+  onSaveBox: (
+    box: BoxOption,
+    photoDataUrl?: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => void;
   onDeleteBox: (id: string) => void;
   settings: OptimizationSettings;
   onChangeSettings: (settings: OptimizationSettings) => void;
@@ -153,6 +160,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onDetachSavedSelection,
   boxes,
   boxPhotos = {},
+  boxCaptureSets = {},
+  photoStorageError = null,
   onSaveBox,
   onDeleteBox,
   settings,
@@ -859,6 +868,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         <LibraryView
           boxes={boxes}
           boxPhotos={boxPhotos}
+          boxCaptureSets={boxCaptureSets}
+          photoStorageError={photoStorageError}
           onSaveBox={onSaveBox}
           onDeleteBox={onDeleteBox}
         />
@@ -1199,6 +1210,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   initialBox={editingQuickBox}
                   activeTargetBoxId={activeMeasuredBoxId}
                   initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
+                  initialCaptureSet={editingQuickBox ? (boxCaptureSets[editingQuickBox.id] ?? null) : null}
+                  storageError={photoStorageError}
                   defaultUnit={product.dimensionUnit}
                   onBoxValidationChange={(valid, rejected) => {
                     setBoxUploadValid(valid);
@@ -1247,6 +1260,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     }
                   }}
                   onStartNewBox={() => {
+                    setEditingQuickBox(null);
                     setActiveMeasuredBoxId(null);
                     setBoxPipelineState({
                       targetBoxId: null,
@@ -1260,13 +1274,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     setBoxUploadValid(false);
                     setBoxUploadRejected(false);
                   }}
-                  onSaveBoxWithPhoto={(newBox, photoUrl) => {
-                    onSaveBox(newBox, photoUrl);
+                  onSaveBoxWithPhoto={(newBox, photoUrl, captureSet) => {
+                    onSaveBox(newBox, photoUrl, captureSet);
                     setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
                     setSubmitError(null);
-                    setActiveMeasuredBoxId(null);
-                    setEditingQuickBox(null);
-                    setBoxUploadValid(false);
+                    setActiveMeasuredBoxId(newBox.id);
+                    setEditingQuickBox(newBox);
+                    setBoxUploadValid(Boolean(photoUrl || captureSet || newBox.hasPhoto));
                     setBoxUploadRejected(false);
                   }}
                   onCancel={
@@ -1323,6 +1337,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           type="button"
                           onClick={() => {
                             setEditingQuickBox(box);
+                            setActiveMeasuredBoxId(box.id);
                           }}
                           aria-label={`Edit ${box.name}`}
                           title="Edit saved box"
@@ -1333,8 +1348,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (activeMeasuredBoxId === box.id) {
+                            if (activeMeasuredBoxId === box.id || editingQuickBox?.id === box.id) {
                               setActiveMeasuredBoxId(null);
+                              setEditingQuickBox(null);
                             }
                             onDeleteBox(box.id);
                           }}

@@ -190,6 +190,14 @@ export interface MultiViewReconstructionResult {
   lineage?: MeasurementLineage;
 }
 
+export interface PersistedBoxCaptureSet {
+  boxId: string;
+  refSpec: CalibrationReferenceSpec;
+  views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>;
+  reconstruction: MultiViewReconstructionResult | null;
+  updatedAt: string;
+}
+
 export interface ParsedBoxStamp {
   length: number | null;
   width: number | null;

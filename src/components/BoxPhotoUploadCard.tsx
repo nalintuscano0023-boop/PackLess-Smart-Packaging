@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Plus,
@@ -15,6 +16,7 @@ import {
   MaterialType,
   MultiViewReconstructionResult,
   PackagingCondition,
+  PersistedBoxCaptureSet,
 } from '../types/packaging';
 import { MATERIAL_PRESETS, toMm } from '../engine/units';
 import {
@@ -40,13 +42,19 @@ interface BoxPhotoUploadCardProps {
   initialBox?: BoxOption | null;
   activeTargetBoxId?: string | null;
   initialPhotoUrl?: string | null;
+  initialCaptureSet?: PersistedBoxCaptureSet | null;
+  storageError?: string | null;
   defaultUnit?: DimensionUnit;
   compact?: boolean;
   onPhotoPresentChange?: (present: boolean) => void;
   onBoxValidationChange?: (valid: boolean, rejected: boolean) => void;
   onPipelineStateChange?: (state: BoxPipelineStatus) => void;
   onStartNewBox?: () => void;
-  onSaveBoxWithPhoto: (box: BoxOption, photoDataUrl: string | null) => void;
+  onSaveBoxWithPhoto: (
+    box: BoxOption,
+    photoDataUrl: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => void;
   onCancel?: () => void;
 }
 
@@ -54,6 +62,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   initialBox = null,
   activeTargetBoxId = null,
   initialPhotoUrl = null,
+  initialCaptureSet = null,
+  storageError = null,
   defaultUnit = 'cm',
   onPhotoPresentChange,
   onBoxValidationChange,
@@ -88,14 +98,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     initialPhotoUrl ?? initialBox?.photoAssetPath ?? null
   );
   const [boxRefSpec, setBoxRefSpec] = useState<CalibrationReferenceSpec>(
-    DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    initialCaptureSet?.refSpec ?? DEFAULT_CALIBRATION_REFERENCES['credit-card']
   );
-  const [boxViews, setBoxViews] = useState<Partial<Record<CaptureViewId, CapturedViewAnalysis>>>({});
+  const [boxViews, setBoxViews] = useState<Partial<Record<CaptureViewId, CapturedViewAnalysis>>>(
+    initialCaptureSet?.views ?? {}
+  );
   const [boxReconstruction, setBoxReconstruction] = useState<MultiViewReconstructionResult | null>(
-    null
+    initialCaptureSet?.reconstruction ?? null
   );
-  const [wallStrengthExplicit, setWallStrengthExplicit] = useState(false);
-  const [confirmedBoxResultVersion, setConfirmedBoxResultVersion] = useState<string | null>(null);
+  const [wallStrengthExplicit, setWallStrengthExplicit] = useState(Boolean(initialBox));
+  const [justSavedBox, setJustSavedBox] = useState(false);
   const [stampInput, setStampInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBoxAnalyzing, setIsBoxAnalyzing] = useState(false);
@@ -112,6 +124,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   wallStrengthExplicitRef.current = wallStrengthExplicit;
   const nameRef = useRef(name);
   nameRef.current = name;
+  const confirmedBoxResultVersionRef = useRef<string | null>(
+    initialBox?.measurementLineage?.measurementResultVersion ?? null
+  );
+  const prevInitialBoxIdRef = useRef<string | null>(initialBox?.id ?? null);
+  const savedJustNowBoxIdRef = useRef<string | null>(null);
   const latestPipelineRef = useRef<BoxPipelineStatus>({
     targetBoxId: initialBox?.id ?? activeTargetBoxId ?? null,
     hasActiveViews: false,
@@ -140,8 +157,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const hasRejectedBoxView = Object.values(boxViews).some((v) => v && !v.valid);
   const activeThumbUrl =
     boxViews.front?.previewDataUrl ??
-    boxViews.top?.previewDataUrl ??
     boxViews.side?.previewDataUrl ??
+    boxViews.top?.previewDataUrl ??
+    boxViews.angled?.previewDataUrl ??
+    Object.values(boxViews).find((v) => Boolean(v?.previewDataUrl))?.previewDataUrl ??
     savedPhotoUrl;
 
   const runBoxPipeline = (
@@ -152,6 +171,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     changedIds?: CaptureViewId[],
     options?: { replaceAll?: boolean }
   ) => {
+    setJustSavedBox(false);
     const previousViews = options?.replaceAll ? {} : boxViewsRef.current;
     const previousResult = options?.replaceAll ? null : boxReconstructionRef.current;
     const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
@@ -175,28 +195,35 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
     const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
     const hasDemo = viewList.some((v) => Boolean(v.isDemoExample));
+    const hadPreviousViews = Object.keys(previousViews).length > 0;
     if (viewList.length === 0) {
-      onPhotoPresentChange?.(Boolean(savedPhotoUrl));
-      const baseValid = Boolean(savedPhotoUrl && initialBox?.hasPhoto);
-      if (initialBox) {
+      if (hadPreviousViews) {
+        setSavedPhotoUrl(null);
+      }
+      const nextSavedThumb = hadPreviousViews ? null : savedPhotoUrl;
+      onPhotoPresentChange?.(Boolean(nextSavedThumb));
+      const baseValid = Boolean(nextSavedThumb && initialBox?.hasPhoto);
+      if (initialBox && !hadPreviousViews) {
         setLength(String(initialBox.length));
         setWidth(String(initialBox.width));
         setHeight(String(initialBox.height));
-      } else {
+      } else if (!initialBox || previousResult?.dimensionsCm) {
         setLength('');
         setWidth('');
         setHeight('');
         if (nameRef.current.startsWith('Calibrated Box (')) {
+          nameRef.current = '';
           setName('');
         }
       }
+      confirmedBoxResultVersionRef.current = null;
       onBoxValidationChange?.(baseValid, false);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: false,
         valid: baseValid,
         rejected: false,
-        pendingConfirm: false,
+        pendingConfirm: Boolean(hadPreviousViews && effectiveTargetBoxId && previousResult?.dimensionsCm),
         isDemo: false,
         reconstruction: null,
       });
@@ -219,7 +246,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         setName(autoName);
       }
       const nextResVer = reconstruction.lineage?.measurementResultVersion ?? null;
-      const needsConfirm = nextResVer !== confirmedBoxResultVersion;
+      const needsConfirm = nextResVer !== confirmedBoxResultVersionRef.current;
       onBoxValidationChange?.(true, false);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
@@ -232,10 +259,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       });
     } else if (reconstruction?.partialDimensionsCm && !rejected && viewList.length === 1) {
       const partial = reconstruction.partialDimensionsCm;
+      const hadMultiViewDims = Boolean(previousResult?.dimensionsCm);
       setLength(String(partial.axis1Cm));
       setWidth(String(partial.axis2Cm));
-      if (previousResult?.dimensionsCm && !initialBox) {
+      if (hadMultiViewDims) {
         setHeight('');
+        confirmedBoxResultVersionRef.current = null;
       }
       setUnit('cm');
       setDimensionBasis('internal');
@@ -244,13 +273,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         nameRef.current = autoName;
         setName(autoName);
       }
-      onBoxValidationChange?.(true, false);
+      onBoxValidationChange?.(!hadMultiViewDims, false);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
-        valid: true,
+        valid: !hadMultiViewDims,
         rejected: false,
-        pendingConfirm: false,
+        pendingConfirm: Boolean(effectiveTargetBoxId && hadMultiViewDims),
         isDemo: hasDemo,
         reconstruction,
       });
@@ -272,8 +301,53 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
   };
 
-  // Sync only when switching to edit a genuinely different initialBox (never wipe active uploads on unit change)
+  // Preserve saved photos/measurements after Save Box; hydrate saved capture sets when switching or reloading boxes
   useEffect(() => {
+    const incomingId = initialBox?.id ?? null;
+
+    if (incomingId && savedJustNowBoxIdRef.current === incomingId) {
+      savedJustNowBoxIdRef.current = null;
+      prevInitialBoxIdRef.current = incomingId;
+      return;
+    }
+
+    if (incomingId !== null && incomingId === prevInitialBoxIdRef.current) {
+      if (Object.keys(boxViewsRef.current).length === 0) {
+        const hydratedViews = initialCaptureSet?.views ?? {};
+        const hydratedThumb =
+          initialPhotoUrl ??
+          initialBox?.photoAssetPath ??
+          hydratedViews.front?.previewDataUrl ??
+          hydratedViews.side?.previewDataUrl ??
+          hydratedViews.top?.previewDataUrl ??
+          hydratedViews.angled?.previewDataUrl ??
+          null;
+        if (hydratedThumb) setSavedPhotoUrl(hydratedThumb);
+        if (initialCaptureSet && Object.keys(hydratedViews).length > 0) {
+          setBoxRefSpec(initialCaptureSet.refSpec);
+          boxRefSpecRef.current = initialCaptureSet.refSpec;
+          setBoxViews(hydratedViews);
+          boxViewsRef.current = hydratedViews;
+          setBoxReconstruction(initialCaptureSet.reconstruction);
+          boxReconstructionRef.current = initialCaptureSet.reconstruction;
+          onPhotoPresentChange?.(true);
+          onBoxValidationChange?.(true, false);
+          emitPipelineState({
+            targetBoxId: incomingId,
+            hasActiveViews: true,
+            valid: true,
+            rejected: false,
+            pendingConfirm: false,
+            isDemo: false,
+            reconstruction: initialCaptureSet.reconstruction,
+          });
+        }
+      }
+      return;
+    }
+
+    prevInitialBoxIdRef.current = incomingId;
+    setJustSavedBox(false);
     setName(initialBox?.name ?? '');
     nameRef.current = initialBox?.name ?? '';
     setLength(initialBox ? String(initialBox.length) : '');
@@ -290,32 +364,53 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     );
     setIsReusable(Boolean(initialBox?.isReusable));
     setCondition(initialBox?.condition ?? 'good');
-    const nextPhoto = initialPhotoUrl ?? initialBox?.photoAssetPath ?? null;
-    setSavedPhotoUrl(nextPhoto);
-    boxViewsRef.current = {};
-    boxReconstructionRef.current = null;
-    setBoxViews({});
-    setBoxReconstruction(null);
+
+    const restoredViews = initialBox ? (initialCaptureSet?.views ?? {}) : {};
+    const restoredRefSpec =
+      initialBox && initialCaptureSet?.refSpec
+        ? initialCaptureSet.refSpec
+        : boxRefSpecRef.current;
+    const restoredRec = initialBox ? (initialCaptureSet?.reconstruction ?? null) : null;
+    const restoredThumb =
+      initialPhotoUrl ??
+      initialBox?.photoAssetPath ??
+      restoredViews.front?.previewDataUrl ??
+      restoredViews.side?.previewDataUrl ??
+      restoredViews.top?.previewDataUrl ??
+      restoredViews.angled?.previewDataUrl ??
+      null;
+
+    setSavedPhotoUrl(restoredThumb);
+    boxViewsRef.current = restoredViews;
+    boxRefSpecRef.current = restoredRefSpec;
+    boxReconstructionRef.current = restoredRec;
+    setBoxRefSpec(restoredRefSpec);
+    setBoxViews(restoredViews);
+    setBoxReconstruction(restoredRec);
     setWallStrengthExplicit(Boolean(initialBox));
     wallStrengthExplicitRef.current = Boolean(initialBox);
-    setConfirmedBoxResultVersion(
-      initialBox?.measurementLineage?.measurementResultVersion ?? null
+    const ver = initialBox?.measurementLineage?.measurementResultVersion ?? null;
+    confirmedBoxResultVersionRef.current = ver;
+
+    const hasRestoredViews = Object.keys(restoredViews).length > 0;
+    const hasInvalidRestored = Object.values(restoredViews).some((v) => v && !v.valid);
+    const hasInitialValid = Boolean(
+      !hasInvalidRestored && ((restoredThumb && initialBox?.hasPhoto) || hasRestoredViews)
     );
-    const hasInitialValid = Boolean(nextPhoto && initialBox?.hasPhoto);
-    onPhotoPresentChange?.(Boolean(nextPhoto));
-    onBoxValidationChange?.(hasInitialValid, false);
+    onPhotoPresentChange?.(Boolean(restoredThumb || hasRestoredViews));
+    onBoxValidationChange?.(hasInitialValid, hasInvalidRestored);
     emitPipelineState({
-      targetBoxId: initialBox?.id ?? null,
-      hasActiveViews: false,
+      targetBoxId: incomingId,
+      hasActiveViews: hasRestoredViews,
       valid: hasInitialValid,
-      rejected: false,
+      rejected: hasInvalidRestored,
       pendingConfirm: false,
       isDemo: false,
-      reconstruction: null,
+      reconstruction: restoredRec,
     });
     setStampInput('');
     setErrorMsg(null);
-  }, [initialBox, initialPhotoUrl]);
+  }, [initialBox?.id, initialCaptureSet, initialPhotoUrl]);
 
   useEffect(() => {
     if (!initialBox && Object.keys(boxViewsRef.current).length === 0) {
@@ -421,6 +516,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const handleConfirmSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBoxAnalyzing) {
+      setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
+      return;
+    }
     if (hasRejectedBoxView) {
       setErrorMsg('Replace or remove the rejected box view photo before saving.');
       return;
@@ -492,47 +591,36 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       ...(resolvedLineage ? { measurementLineage: resolvedLineage } : {}),
     };
 
-    const nextVer = resolvedLineage?.measurementResultVersion ?? null;
-    setConfirmedBoxResultVersion(nextVer);
-    setErrorMsg(null);
-    onSaveBoxWithPhoto(box, activeThumbUrl);
+    const nextCaptureSet: PersistedBoxCaptureSet | null = hasActivePhotos
+      ? {
+          boxId,
+          refSpec: boxRefSpec,
+          views: boxViews,
+          reconstruction: boxReconstruction,
+          updatedAt: new Date().toISOString(),
+        }
+      : null;
 
-    if (!initialBox) {
-      boxViewsRef.current = {};
-      boxReconstructionRef.current = null;
-      setBoxViews({});
-      setBoxReconstruction(null);
-      setSavedPhotoUrl(null);
-      setName('');
-      nameRef.current = '';
-      setLength('');
-      setWidth('');
-      setHeight('');
-      setAvailableQty('');
-      setStampInput('');
-      setConfirmedBoxResultVersion(null);
-      onPhotoPresentChange?.(false);
-      onBoxValidationChange?.(false, false);
-      emitPipelineState({
-        targetBoxId: null,
-        hasActiveViews: false,
-        valid: false,
-        rejected: false,
-        pendingConfirm: false,
-        isDemo: false,
-        reconstruction: null,
-      });
-    } else {
-      emitPipelineState({
-        targetBoxId: boxId,
-        hasActiveViews: hasActivePhotos,
-        valid: true,
-        rejected: false,
-        pendingConfirm: false,
-        isDemo: false,
-        reconstruction: boxReconstruction,
-      });
+    const nextVer = resolvedLineage?.measurementResultVersion ?? null;
+    savedJustNowBoxIdRef.current = boxId;
+    prevInitialBoxIdRef.current = boxId;
+    confirmedBoxResultVersionRef.current = nextVer;
+    if (activeThumbUrl) {
+      setSavedPhotoUrl(activeThumbUrl);
     }
+    setErrorMsg(null);
+    setJustSavedBox(true);
+    onBoxValidationChange?.(Boolean(activeThumbUrl), false);
+    emitPipelineState({
+      targetBoxId: boxId,
+      hasActiveViews: hasActivePhotos,
+      valid: true,
+      rejected: false,
+      pendingConfirm: false,
+      isDemo: false,
+      reconstruction: boxReconstruction,
+    });
+    onSaveBoxWithPhoto(box, activeThumbUrl, nextCaptureSet);
   };
 
   const missingLength = !length || parseFloat(length) <= 0;
@@ -558,6 +646,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     boxReconstruction.status === 'insufficient-data' &&
     !boxReconstruction.partialDimensionsCm;
   const submitBlocked =
+    isBoxAnalyzing ||
     hasRejectedBoxView ||
     isBrokenMultiView ||
     missingLength ||
@@ -639,7 +728,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             type="text"
             maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              nameRef.current = val;
+              setName(val);
+              setJustSavedBox(false);
+            }}
             placeholder="e.g., Medium Brown Box"
             className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
           />
@@ -668,7 +762,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="L"
                 aria-label="Box length"
                 value={length}
-                onChange={(e) => setLength(e.target.value)}
+                onChange={(e) => {
+                  setLength(e.target.value);
+                  setJustSavedBox(false);
+                }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   boxReconstruction && missingLength
                     ? 'border-[var(--amber-border)]'
@@ -687,7 +784,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="W"
                 aria-label="Box width"
                 value={width}
-                onChange={(e) => setWidth(e.target.value)}
+                onChange={(e) => {
+                  setWidth(e.target.value);
+                  setJustSavedBox(false);
+                }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   boxReconstruction && missingWidth
                     ? 'border-[var(--amber-border)]'
@@ -706,7 +806,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="H"
                 aria-label="Box height"
                 value={height}
-                onChange={(e) => setHeight(e.target.value)}
+                onChange={(e) => {
+                  setHeight(e.target.value);
+                  setJustSavedBox(false);
+                }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   boxReconstruction && missingHeight
                     ? 'border-[var(--amber-border)]'
@@ -813,8 +916,21 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3 py-2 text-xs text-[var(--rose-text)]">
+        <div role="alert" className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3 py-2 text-xs text-[var(--rose-text)]">
           {errorMsg}
+        </div>
+      )}
+
+      {storageError && (
+        <div role="alert" className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--amber-text)]">
+          {storageError}
+        </div>
+      )}
+
+      {justSavedBox && effectiveTargetBoxId && !errorMsg && (
+        <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)]/55 px-3 py-1.5 text-xs text-[var(--brand-text)] flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>Box photo and dimensions saved cleanly to Available Boxes.</span>
         </div>
       )}
 
@@ -824,20 +940,32 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           disabled={submitBlocked}
           className="flex-1 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
-          {effectiveTargetBoxId ? 'Save Box Changes' : 'Confirm & Save Box'}
+          {isBoxAnalyzing
+            ? 'Analyzing Photo…'
+            : effectiveTargetBoxId
+              ? 'Save Box Changes'
+              : 'Confirm & Save Box'}
         </button>
-        {!initialBox && activeTargetBoxId && onStartNewBox && (
+        {effectiveTargetBoxId && onStartNewBox && (
           <button
             type="button"
             onClick={() => {
+              prevInitialBoxIdRef.current = null;
+              savedJustNowBoxIdRef.current = null;
+              boxViewsRef.current = {};
+              boxReconstructionRef.current = null;
+              confirmedBoxResultVersionRef.current = null;
+              nameRef.current = '';
               setBoxViews({});
               setBoxReconstruction(null);
               setName('');
               setLength('');
               setWidth('');
               setHeight('');
+              setAvailableQty('');
               setSavedPhotoUrl(null);
-              setConfirmedBoxResultVersion(null);
+              setJustSavedBox(false);
+              setErrorMsg(null);
               onStartNewBox();
             }}
             className="inline-flex items-center gap-1 px-3 py-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--brand-text)] cursor-pointer"
