@@ -29,6 +29,7 @@ interface MultiViewCaptureGridProps {
   onReplaceAllViews?: (nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>) => void;
   onRemoveView: (viewId: CaptureViewId) => void;
   reconstruction: MultiViewReconstructionResult | null;
+  onProcessingChange?: (isProcessing: boolean) => void;
 }
 
 interface DemoExampleSpec {
@@ -131,6 +132,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   onReplaceAllViews,
   onRemoveView,
   reconstruction,
+  onProcessingChange,
 }) => {
   const inputRefs = useRef<Record<CaptureViewId, HTMLInputElement | null>>({
     front: null,
@@ -144,6 +146,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   const [slotError, setSlotError] = useState<string | null>(null);
 
   const demoExamples = targetKind === 'box' ? BOX_DEMO_EXAMPLES : PRODUCT_DEMO_EXAMPLES;
+  const isProcessing = Boolean(loadingSlot || loadingDemoId);
+
+  useEffect(() => {
+    onProcessingChange?.(isProcessing);
+  }, [isProcessing, onProcessingChange]);
 
   useEffect(() => {
     const presentViews = Object.values(views).filter(Boolean);

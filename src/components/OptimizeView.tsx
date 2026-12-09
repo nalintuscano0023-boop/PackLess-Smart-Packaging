@@ -181,6 +181,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     useState<MultiViewReconstructionResult | null>(null);
   const [productPhotoValid, setProductPhotoValid] = useState(false);
   const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
+  const [isProductAnalyzing, setIsProductAnalyzing] = useState(false);
   const [boxUploadValid, setBoxUploadValid] = useState(false);
   const [boxUploadRejected, setBoxUploadRejected] = useState(false);
   const [activeMeasuredBoxId, setActiveMeasuredBoxId] = useState<string | null>(null);
@@ -208,6 +209,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     repeatBatch: BatchOptimizationResult | null;
   } | null>(null);
   const calcTimerRef = useRef<number | null>(null);
+  const isCalculatingRef = useRef(false);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
   const boxUploadSectionRef = useRef<HTMLElement | null>(null);
 
@@ -439,37 +441,23 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const productLineageBroken =
     product.measurementLineage?.processingStatus === 'failed' ||
     product.measurementLineage?.processingStatus === 'invalidated';
-  const hasValidatedProductPhoto =
-    !isProductPhotoRejected &&
-    !productLineageBroken &&
-    (hasActiveProductViews
-      ? productPhotoValid && Boolean(productReconstruction?.dimensionsCm)
-      : productPhotoValid ||
-        Boolean(
-          isSavedProductActive &&
-            product.hasPhoto &&
-            (boxPhotos[selectedProductId] ?? product.photoAssetPath)
-        ));
-  const hasValidatedBoxPhoto =
-    !boxUploadRejected &&
-    !boxPipelineState.pendingConfirm &&
-    (boxPipelineState.hasActiveViews
-      ? boxPipelineState.valid && Boolean(boxPipelineState.reconstruction?.dimensionsCm)
-      : boxUploadValid ||
-        activeBoxes.some(
-          (b) =>
-            Boolean(b.hasPhoto && (boxPhotos[b.id] ?? b.photoAssetPath)) &&
-            b.measurementLineage?.processingStatus !== 'failed' &&
-            b.measurementLineage?.processingStatus !== 'invalidated'
-        ));
 
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
+  const isAnalyzingPhotos = isProductAnalyzing || Boolean(boxPipelineState.isAnalyzing);
+  const isPhotoGateBlocked =
+    isProductPhotoRejected ||
+    productLineageBroken ||
+    (hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm)) ||
+    hasEstimatedDims ||
+    boxUploadRejected ||
+    boxPipelineState.pendingConfirm ||
+    (boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm));
+
   const canOptimize =
-    hasValidatedProductPhoto &&
-    hasValidatedBoxPhoto &&
+    !isAnalyzingPhotos &&
+    !isPhotoGateBlocked &&
     liveValidationErrors.length === 0 &&
-    activeBoxes.length > 0 &&
-    !hasEstimatedDims;
+    activeBoxes.length > 0;
 
   const currentInputSignature = useMemo(() => {
     const boxSig = activeBoxes
@@ -555,6 +543,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const updateField = <K extends keyof ProductSpec>(key: K, value: ProductSpec[K]) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
+    setSubmitError(null);
     if (key === 'length' || key === 'width' || key === 'height' || key === 'dimensionUnit') {
       setHasEstimatedDims(false);
     }
@@ -612,20 +601,34 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   };
 
   const handleOneClickOptimize = () => {
-    if (isCalculating) return;
-    if (!hasValidatedProductPhoto) {
+    if (isCalculating || isCalculatingRef.current) return;
+    if (isAnalyzingPhotos) {
+      setSubmitError('Photo calibration is still analyzing. Wait a moment before optimizing.');
+      return;
+    }
+    if (
+      isProductPhotoRejected ||
+      productLineageBroken ||
+      (hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm))
+    ) {
       setSubmitError(
         isProductPhotoRejected && productPhotoError
           ? productPhotoError
-          : 'Upload a valid product photo before optimizing.'
+          : 'Complete or replace invalid product photos above before optimizing.'
       );
       return;
     }
-    if (!hasValidatedBoxPhoto) {
+    if (
+      boxUploadRejected ||
+      boxPipelineState.pendingConfirm ||
+      (boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm))
+    ) {
       setSubmitError(
         boxUploadRejected
           ? 'Replace or remove the rejected box upload image before optimizing.'
-          : 'Upload a valid cardboard box photo before optimizing.'
+          : boxPipelineState.pendingConfirm
+            ? 'Box images updated — click "Save Box Changes" in Step 2 before optimizing.'
+            : 'Complete or fix box photo calibration in Step 2 before optimizing.'
       );
       return;
     }
@@ -634,47 +637,82 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       return;
     }
 
-    const workflowCheck = evaluatePackagingWorkflow(
-      product,
-      activeBoxes,
-      boxes,
-      settings,
-      baselineBoxId || null,
-      orderQty
-    );
+    const latestProduct = productRef.current;
+    const productErrors = validateProduct(latestProduct);
+    if (productErrors.length > 0) {
+      setSubmitError(productErrors[0]);
+      return;
+    }
 
-    if (!workflowCheck.ready) {
-      setSubmitError(workflowCheck.errorMessage ?? 'Please fix product or box inputs.');
-      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (activeBoxes.length === 0) {
+      setSubmitError(
+        boxUploadValid
+          ? 'Click "Confirm & Save Box" in Step 2 to add your measured box to Available Boxes before optimizing.'
+          : boxes.length === 0
+            ? 'Box dimensions are missing. Add or confirm a box in Step 2 before optimizing.'
+            : 'Select at least one available box in Step 2 before optimizing.'
+      );
+      return;
+    }
+
+    let workflowCheck: ReturnType<typeof evaluatePackagingWorkflow>;
+    let computedBatch: BatchOptimizationResult | null = null;
+    try {
+      workflowCheck = evaluatePackagingWorkflow(
+        latestProduct,
+        activeBoxes,
+        boxes,
+        settings,
+        baselineBoxId || null,
+        orderQty
+      );
+
+      if (!workflowCheck.ready) {
+        setSubmitError(workflowCheck.errorMessage ?? 'Please fix product or box inputs.');
+        resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
+      const safeQty = Math.max(1, orderQty);
+      computedBatch = computeBatchSummary(workflowCheck.optimization, safeQty);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Unable to run packaging optimization. Check your inputs.'
+      );
+      isCalculatingRef.current = false;
+      setIsCalculating(false);
       return;
     }
 
     setSubmitError(null);
     setJustSavedOpt(false);
+    isCalculatingRef.current = true;
     setIsCalculating(true);
-
-    const safeQty = Math.max(1, orderQty);
-    const computedBatch = computeBatchSummary(workflowCheck.optimization, safeQty);
 
     if (calcTimerRef.current !== null) {
       window.clearTimeout(calcTimerRef.current);
     }
 
     calcTimerRef.current = window.setTimeout(() => {
-      setSubmittedRun((prev) => ({
-        runId: (prev?.runId ?? 0) + 1,
-        signature: currentInputSignature,
-        result: workflowCheck.optimization,
-        repeatBatch: computedBatch,
-      }));
-      setIsCalculating(false);
-      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      calcTimerRef.current = null;
+      try {
+        setSubmittedRun((prev) => ({
+          runId: (prev?.runId ?? 0) + 1,
+          signature: currentInputSignature,
+          result: workflowCheck.optimization,
+          repeatBatch: computedBatch,
+        }));
+        resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } finally {
+        isCalculatingRef.current = false;
+        setIsCalculating(false);
+        calcTimerRef.current = null;
+      }
     }, 180);
   };
 
   const toggleAvailableBox = (id: string) => {
     setJustSavedOpt(false);
+    setSubmitError(null);
     setSelectedBoxIds((prev) => ({
       ...prev,
       [id]: prev[id] === false ? true : false,
@@ -838,7 +876,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </button>
               </div>
 
-      <MultiViewCaptureGrid
+              <MultiViewCaptureGrid
                 targetKind="product"
                 refSpec={productRefSpec}
                 onChangeRefSpec={handleChangeProductRefSpec}
@@ -847,6 +885,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 onReplaceAllViews={handleReplaceAllProductViews}
                 onRemoveView={handleRemoveProductView}
                 reconstruction={productReconstruction}
+                onProcessingChange={setIsProductAnalyzing}
               />
 
               {sortedSavedProducts.length > 0 && (
@@ -1177,6 +1216,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   onSaveBoxWithPhoto={(newBox, photoUrl) => {
                     onSaveBox(newBox, photoUrl);
                     setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+                    setSubmitError(null);
                     if (!editingQuickBox) {
                       setActiveMeasuredBoxId(newBox.id);
                     }
@@ -1291,13 +1331,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               <button
                 type="button"
                 onClick={handleOneClickOptimize}
-                disabled={isCalculating || !canOptimize}
+                disabled={isCalculating || isAnalyzingPhotos || isPhotoGateBlocked}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 {isCalculating ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
                     Finding Best Box...
+                  </>
+                ) : isAnalyzingPhotos ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    Analyzing Photos...
                   </>
                 ) : (
                   <>
@@ -1315,23 +1360,25 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
                     {submitError ??
-                      (isProductPhotoRejected && productPhotoError
-                        ? productPhotoError
-                        : !hasValidatedProductPhoto
-                          ? 'Upload a valid product photo above before optimizing.'
-                          : boxUploadRejected
-                            ? 'Replace or remove the rejected box upload image before optimizing.'
-                            : boxPipelineState.pendingConfirm
-                              ? 'Box images updated — click "Save Box Changes" above before optimizing.'
-                              : !hasValidatedBoxPhoto
-                                ? 'Upload a valid cardboard box photo above before optimizing.'
-                                : hasEstimatedDims
-                                  ? 'Confirm estimated product dimensions above before optimizing.'
-                                  : activeBoxes.length === 0
-                                    ? boxUploadValid
-                                      ? 'Click "Confirm & Save Box" above to add your box to optimization.'
-                                      : 'No boxes added yet. Add your available shipping boxes to begin.'
-                                    : liveValidationErrors[0])}
+                      (isAnalyzingPhotos
+                        ? 'Photo calibration is still analyzing. Wait a moment before optimizing.'
+                        : isProductPhotoRejected && productPhotoError
+                          ? productPhotoError
+                          : hasActiveProductViews && (!productPhotoValid || !productReconstruction?.dimensionsCm)
+                            ? 'Complete calibrated Front, Side, and Top product views or clear photos to enter dimensions manually.'
+                            : boxUploadRejected
+                              ? 'Replace or remove the rejected box upload image before optimizing.'
+                              : boxPipelineState.pendingConfirm
+                                ? 'Box images updated — click "Save Box Changes" above before optimizing.'
+                                : boxPipelineState.hasActiveViews && (!boxPipelineState.valid || !boxPipelineState.reconstruction?.dimensionsCm)
+                                  ? 'Complete calibrated Front, Side, and open Top box views or click "Confirm & Save Box".'
+                                  : hasEstimatedDims
+                                    ? 'Confirm estimated product dimensions above before optimizing.'
+                                    : activeBoxes.length === 0
+                                      ? boxUploadValid
+                                        ? 'Click "Confirm & Save Box" above to add your box to optimization.'
+                                        : 'No boxes added yet. Add and save your available shipping boxes in Step 2.'
+                                      : liveValidationErrors[0])}
                   </span>
                 </div>
               )}

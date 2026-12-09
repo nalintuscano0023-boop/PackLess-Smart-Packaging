@@ -32,6 +32,7 @@ export interface BoxPipelineStatus {
   rejected: boolean;
   pendingConfirm: boolean;
   isDemo: boolean;
+  isAnalyzing?: boolean;
   reconstruction: MultiViewReconstructionResult | null;
 }
 
@@ -97,6 +98,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const [confirmedBoxResultVersion, setConfirmedBoxResultVersion] = useState<string | null>(null);
   const [stampInput, setStampInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isBoxAnalyzing, setIsBoxAnalyzing] = useState(false);
 
   const boxViewsRef = useRef(boxViews);
   boxViewsRef.current = boxViews;
@@ -110,6 +112,28 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   wallStrengthExplicitRef.current = wallStrengthExplicit;
   const nameRef = useRef(name);
   nameRef.current = name;
+  const latestPipelineRef = useRef<BoxPipelineStatus>({
+    targetBoxId: initialBox?.id ?? activeTargetBoxId ?? null,
+    hasActiveViews: false,
+    valid: false,
+    rejected: false,
+    pendingConfirm: false,
+    isDemo: false,
+    isAnalyzing: false,
+    reconstruction: null,
+  });
+
+  const emitPipelineState = (next: BoxPipelineStatus) => {
+    const merged: BoxPipelineStatus = { ...next, isAnalyzing: isBoxAnalyzing };
+    latestPipelineRef.current = merged;
+    onPipelineStateChange?.(merged);
+  };
+
+  useEffect(() => {
+    const next = { ...latestPipelineRef.current, isAnalyzing: isBoxAnalyzing };
+    latestPipelineRef.current = next;
+    onPipelineStateChange?.(next);
+  }, [isBoxAnalyzing]);
 
   const effectiveTargetBoxId = initialBox?.id ?? activeTargetBoxId ?? null;
 
@@ -167,7 +191,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         }
       }
       onBoxValidationChange?.(baseValid, false);
-      onPipelineStateChange?.({
+      emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: false,
         valid: baseValid,
@@ -197,7 +221,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       const nextResVer = reconstruction.lineage?.measurementResultVersion ?? null;
       const needsConfirm = nextResVer !== confirmedBoxResultVersion;
       onBoxValidationChange?.(true, false);
-      onPipelineStateChange?.({
+      emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
         valid: true,
@@ -212,7 +236,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       setWidth('');
       setHeight('');
       onBoxValidationChange?.(false, rejected);
-      onPipelineStateChange?.({
+      emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
         valid: false,
@@ -256,7 +280,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const hasInitialValid = Boolean(nextPhoto && initialBox?.hasPhoto);
     onPhotoPresentChange?.(Boolean(nextPhoto));
     onBoxValidationChange?.(hasInitialValid, false);
-    onPipelineStateChange?.({
+    emitPipelineState({
       targetBoxId: initialBox?.id ?? null,
       hasActiveViews: false,
       valid: hasInitialValid,
@@ -440,7 +464,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const nextVer = resolvedLineage?.measurementResultVersion ?? null;
     setConfirmedBoxResultVersion(nextVer);
     setErrorMsg(null);
-    onPipelineStateChange?.({
+    emitPipelineState({
       targetBoxId: boxId,
       hasActiveViews: Object.keys(boxViews).length > 0,
       valid: true,
@@ -510,6 +534,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         onReplaceAllViews={handleReplaceAllBoxViews}
         onRemoveView={handleRemoveBoxView}
         reconstruction={boxReconstruction}
+        onProcessingChange={setIsBoxAnalyzing}
       />
 
       <div className="flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center pt-1">
