@@ -8,8 +8,11 @@ import {
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
   inferProductSuggestions,
+  mapPointHomography,
   measureCalibratedDualView,
   parsePrintedBoxText,
+  solveMultiViewReconstruction,
+  solvePlanarHomography,
   validatePhotoFile,
 } from './boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, optimizePackaging } from './optimizer';
@@ -660,5 +663,103 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(uncalibratedGeneric.dimensionStatus).toBe('insufficient-data');
     expect(uncalibratedGeneric.measurementMethod).toBe('insufficient-data');
     expect(uncalibratedGeneric.estimatedDimensions).toBeNull();
+  });
+
+  it('reconstructs calibrated 3-view Product and Internal Box dimensions, enforces open interior & consistency, and solves planar homography', () => {
+    const emptyStamp = parsePrintedBoxText('');
+    const mkView = (
+      viewId: 'front' | 'side' | 'top' | 'angled',
+      wPx: number,
+      hPx: number,
+      pxCm = 10,
+      structureState: 'open' | 'closed' = 'open'
+    ) => ({
+      viewId,
+      valid: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: 'data:image/jpeg;base64,test',
+      foregroundPx: { width: wPx, height: hPx },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: {
+        label: 'Checkerboard (2 cm squares)',
+        pixelsPerCm: pxCm,
+        kind: 'checkerboard' as const,
+      },
+      checkerboardDetected: true,
+      structureState,
+      ocrRawText: '',
+      parsedStamp: emptyStamp,
+    });
+
+    // 1. Missing required views -> Insufficient data
+    const incomplete = solveMultiViewReconstruction(
+      { front: mkView('front', 200, 120, 10) },
+      { targetKind: 'product' }
+    );
+    expect(incomplete.status).toBe('insufficient-data');
+    expect(incomplete.dimensionsCm).toBeNull();
+    expect(incomplete.missingViews).toEqual(['side', 'top']);
+
+    // 2. Calibrated 3-view Product (20 x 15 x 12 cm):
+    // Front = 20x12 cm, Side = 15x12 cm, Top = 20x15 cm -> 0% discrepancy -> Verified!
+    const prodRec = solveMultiViewReconstruction(
+      {
+        front: mkView('front', 200, 120, 10),
+        side: mkView('side', 150, 120, 10),
+        top: mkView('top', 200, 150, 10),
+      },
+      { targetKind: 'product' }
+    );
+    expect(prodRec.status).toBe('verified');
+    expect(prodRec.crossViewDiscrepancyPct).toBe(0);
+    expect(prodRec.dimensionsCm).toEqual({ length: 20, width: 15, height: 12 });
+
+    // 3. Calibrated 3-view Cardboard Box (30 x 20 x 15 cm outer, single-wall 3mm -> 29.4 x 19.4 x 14.4 cm internal)
+    const boxRec = solveMultiViewReconstruction(
+      {
+        front: mkView('front', 300, 150, 10, 'closed'),
+        side: mkView('side', 200, 150, 10, 'closed'),
+        top: mkView('top', 300, 200, 10, 'open'),
+      },
+      { targetKind: 'box', materialType: 'single-wall', establishedWallThicknessMm: 3 }
+    );
+    expect(boxRec.status).toBe('verified');
+    expect(boxRec.wallDeductionMm).toBe(6);
+    expect(boxRec.dimensionsCm).toEqual({ length: 29.4, width: 19.4, height: 14.4 });
+
+    // 4. Severe cross-view mismatch (>30%) -> rejected as Insufficient data
+    const inconsistent = solveMultiViewReconstruction(
+      {
+        front: mkView('front', 200, 120, 10),
+        side: mkView('side', 150, 240, 10), // height doubles cleanly -> 50% conflict
+        top: mkView('top', 200, 150, 10),
+      },
+      { targetKind: 'product' }
+    );
+    expect(inconsistent.status).toBe('insufficient-data');
+    expect(inconsistent.dimensionsCm).toBeNull();
+    expect(inconsistent.crossViewDiscrepancyPct).toBeGreaterThan(30);
+
+    // 5. Planar 4-corner perspective homography maps tilted quad onto exact 8.56 x 5.40 cm card coordinates
+    const H = solvePlanarHomography(
+      [
+        [100, 100],
+        [320, 120],
+        [300, 260],
+        [90, 250],
+      ],
+      [
+        [0, 0],
+        [8.56, 0],
+        [8.56, 5.4],
+        [0, 5.4],
+      ]
+    );
+    expect(H).not.toBeNull();
+    const mappedCorner = mapPointHomography(H!, 320, 120);
+    expect(mappedCorner![0]).toBeCloseTo(8.56, 2);
+    expect(mappedCorner![1]).toBeCloseTo(0, 2);
   });
 });

@@ -1,10 +1,15 @@
 import {
   BoxMeasurementMethod,
   BoxPhotoAnalysisResult,
+  CalibrationReferenceSpec,
+  CalibrationReferenceType,
+  CaptureViewId,
+  CapturedViewAnalysis,
   DimensionSourceStatus,
   DimensionUnit,
   ImageContentValidation,
   MaterialType,
+  MultiViewReconstructionResult,
   ParsedBoxStamp,
   PhotoAnalysisStatus,
   ProductCategoryId,
@@ -273,23 +278,37 @@ export interface VisualCueSummary {
   nonKraftColorRatio: number;
   boxShapeDetected: boolean;
   hasForegroundBounds: boolean;
+  edgeClipped: boolean;
   edgeRatio: number;
   foregroundOccupancy: number;
   darkCavityRatio: number;
   structureState: 'open' | 'closed' | 'unknown';
   shapeAspectRatio: number | null;
   foregroundPx: { width: number; height: number } | null;
-  calibrationDetected: { label: string; pixelsPerCm: number } | null;
+  calibrationDetected: {
+    label: string;
+    pixelsPerCm: number;
+    kind?: CalibrationReferenceType;
+    rect?: { minX: number; minY: number; maxX: number; maxY: number };
+  } | null;
+  checkerboardDetected: boolean;
   aspectHint: string | null;
   imageQualityOk: boolean;
   qualityIssue: string | null;
 }
 
 export const CALIBRATION_REFERENCE_PRESETS = [
-  { id: 'id-card', label: 'ID / Credit Card (8.56 × 5.40 cm)', longCm: 8.56, shortCm: 5.4, aspect: 1.586 },
-  { id: 'a4-sheet', label: 'A4 Paper (29.7 × 21.0 cm)', longCm: 29.7, shortCm: 21.0, aspect: 1.414 },
-  { id: 'us-letter', label: 'US Letter (27.94 × 21.59 cm)', longCm: 27.94, shortCm: 21.59, aspect: 1.294 },
+  { id: 'credit-card' as const, label: 'ID / Credit Card (8.56 × 5.40 cm)', longCm: 8.56, shortCm: 5.4, aspect: 1.586 },
+  { id: 'a4-sheet' as const, label: 'A4 Paper (29.7 × 21.0 cm)', longCm: 29.7, shortCm: 21.0, aspect: 1.414 },
 ] as const;
+
+export const DEFAULT_CALIBRATION_REFERENCES: Record<CalibrationReferenceType, CalibrationReferenceSpec> = {
+  'credit-card': { type: 'credit-card', widthCm: 8.56, heightCm: 5.4, label: 'ID / Credit Card (8.56 × 5.40 cm)' },
+  'a4-sheet': { type: 'a4-sheet', widthCm: 29.7, heightCm: 21.0, label: 'A4 Sheet (29.7 × 21.0 cm)' },
+  checkerboard: { type: 'checkerboard', widthCm: 2.0, heightCm: 2.0, label: 'Calibration Checkerboard (square cm)' },
+  ruler: { type: 'ruler', widthCm: 15.0, heightCm: 3.0, label: 'Ruler / Scale Bar' },
+  custom: { type: 'custom', widthCm: 10.0, heightCm: 5.0, label: 'Custom Reference Marker' },
+};
 
 function getWallThicknessMm(materialHint: MaterialType | null): number {
   return MATERIAL_PRESETS_SAFE_DEFAULTS[materialHint ?? 'single-wall'].wall;
@@ -322,157 +341,105 @@ function analyzeCanvasVisualCues(
   const stepX = Math.max(1, Math.floor(w / sampleW));
   const stepY = Math.max(1, Math.floor(h / sampleH));
 
-  // Estimate background tone from outer border pixels
-  let bgR = 0;
-  let bgG = 0;
-  let bgB = 0;
-  let bgCount = 0;
+  // Estimate dominant background color via quantized perimeter histogram (immune to cropped objects on 1 edge)
+  const bgBuckets = new Map<string, { count: number; r: number; g: number; b: number }>();
   for (let y = 0; y < h; y += stepY) {
     for (let x = 0; x < w; x += stepX) {
-      const isBorder = x < w * 0.08 || x > w * 0.92 || y < h * 0.08 || y > h * 0.92;
+      const isBorder = x < w * 0.06 || x > w * 0.94 || y < h * 0.06 || y > h * 0.94;
       if (!isBorder) continue;
-      const idx = (y * w + x) * 4;
-      bgR += data[idx];
-      bgG += data[idx + 1];
-      bgB += data[idx + 2];
-      bgCount++;
-    }
-  }
-  if (bgCount > 0) {
-    bgR /= bgCount;
-    bgG /= bgCount;
-    bgB /= bgCount;
-  }
-
-  let totalSamples = 0;
-  let lumSum = 0;
-  let minLum = 255;
-  let maxLum = 0;
-  let cardboardPixels = 0;
-  let fgPixels = 0;
-  let fgCardboardPixels = 0;
-  let fgNonKraftPixels = 0;
-  let edgePixels = 0;
-  let upperCenterPixels = 0;
-  let upperCenterDarkPixels = 0;
-  let fgMinX = w;
-  let fgMaxX = 0;
-  let fgMinY = h;
-  let fgMaxY = 0;
-
-  for (let y = 1; y < h - 1; y += stepY) {
-    for (let x = 1; x < w - 1; x += stepX) {
       const idx = (y * w + x) * 4;
       const r = data[idx];
       const g = data[idx + 1];
       const b = data[idx + 2];
-      const lum = (r + g + b) / 3;
-      totalSamples++;
-      lumSum += lum;
-      if (lum < minLum) minLum = lum;
-      if (lum > maxLum) maxLum = lum;
+      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      const entry = bgBuckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+      entry.count++;
+      entry.r += r;
+      entry.g += g;
+      entry.b += b;
+      bgBuckets.set(key, entry);
+    }
+  }
+  let bgR = 240;
+  let bgG = 240;
+  let bgB = 240;
+  let bgCount = 0;
+  for (const bucket of bgBuckets.values()) {
+    if (bucket.count > bgCount) {
+      bgCount = bucket.count;
+      bgR = bucket.r / bucket.count;
+      bgG = bucket.g / bucket.count;
+      bgB = bucket.b / bucket.count;
+    }
+  }
 
-      const kraft = isWarmKraftPixel(r, g, b);
-      if (kraft) cardboardPixels++;
-
-      // Recessed dark cavity cue in upper-center zone (common for open box interiors)
-      if (x > w * 0.28 && x < w * 0.72 && y > h * 0.18 && y < h * 0.56) {
-        upperCenterPixels++;
-        if (lum < 78) upperCenterDarkPixels++;
-      }
-
-      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-      const rightIdx = (y * w + (x + 1)) * 4;
-      const downIdx = ((y + 1) * w + x) * 4;
-      const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
-      const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
-      const hasEdge = Math.abs(lum - lumR) + Math.abs(lum - lumD) > 32;
-
-      if (hasEdge) edgePixels++;
-      const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
-      if (hasEdge || bgDiff > 68) {
-        if (x < fgMinX) fgMinX = x;
-        if (x > fgMaxX) fgMaxX = x;
-        if (y < fgMinY) fgMinY = y;
-        if (y > fgMaxY) fgMaxY = y;
-      }
-
-      if (bgDiff > 64 || (inInterior && kraft)) {
-        fgPixels++;
-        if (kraft) {
-          fgCardboardPixels++;
-        } else {
-          const maxC = Math.max(r, g, b);
-          const minC = Math.min(r, g, b);
-          const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
-          const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
-          if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
-            fgNonKraftPixels++;
+  // Step 1: Detect calibration markers (checkerboard or contrasting white card) BEFORE subject segmentation
+  let checkerboardInfo: {
+    squarePx: number;
+    rect: { minX: number; minY: number; maxX: number; maxY: number };
+  } | null = null;
+  {
+    const bestRuns: Array<{ row: number; startX: number; endX: number; avgPitch: number }> = [];
+    for (let y = 4; y < h - 4; y += 2) {
+      let state: -1 | 0 | 1 = 0;
+      let segStart = 0;
+      const flips: Array<{ x: number; len: number }> = [];
+      for (let x = 2; x < w - 2; x++) {
+        const idx = (y * w + x) * 4;
+        const lum = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+        const chroma =
+          Math.max(data[idx], data[idx + 1], data[idx + 2]) -
+          Math.min(data[idx], data[idx + 1], data[idx + 2]);
+        const cur: -1 | 0 | 1 = chroma > 32 ? 0 : lum < 65 ? -1 : lum > 190 ? 1 : 0;
+        if (cur !== state) {
+          if (state !== 0 && cur !== 0 && x - segStart >= 5 && x - segStart <= 48) {
+            flips.push({ x: segStart, len: x - segStart });
+          } else if (cur === 0) {
+            flips.length = 0;
           }
+          state = cur;
+          segStart = x;
+        }
+      }
+      if (flips.length >= 3) {
+        const lens = flips.map((f) => f.len);
+        const avg = lens.reduce((s, v) => s + v, 0) / lens.length;
+        const uniform = lens.every((l) => Math.abs(l - avg) <= avg * 0.35);
+        if (uniform && avg >= 5) {
+          bestRuns.push({
+            row: y,
+            startX: flips[0].x,
+            endX: flips[flips.length - 1].x + flips[flips.length - 1].len,
+            avgPitch: avg,
+          });
         }
       }
     }
-  }
-
-  const meanLum = totalSamples > 0 ? lumSum / totalSamples : 128;
-  const lumSpan = maxLum - minLum;
-  const cardboardRatio = totalSamples > 0 ? cardboardPixels / totalSamples : 0;
-  const edgeRatio = totalSamples > 0 ? edgePixels / totalSamples : 0;
-  const darkCavityRatio =
-    upperCenterPixels > 0 ? upperCenterDarkPixels / upperCenterPixels : 0;
-  const cardboardFgRatio = fgPixels > 0 ? fgCardboardPixels / fgPixels : cardboardRatio;
-  const nonKraftColorRatio = fgPixels > 0 ? fgNonKraftPixels / fgPixels : 0;
-
-  let qualityIssue: string | null = null;
-  if (w < 64 || h < 64) {
-    qualityIssue = 'Photo resolution is too low to inspect object details clearly.';
-  } else if (meanLum < 26) {
-    qualityIssue = 'Photo is too dark—retake in brighter lighting for better inspection.';
-  } else if (meanLum > 246 && edgeRatio < 0.015) {
-    qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 20 || edgeRatio < 0.008) {
-    qualityIssue = 'Subject contrast is too blurry or uniform to detect clear edges.';
-  }
-  const imageQualityOk = qualityIssue === null;
-
-  const cardboardToneDetected = cardboardRatio >= 0.14 || cardboardFgRatio >= 0.28;
-  const hasForegroundBounds = imageQualityOk && fgMaxX > fgMinX && fgMaxY > fgMinY;
-  const boxShapeDetected = edgeRatio >= 0.025 && hasForegroundBounds;
-  const foregroundOccupancy = hasForegroundBounds
-    ? ((fgMaxX - fgMinX) * (fgMaxY - fgMinY)) / Math.max(1, w * h)
-    : 0;
-
-  let shapeAspectRatio: number | null = null;
-  let aspectHint: string | null = null;
-  if (hasForegroundBounds) {
-    const bw = fgMaxX - fgMinX;
-    const bh = fgMaxY - fgMinY;
-    const ratio = Number((bw / Math.max(1, bh)).toFixed(2));
-    if (bw > w * 0.08 && bh > h * 0.08 && ratio >= 0.15 && ratio <= 6) {
-      shapeAspectRatio = ratio;
-      if (ratio > 1.4) {
-        aspectHint = `Wide horizontal silhouette (${ratio}:1 on image plane)`;
-      } else if (ratio < 0.72) {
-        aspectHint = `Tall vertical silhouette (${ratio}:1 on image plane)`;
-      } else {
-        aspectHint = `Balanced silhouette (${ratio}:1 on image plane)`;
-      }
+    if (bestRuns.length >= 4) {
+      const pitchMedian =
+        bestRuns.map((r) => r.avgPitch).sort((a, b) => a - b)[Math.floor(bestRuns.length / 2)];
+      checkerboardInfo = {
+        squarePx: Number(pitchMedian.toFixed(2)),
+        rect: {
+          minX: Math.min(...bestRuns.map((r) => r.startX)),
+          maxX: Math.max(...bestRuns.map((r) => r.endX)),
+          minY: bestRuns[0].row,
+          maxY: bestRuns[bestRuns.length - 1].row,
+        },
+      };
     }
   }
 
-  let structureState: 'open' | 'closed' | 'unknown' = 'unknown';
-  if (cardboardToneDetected || boxShapeDetected) {
-    structureState = darkCavityRatio >= 0.22 ? 'open' : 'closed';
-  }
-
-  const foregroundPx = hasForegroundBounds
-    ? { width: fgMaxX - fgMinX, height: fgMaxY - fgMinY }
-    : null;
-
-  // Detect a white reference card/sheet only when the background itself is non-white
-  let calibrationDetected: { label: string; pixelsPerCm: number } | null = null;
+  let calibrationDetected: VisualCueSummary['calibrationDetected'] = null;
   const bgLum = (bgR + bgG + bgB) / 3;
-  if (hasForegroundBounds && bgLum <= 195 && bgCount > 0) {
+  if (checkerboardInfo) {
+    calibrationDetected = {
+      label: `Calibration Checkerboard (${checkerboardInfo.squarePx} px/sq)`,
+      pixelsPerCm: Number((checkerboardInfo.squarePx / 2.0).toFixed(2)),
+      kind: 'checkerboard',
+      rect: checkerboardInfo.rect,
+    };
+  } else if (bgLum <= 195 && bgCount > 0) {
     let calMinX = w;
     let calMaxX = 0;
     let calMinY = h;
@@ -500,17 +467,174 @@ function analyzeCanvasVisualCues(
     const boxAreaSamples = ((calW / stepX) * (calH / stepY)) || 1;
     const solidity = calPixels / boxAreaSamples;
     const frameFrac = (calW * calH) / Math.max(1, w * h);
-    if (calW >= 24 && calH >= 16 && solidity >= 0.72 && frameFrac >= 0.015 && frameFrac <= 0.35) {
+    if (calW >= 20 && calH >= 14 && solidity >= 0.7 && frameFrac >= 0.01 && frameFrac <= 0.35) {
       const ratio = Math.max(calW, calH) / Math.max(1, Math.min(calW, calH));
       const matchedRef = CALIBRATION_REFERENCE_PRESETS.find(
-        (preset) => Math.abs(preset.aspect - ratio) <= 0.12
+        (preset) => Math.abs(preset.aspect - ratio) <= 0.14
       );
       if (matchedRef) {
         const pxPerCm = Number((Math.max(calW, calH) / matchedRef.longCm).toFixed(2));
-        calibrationDetected = { label: matchedRef.label, pixelsPerCm: pxPerCm };
+        calibrationDetected = {
+          label: matchedRef.label,
+          pixelsPerCm: pxPerCm,
+          kind: matchedRef.id,
+          rect: { minX: calMinX, minY: calMinY, maxX: calMaxX, maxY: calMaxY },
+        };
       }
     }
   }
+
+  // Step 2: Segment subject pixels excluding detected calibration marker bounds
+  const calRect = calibrationDetected?.rect;
+  let totalSamples = 0;
+  let lumSum = 0;
+  let minLum = 255;
+  let maxLum = 0;
+  let cardboardPixels = 0;
+  let fgPixels = 0;
+  let fgCardboardPixels = 0;
+  let fgNonKraftPixels = 0;
+  let edgePixels = 0;
+  let upperCenterPixels = 0;
+  let upperCenterDarkPixels = 0;
+  let subjMinX = w;
+  let subjMaxX = 0;
+  let subjMinY = h;
+  let subjMaxY = 0;
+
+  for (let y = 0; y < h; y += stepY) {
+    for (let x = 0; x < w; x += stepX) {
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = (r + g + b) / 3;
+      totalSamples++;
+      lumSum += lum;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+
+      if (
+        calRect &&
+        x >= calRect.minX - 2 &&
+        x <= calRect.maxX + 2 &&
+        y >= calRect.minY - 2 &&
+        y <= calRect.maxY + 2
+      ) {
+        continue;
+      }
+
+      const kraft = isWarmKraftPixel(r, g, b);
+      if (kraft) cardboardPixels++;
+
+      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+      const rx = Math.min(w - 1, x + stepX);
+      const dy = Math.min(h - 1, y + stepY);
+      const rightIdx = (y * w + rx) * 4;
+      const downIdx = (dy * w + x) * 4;
+      const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
+      const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
+      const hasEdge = Math.max(Math.abs(lum - lumR), Math.abs(lum - lumD)) > 24;
+
+      if (hasEdge) edgePixels++;
+      const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
+      if (bgDiff > 54) {
+        if (x < subjMinX) subjMinX = x;
+        if (x > subjMaxX) subjMaxX = x;
+        if (y < subjMinY) subjMinY = y;
+        if (y > subjMaxY) subjMaxY = y;
+      }
+
+      if (bgDiff > 54 || (inInterior && kraft)) {
+        fgPixels++;
+        if (kraft) {
+          fgCardboardPixels++;
+        } else {
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
+          const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
+          if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
+            fgNonKraftPixels++;
+          }
+        }
+      }
+    }
+  }
+
+  // Open interior dark cavity check inside the subject's segmented bounding box
+  if (subjMaxX > subjMinX + 20 && subjMaxY > subjMinY + 20) {
+    const sw = subjMaxX - subjMinX;
+    const sh = subjMaxY - subjMinY;
+    for (let y = subjMinY + Math.round(sh * 0.18); y <= subjMinY + Math.round(sh * 0.72); y += stepY) {
+      for (let x = subjMinX + Math.round(sw * 0.22); x <= subjMinX + Math.round(sw * 0.78); x += stepX) {
+        const idx = (y * w + x) * 4;
+        const lum = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+        upperCenterPixels++;
+        if (lum < 78) upperCenterDarkPixels++;
+      }
+    }
+  }
+
+  const meanLum = totalSamples > 0 ? lumSum / totalSamples : 128;
+  const lumSpan = maxLum - minLum;
+  const cardboardRatio = totalSamples > 0 ? cardboardPixels / totalSamples : 0;
+  const edgeRatio = totalSamples > 0 ? edgePixels / totalSamples : 0;
+  const darkCavityRatio =
+    upperCenterPixels > 0 ? upperCenterDarkPixels / upperCenterPixels : 0;
+  const cardboardFgRatio = fgPixels > 0 ? fgCardboardPixels / fgPixels : cardboardRatio;
+  const nonKraftColorRatio = fgPixels > 0 ? fgNonKraftPixels / fgPixels : 0;
+
+  let qualityIssue: string | null = null;
+  if (w < 64 || h < 64) {
+    qualityIssue = 'Photo resolution is too low to inspect object details clearly.';
+  } else if (meanLum < 26) {
+    qualityIssue = 'Photo is too dark—retake in brighter lighting for better inspection.';
+  } else if (meanLum > 246 && edgeRatio < 0.004) {
+    qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
+  } else if (lumSpan < 20 || (edgeRatio < 0.003 && fgPixels < totalSamples * 0.04)) {
+    qualityIssue = 'Subject contrast is too blurry or uniform to detect clear edges.';
+  }
+  const imageQualityOk = qualityIssue === null;
+
+  const cardboardToneDetected = cardboardRatio >= 0.14 || cardboardFgRatio >= 0.28;
+  const hasForegroundBounds = imageQualityOk && subjMaxX > subjMinX + 4 && subjMaxY > subjMinY + 4;
+  const boxShapeDetected = (edgeRatio >= 0.006 || fgPixels > totalSamples * 0.08) && hasForegroundBounds;
+  const foregroundOccupancy = hasForegroundBounds
+    ? ((subjMaxX - subjMinX) * (subjMaxY - subjMinY)) / Math.max(1, w * h)
+    : 0;
+
+  let shapeAspectRatio: number | null = null;
+  let aspectHint: string | null = null;
+  if (hasForegroundBounds) {
+    const bw = subjMaxX - subjMinX;
+    const bh = subjMaxY - subjMinY;
+    const ratio = Number((bw / Math.max(1, bh)).toFixed(2));
+    if (bw > w * 0.08 && bh > h * 0.08 && ratio >= 0.15 && ratio <= 6) {
+      shapeAspectRatio = ratio;
+      if (ratio > 1.4) {
+        aspectHint = `Wide horizontal silhouette (${ratio}:1 on image plane)`;
+      } else if (ratio < 0.72) {
+        aspectHint = `Tall vertical silhouette (${ratio}:1 on image plane)`;
+      } else {
+        aspectHint = `Balanced silhouette (${ratio}:1 on image plane)`;
+      }
+    }
+  }
+
+  let structureState: 'open' | 'closed' | 'unknown' = 'unknown';
+  if (cardboardToneDetected || boxShapeDetected) {
+    structureState = darkCavityRatio >= 0.22 ? 'open' : 'closed';
+  }
+
+  const foregroundPx = hasForegroundBounds
+    ? { width: subjMaxX - subjMinX, height: subjMaxY - subjMinY }
+    : null;
+
+  const edgeClipped = Boolean(
+    foregroundPx &&
+      (subjMinX <= stepX || subjMaxX >= w - 1 - stepX || subjMinY <= stepY || subjMaxY >= h - 1 - stepY)
+  );
 
   return {
     cardboardToneDetected,
@@ -518,6 +642,7 @@ function analyzeCanvasVisualCues(
     nonKraftColorRatio,
     boxShapeDetected,
     hasForegroundBounds,
+    edgeClipped,
     edgeRatio,
     foregroundOccupancy,
     darkCavityRatio,
@@ -525,6 +650,7 @@ function analyzeCanvasVisualCues(
     shapeAspectRatio,
     foregroundPx,
     calibrationDetected,
+    checkerboardDetected: checkerboardInfo !== null,
     aspectHint,
     imageQualityOk,
     qualityIssue,
@@ -580,7 +706,7 @@ export function classifyProductImageContent(
     };
   }
 
-  if (!cues.hasForegroundBounds || cues.edgeRatio < 0.012 || cues.foregroundOccupancy < 0.04) {
+  if (!cues.hasForegroundBounds || cues.edgeRatio < 0.0025 || cues.foregroundOccupancy < 0.04) {
     return {
       valid: false,
       reason: 'unrelated',
@@ -1697,5 +1823,393 @@ export async function analyzeProductPhoto(
     imageValidation,
     previewDataUrl,
     ocrRawText,
+  };
+}
+
+/**
+ * Solves a 3x3 planar projective homography matrix H mapping 4 src pixels to 4 dst world cm coordinates
+ * via 8x8 Gaussian elimination with partial pivoting for planar perspective correction.
+ */
+export function solvePlanarHomography(
+  srcPts: Array<[number, number]>,
+  dstPts: Array<[number, number]>
+): number[] | null {
+  if (srcPts.length !== 4 || dstPts.length !== 4) return null;
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = srcPts[i];
+    const [u, v] = dstPts[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+    b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+    b.push(v);
+  }
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row++) {
+      if (Math.abs(A[row][col]) > Math.abs(A[pivot][col])) pivot = row;
+    }
+    if (Math.abs(A[pivot][col]) < 1e-9) return null;
+    [A[col], A[pivot]] = [A[pivot], A[col]];
+    [b[col], b[pivot]] = [b[pivot], b[col]];
+    const diag = A[col][col];
+    for (let j = col; j < n; j++) A[col][j] /= diag;
+    b[col] /= diag;
+    for (let row = 0; row < n; row++) {
+      if (row === col) continue;
+      const factor = A[row][col];
+      for (let j = col; j < n; j++) A[row][j] -= factor * A[col][j];
+      b[row] -= factor * b[col];
+    }
+  }
+  return [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1];
+}
+
+export function mapPointHomography(
+  H: number[],
+  x: number,
+  y: number
+): [number, number] | null {
+  if (H.length !== 9) return null;
+  const w = H[6] * x + H[7] * y + H[8];
+  if (Math.abs(w) < 1e-9) return null;
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+}
+
+/**
+ * Validates and extracts calibrated geometric cues for a single capture slot (front, side, top, or angled)
+ * in either Product or Cardboard Box capture workflows.
+ */
+export async function analyzeCaptureView(
+  file: File,
+  viewId: CaptureViewId,
+  targetKind: 'product' | 'box',
+  refSpec: CalibrationReferenceSpec
+): Promise<CapturedViewAnalysis> {
+  const validation = validatePhotoFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error ?? 'Invalid photo file.');
+  }
+  const headerBuf = await file.slice(0, 16).arrayBuffer();
+  if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
+    throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
+  }
+  const img = await decodeImageFile(file);
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (srcW < 10 || srcH < 10) {
+    throw new Error('Photo resolution is too small for calibration.');
+  }
+
+  const maxEdge = 640;
+  const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    throw new Error('Canvas image processing is unavailable in this browser.');
+  }
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const previewDataUrl = encodeCompressedPhoto(canvas);
+  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
+
+  let ocrRawText = '';
+  const TextDetectorCtor = getTextDetectorConstructor();
+  if (TextDetectorCtor) {
+    try {
+      const detector = new TextDetectorCtor();
+      const blocks = await detector.detect(canvas);
+      ocrRawText = blocks
+        .map((b) => sanitizeText(b.rawValue ?? '', 120))
+        .filter(Boolean)
+        .join(' ');
+    } catch {
+      ocrRawText = '';
+    }
+  }
+
+  const parsedStamp = parsePrintedBoxText(ocrRawText);
+  const catValidation =
+    targetKind === 'product'
+      ? classifyProductImageContent(cues, ocrRawText)
+      : classifyBoxImageContent(cues, ocrRawText);
+
+  if (!catValidation.valid) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: catValidation.reason,
+      errorMessage: catValidation.message,
+      previewDataUrl,
+      foregroundPx: null,
+      edgeClipped: cues.edgeClipped,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  if (cues.edgeClipped) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'cropped',
+      errorMessage:
+        'Object touches the frame border and appears cropped. Retake with clear margin around the full subject.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: true,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  // Reconcile calibration marker with user-configured reference dimensions
+  let calibrated: CapturedViewAnalysis['calibrationDetected'] = cues.calibrationDetected
+    ? {
+        label: cues.calibrationDetected.label,
+        pixelsPerCm: cues.calibrationDetected.pixelsPerCm,
+        kind: cues.calibrationDetected.kind ?? 'custom',
+      }
+    : null;
+
+  if (calibrated && calibrated.kind === 'checkerboard' && refSpec.type === 'checkerboard' && refSpec.widthCm > 0) {
+    // Re-scale pixel pitch from default 2.0 cm square assumption to actual user square pitch
+    const rawSquarePx = calibrated.pixelsPerCm * 2.0;
+    calibrated = {
+      label: `Checkerboard (${refSpec.widthCm} cm squares)`,
+      pixelsPerCm: Number((rawSquarePx / refSpec.widthCm).toFixed(2)),
+      kind: 'checkerboard',
+    };
+  } else if (calibrated && calibrated.kind === 'credit-card' && refSpec.type === 'custom' && refSpec.widthCm > 0 && cues.calibrationDetected?.rect) {
+    const r = cues.calibrationDetected.rect;
+    const spanPx = Math.max(r.maxX - r.minX, r.maxY - r.minY);
+    calibrated = {
+      label: `Custom Reference (${refSpec.widthCm} cm)`,
+      pixelsPerCm: Number((spanPx / refSpec.widthCm).toFixed(2)),
+      kind: 'custom',
+    };
+  }
+
+  if (!calibrated) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'missing-reference',
+      errorMessage:
+        'Calibration marker not detected clearly in this photo. Place a checkerboard or crisp white CR80 card / A4 sheet beside the item on a contrasting background.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  // For cardboard box top/interior view, require an open interior cavity unless explicit inside stamp exists
+  if (
+    targetKind === 'box' &&
+    viewId === 'top' &&
+    cues.structureState === 'closed' &&
+    parsedStamp.length === null
+  ) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'closed-interior',
+      errorMessage:
+        'Top/Interior box view appears closed. Open the box flaps to show the interior for internal dimension measurement.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: calibrated,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  const prodMeta =
+    targetKind === 'product'
+      ? inferProductSuggestions(ocrRawText, file.name || '', [], cues.aspectHint, {
+          shapeAspectRatio: cues.shapeAspectRatio,
+          foregroundPx: cues.foregroundPx,
+          imageQualityOk: cues.imageQualityOk,
+        })
+      : null;
+
+  return {
+    viewId,
+    valid: true,
+    rejectedReason: null,
+    errorMessage: null,
+    previewDataUrl,
+    foregroundPx: cues.foregroundPx,
+    edgeClipped: false,
+    imageQualityOk: cues.imageQualityOk,
+    calibrationDetected: calibrated,
+    checkerboardDetected: cues.checkerboardDetected,
+    structureState: cues.structureState,
+    ocrRawText,
+    parsedStamp,
+    ...(prodMeta
+      ? {
+          categoryHint: prodMeta.category,
+          suggestedName: prodMeta.suggestedName,
+          suggestedFragile: prodMeta.suggestedFragile,
+          suggestedKeepUpright: prodMeta.suggestedKeepUpright,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Combines calibrated Front, Side, Top (+ optional Angled) captures, validates cross-view scale consistency,
+ * deducts wall thickness for cardboard boxes when established, and computes 3D Length x Width x Height in cm.
+ */
+export function solveMultiViewReconstruction(
+  views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
+  options: {
+    targetKind: 'product' | 'box';
+    materialType?: MaterialType;
+    establishedWallThicknessMm?: number | null;
+  }
+): MultiViewReconstructionResult {
+  const isBox = options.targetKind === 'box';
+  const required: CaptureViewId[] = ['front', 'side', 'top'];
+  const missingViews = required.filter((id) => !views[id] || !views[id]?.valid);
+
+  if (missingViews.length > 0) {
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      missingViews,
+      summaryMessage: `Waiting for calibrated views: ${missingViews.join(', ')}.`,
+      cautionMessage: isBox
+        ? 'Upload calibrated Front, Side, and open Top/Interior box views with the calibration reference visible.'
+        : 'Upload calibrated Front, Side, and Top product views with the calibration reference visible.',
+    };
+  }
+
+  const front = views.front!;
+  const side = views.side!;
+  const top = views.top!;
+
+  if (
+    !front.foregroundPx ||
+    !side.foregroundPx ||
+    !top.foregroundPx ||
+    !front.calibrationDetected ||
+    !side.calibrationDetected ||
+    !top.calibrationDetected
+  ) {
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      missingViews: [],
+      summaryMessage: 'Insufficient calibration data across one or more views.',
+      cautionMessage: 'Ensure both subject and calibration marker are clear in Front, Side, and Top views.',
+    };
+  }
+
+  const wFront = front.foregroundPx.width / front.calibrationDetected.pixelsPerCm;
+  const hFront = front.foregroundPx.height / front.calibrationDetected.pixelsPerCm;
+  const dSide = side.foregroundPx.width / side.calibrationDetected.pixelsPerCm;
+  const hSide = side.foregroundPx.height / side.calibrationDetected.pixelsPerCm;
+  const wTop = top.foregroundPx.width / top.calibrationDetected.pixelsPerCm;
+  const dTop = top.foregroundPx.height / top.calibrationDetected.pixelsPerCm;
+
+  const errH = Math.abs(hFront - hSide) / Math.max(0.1, hFront, hSide);
+  const errW = Math.abs(wFront - wTop) / Math.max(0.1, wFront, wTop);
+  const errD = Math.abs(dSide - dTop) / Math.max(0.1, dSide, dTop);
+  const maxErrPct = Math.round(Math.max(errH, errW, errD) * 1000) / 10;
+
+  if (maxErrPct > 30) {
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: maxErrPct,
+      missingViews: ['angled'],
+      summaryMessage: `Cross-view scale mismatch (${maxErrPct}% discrepancy).`,
+      cautionMessage:
+        'Views disagree beyond acceptable tolerance (severe perspective tilt, shifted reference scale, or different objects). Retake orthogonal views with marker flat beside object.',
+    };
+  }
+
+  const avgW = (wFront + wTop) / 2;
+  const avgH = (hFront + hSide) / 2;
+  const avgD = (dSide + dTop) / 2;
+
+  const wallMmPerWall =
+    options.establishedWallThicknessMm ??
+    (front.parsedStamp.materialHint || side.parsedStamp.materialHint || top.parsedStamp.materialHint
+      ? getWallThicknessMm(front.parsedStamp.materialHint ?? side.parsedStamp.materialHint ?? top.parsedStamp.materialHint)
+      : options.materialType
+        ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
+        : null);
+
+  let finalDims = [avgW, avgH, avgD];
+  let wallDeductionMm = 0;
+  let wallUncertain = false;
+
+  if (isBox) {
+    const appliedWallMm = wallMmPerWall ?? MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall;
+    wallDeductionMm = appliedWallMm * 2;
+    const wallCm = wallDeductionMm / 10;
+    finalDims = finalDims.map((v) => Math.max(0.5, v - wallCm));
+    wallUncertain = wallMmPerWall === null;
+  }
+
+  const sorted = finalDims
+    .map((v) => Number(v.toFixed(1)))
+    .sort((a, b) => b - a);
+
+  const hasAngled = Boolean(views.angled?.valid);
+  const status: DimensionSourceStatus =
+    maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
+
+  return {
+    status,
+    dimensionsCm: { length: sorted[0], width: sorted[1], height: sorted[2] },
+    isInternalBox: isBox,
+    wallDeductionMm,
+    crossViewDiscrepancyPct: maxErrPct,
+    missingViews: [],
+    summaryMessage: isBox
+      ? `Reconstructed internal box size: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`
+      : `Reconstructed product size: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`,
+    cautionMessage:
+      status === 'verified'
+        ? 'Multi-view calibrated consistency verified across Front, Side, and Top views. Confirm dimensions before optimizing.'
+        : wallUncertain
+          ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to refine wall thickness.`
+          : `Moderate perspective/scale variance (${maxErrPct}%). Adding the 4th angled view or leveling the camera improves alignment.`,
   };
 }

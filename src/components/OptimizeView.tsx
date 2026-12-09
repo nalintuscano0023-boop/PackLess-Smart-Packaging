@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BookmarkCheck,
   Boxes,
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,7 +11,6 @@ import {
   Edit2,
   FileText,
   FlaskConical,
-  ImagePlus,
   Info,
   Layers,
   Loader2,
@@ -21,11 +19,9 @@ import {
   PackagePlus,
   Printer,
   Recycle,
-  RefreshCw,
   RotateCw,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Undo2,
   XCircle,
@@ -34,12 +30,14 @@ import {
   AllocationRecord,
   BatchOptimizationResult,
   BoxOption,
+  CalibrationReferenceSpec,
+  CaptureViewId,
+  CapturedViewAnalysis,
   DecisionMode,
   DimensionUnit,
   OptimizationObjective,
   OptimizationResult,
   OptimizationSettings,
-  ProductPhotoSuggestion,
   ProductSpec,
   SavedOptimization,
   SavedProduct,
@@ -50,10 +48,8 @@ import {
   CATEGORY_DIMENSION_ESTIMATES,
 } from '../data/presets';
 import {
-  analyzeProductPhoto,
-  analyzeSideDepthPhoto,
-  calibrate2DFromReference,
-  estimateOrthogonalFromReference,
+  DEFAULT_CALIBRATION_REFERENCES,
+  solveMultiViewReconstruction,
 } from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
 import {
@@ -73,6 +69,7 @@ import { BoxComparisonVisual } from './BoxComparisonVisual';
 import { BatchOptimizePanel } from './BatchOptimizePanel';
 import { BoxPhotoUploadCard } from './BoxPhotoUploadCard';
 import { LibraryView } from './LibraryView';
+import { MultiViewCaptureGrid } from './MultiViewCaptureGrid';
 import { WhatIfSimulatorPanel } from './WhatIfSimulatorPanel';
 
 export type OptimizeSubTab = 'single' | 'whatif' | 'batch' | 'library';
@@ -168,25 +165,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 }) => {
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
-  const [isDraggingProductPhoto, setIsDraggingProductPhoto] = useState(false);
   const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
-  const [productPhotoSuggestion, setProductPhotoSuggestion] =
-    useState<ProductPhotoSuggestion | null>(null);
+  const [productRefSpec, setProductRefSpec] = useState<CalibrationReferenceSpec>(
+    DEFAULT_CALIBRATION_REFERENCES['credit-card']
+  );
+  const [productViews, setProductViews] = useState<
+    Partial<Record<CaptureViewId, CapturedViewAnalysis>>
+  >({});
   const [productPhotoValid, setProductPhotoValid] = useState(false);
-  const [productPhotoError, setProductPhotoError] = useState<string | null>(null);
-  const [isAnalyzingProductPhoto, setIsAnalyzingProductPhoto] = useState(false);
   const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
   const [boxUploadValid, setBoxUploadValid] = useState(false);
   const [boxUploadRejected, setBoxUploadRejected] = useState(false);
-  const [refAxis, setRefAxis] = useState<'width' | 'height'>('height');
-  const [refKnownVal, setRefKnownVal] = useState('');
-  const [activeProdPxCm, setActiveProdPxCm] = useState<number | null>(null);
-  const [isAnalyzingSideProduct, setIsAnalyzingSideProduct] = useState(false);
-  const productFileRef = useRef<HTMLInputElement | null>(null);
-  const productCameraRef = useRef<HTMLInputElement | null>(null);
-  const productSideFileRef = useRef<HTMLInputElement | null>(null);
 
   const getBoxThumb = (box: BoxOption): string | undefined =>
     boxPhotos[box.id] ?? box.photoAssetPath;
@@ -237,133 +228,85 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     selectedProductId && savedProducts.some((p) => p.id === selectedProductId)
   );
 
-  const activeProductPhoto = productPhotoUrl ?? product.photoAssetPath ?? null;
+  const productReconstruction = useMemo(
+    () =>
+      Object.keys(productViews).length > 0
+        ? solveMultiViewReconstruction(productViews, { targetKind: 'product' })
+        : null,
+    [productViews]
+  );
 
-  const handleSelectedProductPhoto = async (file: File | undefined | null) => {
-    if (!file) return;
-    setProductPhotoError(null);
-    setIsAnalyzingProductPhoto(true);
-    try {
-      const suggestion = await analyzeProductPhoto(file, savedProducts);
-      setProductPhotoUrl(suggestion.previewDataUrl);
-      setProductPhotoSuggestion(suggestion);
-      setJustSavedOpt(false);
-      setJustSavedProduct(false);
+  // Automatically trigger 3D reconstruction & populate Product L x W x H when required calibrated views are ready
+  useEffect(() => {
+    const viewList = Object.values(productViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
+    if (viewList.length === 0) return;
 
-      if (!suggestion.imageValidation.valid) {
-        setProductPhotoValid(false);
-        setHasEstimatedDims(false);
-        setProductPhotoError(suggestion.imageValidation.message);
-        if (product.hasPhoto || product.photoAssetPath) {
-          onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
-        }
-        return;
-      }
+    const rejected = viewList.some((v) => !v.valid);
+    const frontPreview =
+      productViews.front?.previewDataUrl ??
+      productViews.top?.previewDataUrl ??
+      productViews.side?.previewDataUrl ??
+      null;
+    setProductPhotoUrl(frontPreview);
 
+    if (productReconstruction?.dimensionsCm && !rejected) {
+      const dims = productReconstruction.dimensionsCm;
+      const metaView = productViews.front ?? productViews.side ?? productViews.top;
       setProductPhotoValid(true);
-      setActiveProdPxCm(suggestion.calibrationDetected?.pixelsPerCm ?? null);
-      const nextName =
-        !product.name.trim() && suggestion.suggestedName
-          ? suggestion.suggestedName
-          : product.name;
-
-      const estDims = suggestion.estimatedDimensions;
-      const partialAxes = suggestion.calibratedPartialAxes;
-      const shouldConfirm = Boolean(estDims || partialAxes) && suggestion.dimensionStatus === 'estimated';
-      setHasEstimatedDims(shouldConfirm);
-
+      setHasEstimatedDims(productReconstruction.status === 'estimated');
       onChangeProduct({
         ...product,
-        name: nextName,
-        category: suggestion.category,
+        name:
+          !product.name.trim() && metaView?.suggestedName
+            ? metaView.suggestedName
+            : product.name || 'Measured Product',
+        category: metaView?.categoryHint ?? product.category ?? 'general',
+        length: dims.length,
+        width: dims.width,
+        height: dims.height,
+        dimensionUnit: 'cm',
         hasPhoto: true,
         photoAssetPath: undefined,
-        ...(estDims
+        ...(metaView && !product.name.trim()
           ? {
-              length: estDims.length,
-              width: estDims.width,
-              height: estDims.height,
-              dimensionUnit: estDims.unit,
-            }
-          : partialAxes
-            ? {
-                length: partialAxes.lengthCm,
-                height: partialAxes.heightCm,
-                dimensionUnit: 'cm',
-              }
-            : {}),
-        ...(!product.name.trim() || suggestion.matchedSavedProduct
-          ? {
-              fragile: suggestion.suggestedFragile,
-              keepUpright: suggestion.suggestedKeepUpright,
+              fragile: Boolean(metaView.suggestedFragile),
+              keepUpright: Boolean(metaView.suggestedKeepUpright),
             }
           : {}),
       });
-    } catch (err) {
+    } else {
       setProductPhotoValid(false);
-      setProductPhotoError(
-        err instanceof Error ? err.message : 'Could not inspect this product photo.'
-      );
-    } finally {
-      setIsAnalyzingProductPhoto(false);
+      setHasEstimatedDims(false);
     }
+  }, [productViews, productReconstruction]);
+
+  const handleUpdateProductView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
+    setJustSavedOpt(false);
+    setJustSavedProduct(false);
+    setProductViews((prev) => ({ ...prev, [viewId]: result }));
   };
 
-  const handleSelectedProductSidePhoto = async (sideFile: File | undefined | null) => {
-    if (!sideFile || !productPhotoSuggestion?.foregroundPx || !activeProdPxCm) return;
-    setProductPhotoError(null);
-    setIsAnalyzingSideProduct(true);
-    try {
-      const sideRes = await analyzeSideDepthPhoto(
-        sideFile,
-        productPhotoSuggestion.foregroundPx,
-        activeProdPxCm
-      );
-      setHasEstimatedDims(false);
-      onChangeProduct({
-        ...product,
-        length: sideRes.dimensionsCm.lengthCm,
-        width: sideRes.dimensionsCm.widthCm,
-        height: sideRes.dimensionsCm.heightCm,
-        dimensionUnit: 'cm',
-      });
-      setProductPhotoSuggestion((prev) =>
-        prev
-          ? {
-              ...prev,
-              dimensionStatus: 'verified',
-              measurementMethod: 'calibrated-dual-view',
-              estimatedDimensions: {
-                length: sideRes.dimensionsCm.lengthCm,
-                width: sideRes.dimensionsCm.widthCm,
-                height: sideRes.dimensionsCm.heightCm,
-                unit: 'cm',
-              },
-              confidenceNote: `Verified 2-view calibrated measurement: ${sideRes.dimensionsCm.lengthCm} × ${sideRes.dimensionsCm.widthCm} × ${sideRes.dimensionsCm.heightCm} cm.`,
-              dimensionsWarning: 'Measured across Front and Side views from your calibrated scale reference. Review & confirm below.',
-            }
-          : prev
-      );
-    } catch (err) {
-      setProductPhotoError(
-        err instanceof Error ? err.message : 'Unable to calculate 3D depth from side photo.'
-      );
-    } finally {
-      setIsAnalyzingSideProduct(false);
-    }
+  const handleRemoveProductView = (viewId: CaptureViewId) => {
+    setProductViews((prev) => {
+      const next = { ...prev };
+      delete next[viewId];
+      if (Object.keys(next).length === 0) {
+        setProductPhotoUrl(null);
+        setProductPhotoValid(false);
+        setHasEstimatedDims(false);
+        if (product.hasPhoto || product.photoAssetPath) {
+          onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
+        }
+      }
+      return next;
+    });
   };
 
   const handleClearProductPhoto = () => {
     setProductPhotoUrl(null);
-    setProductPhotoSuggestion(null);
+    setProductViews({});
     setProductPhotoValid(false);
-    setProductPhotoError(null);
     setHasEstimatedDims(false);
-    setRefKnownVal('');
-    setActiveProdPxCm(null);
-    if (productFileRef.current) productFileRef.current.value = '';
-    if (productCameraRef.current) productCameraRef.current.value = '';
-    if (productSideFileRef.current) productSideFileRef.current.value = '';
     if (product.hasPhoto || product.photoAssetPath) {
       onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
     }
@@ -382,9 +325,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     [boxes, selectedBoxIds]
   );
 
-  const isProductPhotoRejected = Boolean(
-    productPhotoSuggestion && !productPhotoSuggestion.imageValidation.valid
-  );
+  const rejectedProductView = Object.values(productViews).find((v) => v && !v.valid);
+  const isProductPhotoRejected = Boolean(rejectedProductView);
+  const productPhotoError = rejectedProductView?.errorMessage ?? null;
   const hasValidatedProductPhoto =
     !isProductPhotoRejected &&
     (productPhotoValid ||
@@ -503,8 +446,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setJustSavedProduct(false);
     setHasEstimatedDims(false);
     const savedPhoto = boxPhotos[found.id] ?? null;
-    setProductPhotoSuggestion(null);
-    setProductPhotoError(null);
+    setProductViews({});
     setProductPhotoUrl(savedPhoto);
     setProductPhotoValid(Boolean(found.hasPhoto && (savedPhoto ?? found.photoAssetPath)));
     setOrderQty(found.defaultOrderQty || 1);
@@ -750,7 +692,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     Upload Product Photo
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Upload a product or item photo (phone, shoes, bottle, electronics).
+                    Product Photos → Calibration → Product Dimensions
                   </p>
                 </div>
                 <button
@@ -771,295 +713,15 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </button>
               </div>
 
-              <input
-                ref={productFileRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                className="hidden"
-                aria-label="Upload product photo file"
-                onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
+              <MultiViewCaptureGrid
+                targetKind="product"
+                refSpec={productRefSpec}
+                onChangeRefSpec={setProductRefSpec}
+                views={productViews}
+                onUpdateView={handleUpdateProductView}
+                onRemoveView={handleRemoveProductView}
+                reconstruction={productReconstruction}
               />
-              <input
-                ref={productCameraRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                capture="environment"
-                className="hidden"
-                aria-label="Take product photo with camera"
-                onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
-              />
-
-              {!activeProductPhoto ? (
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingProductPhoto(true);
-                  }}
-                  onDragLeave={() => setIsDraggingProductPhoto(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDraggingProductPhoto(false);
-                    handleSelectedProductPhoto(e.dataTransfer.files?.[0]);
-                  }}
-                  className={`rounded-xl border-2 border-dashed p-3.5 text-center transition-colors space-y-2 ${
-                    isDraggingProductPhoto
-                      ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
-                      : 'border-[var(--border-sage)] bg-[var(--bg-sage)]/55'
-                  }`}
-                >
-                  <div className="w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] flex items-center justify-center mx-auto shadow-2xs">
-                    <ImagePlus className="w-4 h-4" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                      Drop product photo here or choose a file
-                    </div>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      Products only (boxes belong below) · Analysed automatically on upload
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      disabled={isAnalyzingProductPhoto}
-                      onClick={() => productFileRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold shadow-xs cursor-pointer"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      {isAnalyzingProductPhoto ? 'Checking photo...' : 'Choose Photo'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isAnalyzingProductPhoto}
-                      onClick={() => productCameraRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] disabled:opacity-50 text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                      Take Photo
-                    </button>
-                  </div>
-                  {productPhotoError && (
-                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)] text-left">
-                      {productPhotoError}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-[var(--border-sage)] bg-[var(--bg-sage)]/45 p-3 space-y-2">
-                  <div className="space-y-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-surface)] p-2.5">
-                    <div className="flex items-start gap-2.5">
-                      <img
-                        src={activeProductPhoto}
-                        alt={product.name || 'Product preview'}
-                        className="w-16 h-14 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface-subtle)]"
-                      />
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">
-                            {product.name || 'Uploaded product'}
-                          </span>
-                          {productPhotoSuggestion && (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                !productPhotoSuggestion.imageValidation.valid
-                                  ? 'bg-[var(--rose-bg)] text-[var(--rose-text)] border border-[var(--rose-border)]'
-                                  : productPhotoSuggestion.dimensionStatus === 'verified'
-                                    ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
-                                    : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
-                              }`}
-                            >
-                              {!productPhotoSuggestion.imageValidation.valid ? (
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                              ) : (
-                                <Sparkles className="w-2.5 h-2.5" />
-                              )}
-                              {!productPhotoSuggestion.imageValidation.valid
-                                ? 'Rejected — Product Photo Required'
-                                : productPhotoSuggestion.dimensionStatus === 'verified'
-                                  ? 'Verified'
-                                  : productPhotoSuggestion.dimensionStatus === 'estimated'
-                                    ? 'Estimated'
-                                    : 'Insufficient data'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                          {productPhotoSuggestion
-                            ? !productPhotoSuggestion.imageValidation.valid
-                              ? 'Upload a photo showing an actual physical product (phone, bottle, shoes, etc.).'
-                              : productPhotoSuggestion.confidenceNote
-                            : 'Product photo attached.'}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => productFileRef.current?.click()}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
-                          >
-                            <RefreshCw className="w-3 h-3" /> Replace
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleClearProductPhoto}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" /> Remove
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {productPhotoSuggestion && productPhotoSuggestion.imageValidation.valid && (
-                      <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-default)] text-[11px]">
-                        <p className="text-[var(--text-secondary)] flex items-start gap-1">
-                          <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
-                          <span>{productPhotoSuggestion.dimensionsWarning}</span>
-                        </p>
-                        {productPhotoSuggestion.shapeAspectRatio && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                            <span className="text-[var(--text-secondary)]">
-                              Known {refAxis}:
-                            </span>
-                            <input
-                              type="number"
-                              min="0.1"
-                              step="any"
-                              value={refKnownVal}
-                              onChange={(e) => setRefKnownVal(e.target.value)}
-                              placeholder={`Value (${product.dimensionUnit})`}
-                              className="w-20 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px]"
-                            />
-                            <select
-                              aria-label="Reference axis"
-                              value={refAxis}
-                              onChange={(e) => setRefAxis(e.target.value as 'width' | 'height')}
-                              className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
-                            >
-                              <option value="height">Height</option>
-                              <option value="width">Width</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const known = parseFloat(refKnownVal);
-                                if (productPhotoSuggestion.foregroundPx) {
-                                  const cal = calibrate2DFromReference(
-                                    known,
-                                    productPhotoSuggestion.foregroundPx.width,
-                                    productPhotoSuggestion.foregroundPx.height,
-                                    refAxis
-                                  );
-                                  if (!cal) return;
-                                  setActiveProdPxCm(cal.pixelsPerCm);
-                                  setHasEstimatedDims(true);
-                                  onChangeProduct({
-                                    ...product,
-                                    length: Math.max(cal.visibleLengthCm, cal.visibleHeightCm),
-                                    height: Math.min(cal.visibleLengthCm, cal.visibleHeightCm),
-                                  });
-                                  return;
-                                }
-                                const other = estimateOrthogonalFromReference(
-                                  known,
-                                  productPhotoSuggestion.shapeAspectRatio!,
-                                  refAxis
-                                );
-                                if (!other) return;
-                                setHasEstimatedDims(true);
-                                onChangeProduct({
-                                  ...product,
-                                  width: refAxis === 'width' ? known : other,
-                                  height: refAxis === 'height' ? known : other,
-                                });
-                              }}
-                              className="px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold border border-[var(--border-sage)] cursor-pointer"
-                            >
-                              Scale 2D Axis
-                            </button>
-                            {activeProdPxCm && productPhotoSuggestion.foregroundPx && (
-                              <>
-                                <input
-                                  ref={productSideFileRef}
-                                  type="file"
-                                  aria-label="Upload product side view photo"
-                                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                                  className="hidden"
-                                  onChange={(e) => handleSelectedProductSidePhoto(e.target.files?.[0])}
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isAnalyzingSideProduct}
-                                  onClick={() => productSideFileRef.current?.click()}
-                                  className="px-2 py-0.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer disabled:opacity-50"
-                                >
-                                  {isAnalyzingSideProduct ? 'Measuring depth...' : 'Add Side View (3D Depth)'}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-1.5">
-                          {productPhotoSuggestion.matchedSavedProduct && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSelectSaved(productPhotoSuggestion.matchedSavedProduct!.id)
-                              }
-                              className="px-2.5 py-1 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white font-semibold cursor-pointer"
-                            >
-                              Reuse Saved: {productPhotoSuggestion.matchedSavedProduct.name}
-                            </button>
-                          )}
-                          {productPhotoSuggestion.suggestedFragile !== product.fragile && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onChangeProduct({
-                                  ...product,
-                                  fragile: productPhotoSuggestion.suggestedFragile,
-                                  keepUpright: productPhotoSuggestion.suggestedKeepUpright,
-                                })
-                              }
-                              className="px-2.5 py-1 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)] font-semibold cursor-pointer"
-                            >
-                              {productPhotoSuggestion.suggestedFragile
-                                ? 'Set Fragile'
-                                : 'Set Standard'}
-                            </button>
-                          )}
-                          {productPhotoSuggestion.printedDims?.length !== null &&
-                            productPhotoSuggestion.printedDims?.width !== null &&
-                            productPhotoSuggestion.printedDims?.height !== null &&
-                            productPhotoSuggestion.printedDims && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const pd = productPhotoSuggestion.printedDims!;
-                                  setHasEstimatedDims(false);
-                                  onChangeProduct({
-                                    ...product,
-                                    length: pd.length ?? product.length,
-                                    width: pd.width ?? product.width,
-                                    height: pd.height ?? product.height,
-                                    dimensionUnit: pd.unit ?? product.dimensionUnit,
-                                  });
-                                }}
-                                className="px-2.5 py-1 rounded-md border border-[var(--border-sage)] bg-[var(--bg-surface)] text-[var(--brand-text)] font-semibold cursor-pointer"
-                              >
-                                Apply Printed Sizes
-                              </button>
-                            )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  {productPhotoError && (
-                    <div className="rounded-md border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)]">
-                      {productPhotoError}
-                    </div>
-                  )}
-                </div>
-              )}
 
               {sortedSavedProducts.length > 0 && (
                 <div className="space-y-2">
@@ -1182,13 +844,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <label className="block text-xs font-medium text-[var(--text-secondary)]">
                     Product dimensions
                   </label>
-                  {productPhotoSuggestion && (
+                  {productReconstruction && (
                     <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                       {hasEstimatedDims
                         ? 'Estimated'
-                        : productPhotoSuggestion.dimensionStatus === 'verified'
+                        : productReconstruction.status === 'verified'
                           ? 'Verified'
-                          : productPhotoSuggestion.dimensionStatus === 'insufficient-data' &&
+                          : productReconstruction.status === 'insufficient-data' &&
                               liveValidationErrors.length > 0
                             ? 'Insufficient data'
                             : 'Confirmed'}

@@ -88,6 +88,62 @@ export interface ImageContentValidation {
   message: string | null;
 }
 
+export type CaptureViewId = 'front' | 'side' | 'top' | 'angled';
+
+export type CalibrationReferenceType =
+  | 'credit-card'
+  | 'a4-sheet'
+  | 'checkerboard'
+  | 'ruler'
+  | 'custom';
+
+export interface CalibrationReferenceSpec {
+  type: CalibrationReferenceType;
+  widthCm: number;
+  heightCm: number;
+  label: string;
+}
+
+export interface CapturedViewAnalysis {
+  viewId: CaptureViewId;
+  valid: boolean;
+  rejectedReason:
+    | ImageValidationReason
+    | 'cropped'
+    | 'missing-reference'
+    | 'closed-interior'
+    | null;
+  errorMessage: string | null;
+  previewDataUrl: string;
+  foregroundPx: { width: number; height: number } | null;
+  edgeClipped: boolean;
+  imageQualityOk: boolean;
+  calibrationDetected: {
+    label: string;
+    pixelsPerCm: number;
+    kind: CalibrationReferenceType;
+  } | null;
+  checkerboardDetected: boolean;
+  structureState: 'open' | 'closed' | 'unknown';
+  ocrRawText: string;
+  parsedStamp: ParsedBoxStamp;
+  categoryHint?: ProductCategoryId;
+  suggestedName?: string;
+  suggestedFragile?: boolean;
+  suggestedKeepUpright?: boolean;
+}
+
+export interface MultiViewReconstructionResult {
+  status: DimensionSourceStatus;
+  dimensionsCm: { length: number; width: number; height: number } | null;
+  isInternalBox: boolean;
+  wallDeductionMm: number;
+  crossViewDiscrepancyPct: number | null;
+  summaryMessage: string;
+  cautionMessage: string;
+  missingViews: CaptureViewId[];
+}
+
 export interface ParsedBoxStamp {
   length: number | null;
   width: number | null;
