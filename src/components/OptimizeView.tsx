@@ -491,10 +491,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
   const isAnalyzingPhotos = isProductAnalyzing || Boolean(boxPipelineState.isAnalyzing);
+  const hasConfirmedBoxWithValidDims =
+    Boolean(editingQuickBox?.dimensionsConfirmed) &&
+    !boxUploadRejected &&
+    !boxPipelineState.rejected &&
+    !boxPipelineState.pendingConfirm;
+
   const isBoxDraftBrokenOrPending =
     boxUploadRejected ||
+    boxPipelineState.rejected ||
     boxPipelineState.pendingConfirm ||
-    (boxPipelineState.hasActiveViews &&
+    (!hasConfirmedBoxWithValidDims &&
+      boxPipelineState.hasActiveViews &&
       (activeBoxes.length === 0 || boxPipelineState.targetBoxId === editingQuickBox?.id) &&
       (!boxPipelineState.valid ||
         (!boxPipelineState.reconstruction?.dimensionsCm &&
@@ -1318,6 +1326,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     setEditingQuickBoxId(newBox.id);
                     setBoxUploadValid(Boolean(photoUrl || captureSet || newBox.hasPhoto));
                     setBoxUploadRejected(false);
+                    setBoxPipelineState({
+                      targetBoxId: newBox.id,
+                      hasActiveViews: Boolean(captureSet && Object.keys(captureSet.views).length > 0),
+                      valid: true,
+                      rejected: false,
+                      pendingConfirm: false,
+                      isDemo: false,
+                      isAnalyzing: false,
+                      reconstruction: captureSet?.reconstruction ?? null,
+                    });
                   }}
                   onCancel={
                     editingQuickBox
