@@ -112,6 +112,8 @@ export interface CapturedViewAnalysis {
     | 'cropped'
     | 'missing-reference'
     | 'closed-interior'
+    | 'perspective-tilt'
+    | 'invalid-calibration'
     | null;
   errorMessage: string | null;
   previewDataUrl: string;
@@ -122,6 +124,9 @@ export interface CapturedViewAnalysis {
     label: string;
     pixelsPerCm: number;
     kind: CalibrationReferenceType;
+    skewPct?: number;
+    solidity?: number;
+    cameraCalibrated?: boolean;
   } | null;
   checkerboardDetected: boolean;
   structureState: 'open' | 'closed' | 'unknown';
@@ -139,6 +144,7 @@ export interface MultiViewReconstructionResult {
   isInternalBox: boolean;
   wallDeductionMm: number;
   crossViewDiscrepancyPct: number | null;
+  cameraCalibrated: boolean;
   summaryMessage: string;
   cautionMessage: string;
   missingViews: CaptureViewId[];

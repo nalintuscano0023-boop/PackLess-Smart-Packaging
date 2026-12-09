@@ -672,7 +672,8 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       wPx: number,
       hPx: number,
       pxCm = 10,
-      structureState: 'open' | 'closed' = 'open'
+      structureState: 'open' | 'closed' = 'open',
+      cameraCalibrated = true
     ) => ({
       viewId,
       valid: true,
@@ -686,6 +687,7 @@ describe('PackLess Box Photo Analysis & Storage', () => {
         label: 'Checkerboard (2 cm squares)',
         pixelsPerCm: pxCm,
         kind: 'checkerboard' as const,
+        cameraCalibrated,
       },
       checkerboardDetected: true,
       structureState,
@@ -702,26 +704,39 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(incomplete.dimensionsCm).toBeNull();
     expect(incomplete.missingViews).toEqual(['side', 'top']);
 
-    // 2. Calibrated 3-view Product (20 x 15 x 12 cm):
-    // Front = 20x12 cm, Side = 15x12 cm, Top = 20x15 cm -> 0% discrepancy -> Verified!
+    // 2. Uncalibrated camera intrinsics (cameraCalibrated=false) -> strictly Estimated, never Verified
+    const uncalibratedCam = solveMultiViewReconstruction(
+      {
+        front: mkView('front', 200, 120, 10, 'open', false),
+        side: mkView('side', 150, 120, 10, 'open', false),
+        top: mkView('top', 200, 150, 10, 'open', false),
+      },
+      { targetKind: 'product' }
+    );
+    expect(uncalibratedCam.status).toBe('estimated');
+    expect(uncalibratedCam.cameraCalibrated).toBe(false);
+    expect(uncalibratedCam.dimensionsCm).toEqual({ length: 20, width: 15, height: 12 });
+
+    // 3. Full camera-calibrated 3-view Product (20 x 15 x 12 cm) -> Verified!
     const prodRec = solveMultiViewReconstruction(
       {
-        front: mkView('front', 200, 120, 10),
-        side: mkView('side', 150, 120, 10),
-        top: mkView('top', 200, 150, 10),
+        front: mkView('front', 200, 120, 10, 'open', true),
+        side: mkView('side', 150, 120, 10, 'open', true),
+        top: mkView('top', 200, 150, 10, 'open', true),
       },
       { targetKind: 'product' }
     );
     expect(prodRec.status).toBe('verified');
+    expect(prodRec.cameraCalibrated).toBe(true);
     expect(prodRec.crossViewDiscrepancyPct).toBe(0);
     expect(prodRec.dimensionsCm).toEqual({ length: 20, width: 15, height: 12 });
 
-    // 3. Calibrated 3-view Cardboard Box (30 x 20 x 15 cm outer, single-wall 3mm -> 29.4 x 19.4 x 14.4 cm internal)
+    // 4. Calibrated 3-view Cardboard Box (30 x 20 x 15 cm outer, single-wall 3mm -> 29.4 x 19.4 x 14.4 cm internal)
     const boxRec = solveMultiViewReconstruction(
       {
-        front: mkView('front', 300, 150, 10, 'closed'),
-        side: mkView('side', 200, 150, 10, 'closed'),
-        top: mkView('top', 300, 200, 10, 'open'),
+        front: mkView('front', 300, 150, 10, 'closed', true),
+        side: mkView('side', 200, 150, 10, 'closed', true),
+        top: mkView('top', 300, 200, 10, 'open', true),
       },
       { targetKind: 'box', materialType: 'single-wall', establishedWallThicknessMm: 3 }
     );
@@ -729,18 +744,18 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(boxRec.wallDeductionMm).toBe(6);
     expect(boxRec.dimensionsCm).toEqual({ length: 29.4, width: 19.4, height: 14.4 });
 
-    // 4. Severe cross-view mismatch (>30%) -> rejected as Insufficient data
+    // 5. Severe cross-view / off-plane mismatch (>25%) -> rejected as Insufficient data
     const inconsistent = solveMultiViewReconstruction(
       {
         front: mkView('front', 200, 120, 10),
-        side: mkView('side', 150, 240, 10), // height doubles cleanly -> 50% conflict
+        side: mkView('side', 150, 240, 10),
         top: mkView('top', 200, 150, 10),
       },
       { targetKind: 'product' }
     );
     expect(inconsistent.status).toBe('insufficient-data');
     expect(inconsistent.dimensionsCm).toBeNull();
-    expect(inconsistent.crossViewDiscrepancyPct).toBeGreaterThan(30);
+    expect(inconsistent.crossViewDiscrepancyPct).toBeGreaterThan(25);
 
     // 5. Planar 4-corner perspective homography maps tilted quad onto exact 8.56 x 5.40 cm card coordinates
     const H = solvePlanarHomography(

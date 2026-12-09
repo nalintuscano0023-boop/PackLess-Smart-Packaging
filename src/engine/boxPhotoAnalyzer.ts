@@ -289,6 +289,10 @@ export interface VisualCueSummary {
     label: string;
     pixelsPerCm: number;
     kind?: CalibrationReferenceType;
+    skewPct?: number;
+    solidity?: number;
+    markerClipped?: boolean;
+    aspectRatio?: number;
     rect?: { minX: number; minY: number; maxX: number; maxY: number };
   } | null;
   checkerboardDetected: boolean;
@@ -373,9 +377,12 @@ function analyzeCanvasVisualCues(
     }
   }
 
-  // Step 1: Detect calibration markers (checkerboard or contrasting white card) BEFORE subject segmentation
+  // Step 1: Detect calibration markers (2D checkerboard or contrasting white card) BEFORE subject segmentation
   let checkerboardInfo: {
     squarePx: number;
+    squarePy: number;
+    skewPct: number;
+    markerClipped: boolean;
     rect: { minX: number; minY: number; maxX: number; maxY: number };
   } | null = null;
   {
@@ -415,18 +422,56 @@ function analyzeCanvasVisualCues(
         }
       }
     }
+
     if (bestRuns.length >= 4) {
-      const pitchMedian =
+      const pitchX =
         bestRuns.map((r) => r.avgPitch).sort((a, b) => a - b)[Math.floor(bestRuns.length / 2)];
-      checkerboardInfo = {
-        squarePx: Number(pitchMedian.toFixed(2)),
-        rect: {
-          minX: Math.min(...bestRuns.map((r) => r.startX)),
-          maxX: Math.max(...bestRuns.map((r) => r.endX)),
-          minY: bestRuns[0].row,
-          maxY: bestRuns[bestRuns.length - 1].row,
-        },
+      const rect = {
+        minX: Math.min(...bestRuns.map((r) => r.startX)),
+        maxX: Math.max(...bestRuns.map((r) => r.endX)),
+        minY: bestRuns[0].row,
+        maxY: bestRuns[bestRuns.length - 1].row,
       };
+      // Measure vertical checkerboard square pitch inside the same region to catch 1D stripes & perspective tilt
+      const colRuns: number[] = [];
+      for (let x = rect.minX + 2; x <= rect.maxX - 2; x += 4) {
+        let state: -1 | 0 | 1 = 0;
+        let segStart = Math.max(0, rect.minY - 12);
+        const vFlips: number[] = [];
+        for (let y = Math.max(1, rect.minY - 12); y <= Math.min(h - 2, rect.maxY + 12); y++) {
+          const idx = (y * w + x) * 4;
+          const lum = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+          const chroma =
+            Math.max(data[idx], data[idx + 1], data[idx + 2]) -
+            Math.min(data[idx], data[idx + 1], data[idx + 2]);
+          const cur: -1 | 0 | 1 = chroma > 32 ? 0 : lum < 65 ? -1 : lum > 190 ? 1 : 0;
+          if (cur !== state) {
+            if (state !== 0 && cur !== 0 && y - segStart >= 5 && y - segStart <= 48) {
+              vFlips.push(y - segStart);
+            }
+            state = cur;
+            segStart = y;
+          }
+        }
+        if (vFlips.length >= 2) {
+          colRuns.push(...vFlips);
+        }
+      }
+      if (colRuns.length >= 3) {
+        const pitchY = colRuns.sort((a, b) => a - b)[Math.floor(colRuns.length / 2)];
+        const skewPct = Math.round(
+          (Math.abs(pitchX - pitchY) / Math.max(1, pitchX, pitchY)) * 100
+        );
+        const markerClipped =
+          rect.minX <= 2 || rect.maxX >= w - 3 || rect.minY <= 2 || rect.maxY >= h - 3;
+        checkerboardInfo = {
+          squarePx: Number(pitchX.toFixed(2)),
+          squarePy: Number(pitchY.toFixed(2)),
+          skewPct,
+          markerClipped,
+          rect,
+        };
+      }
     }
   }
 
@@ -434,9 +479,13 @@ function analyzeCanvasVisualCues(
   const bgLum = (bgR + bgG + bgB) / 3;
   if (checkerboardInfo) {
     calibrationDetected = {
-      label: `Calibration Checkerboard (${checkerboardInfo.squarePx} px/sq)`,
-      pixelsPerCm: Number((checkerboardInfo.squarePx / 2.0).toFixed(2)),
+      label: `Calibration Checkerboard (${checkerboardInfo.squarePx}×${checkerboardInfo.squarePy} px/sq)`,
+      pixelsPerCm: Number((((checkerboardInfo.squarePx + checkerboardInfo.squarePy) / 2) / 2.0).toFixed(2)),
       kind: 'checkerboard',
+      skewPct: checkerboardInfo.skewPct,
+      solidity: 1,
+      markerClipped: checkerboardInfo.markerClipped,
+      aspectRatio: 1,
       rect: checkerboardInfo.rect,
     };
   } else if (bgLum <= 195 && bgCount > 0) {
@@ -445,8 +494,8 @@ function analyzeCanvasVisualCues(
     let calMinY = h;
     let calMaxY = 0;
     let calPixels = 0;
-    for (let y = 2; y < h - 2; y += stepY) {
-      for (let x = 2; x < w - 2; x += stepX) {
+    for (let y = 1; y < h - 1; y += stepY) {
+      for (let x = 1; x < w - 1; x += stepX) {
         const idx = (y * w + x) * 4;
         const r = data[idx];
         const g = data[idx + 1];
@@ -465,19 +514,29 @@ function analyzeCanvasVisualCues(
     const calW = calMaxX - calMinX;
     const calH = calMaxY - calMinY;
     const boxAreaSamples = ((calW / stepX) * (calH / stepY)) || 1;
-    const solidity = calPixels / boxAreaSamples;
+    const solidity = Number((calPixels / boxAreaSamples).toFixed(2));
     const frameFrac = (calW * calH) / Math.max(1, w * h);
-    if (calW >= 20 && calH >= 14 && solidity >= 0.7 && frameFrac >= 0.01 && frameFrac <= 0.35) {
-      const ratio = Math.max(calW, calH) / Math.max(1, Math.min(calW, calH));
+    const markerClipped =
+      calMinX <= 2 || calMaxX >= w - 3 || calMinY <= 2 || calMaxY >= h - 3;
+    if (calW >= 20 && calH >= 14 && solidity >= 0.72 && frameFrac >= 0.01 && frameFrac <= 0.35) {
+      const ratio = Number((Math.max(calW, calH) / Math.max(1, Math.min(calW, calH))).toFixed(3));
       const matchedRef = CALIBRATION_REFERENCE_PRESETS.find(
         (preset) => Math.abs(preset.aspect - ratio) <= 0.14
       );
       if (matchedRef) {
-        const pxPerCm = Number((Math.max(calW, calH) / matchedRef.longCm).toFixed(2));
+        const pxPerCmX = Math.max(calW, calH) / matchedRef.longCm;
+        const pxPerCmY = Math.min(calW, calH) / matchedRef.shortCm;
+        const skewPct = Math.round(
+          (Math.abs(pxPerCmX - pxPerCmY) / Math.max(0.01, pxPerCmX, pxPerCmY)) * 100
+        );
         calibrationDetected = {
           label: matchedRef.label,
-          pixelsPerCm: pxPerCm,
+          pixelsPerCm: Number(((pxPerCmX + pxPerCmY) / 2).toFixed(2)),
           kind: matchedRef.id,
+          skewPct,
+          solidity,
+          markerClipped,
+          aspectRatio: ratio,
           rect: { minX: calMinX, minY: calMinY, maxX: calMaxX, maxY: calMaxY },
         };
       }
@@ -1977,27 +2036,109 @@ export async function analyzeCaptureView(
     };
   }
 
-  // Reconcile calibration marker with user-configured reference dimensions
+  // Reconcile calibration marker with user-configured reference dimensions & strict geometric checks
+  if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Calibration reference dimensions must be greater than 0 cm before analyzing photos.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
   let calibrated: CapturedViewAnalysis['calibrationDetected'] = cues.calibrationDetected
     ? {
         label: cues.calibrationDetected.label,
         pixelsPerCm: cues.calibrationDetected.pixelsPerCm,
         kind: cues.calibrationDetected.kind ?? 'custom',
+        skewPct: cues.calibrationDetected.skewPct ?? 0,
+        solidity: cues.calibrationDetected.solidity ?? 1,
+        cameraCalibrated: false, // Browser 2D planar capture lacks camera intrinsics/6-DoF pose calibration
       }
     : null;
 
+  if (cues.calibrationDetected?.markerClipped) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Calibration marker touches the frame edge or is partially obscured. Keep the full reference visible beside the object.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  if (cues.calibrationDetected && (cues.calibrationDetected.skewPct ?? 0) > 18) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'perspective-tilt',
+      errorMessage: `Calibration marker shows ${cues.calibrationDetected.skewPct}% perspective foreshortening tilt. Hold camera parallel to the measurement plane.`,
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
+  if (
+    calibrated &&
+    refSpec.type === 'a4-sheet' &&
+    calibrated.kind === 'credit-card'
+  ) {
+    return {
+      viewId,
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Detected marker aspect ratio (~1.59:1) does not match A4 Paper (1.41:1). Select the matching reference card or retake.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: false,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+    };
+  }
+
   if (calibrated && calibrated.kind === 'checkerboard' && refSpec.type === 'checkerboard' && refSpec.widthCm > 0) {
-    // Re-scale pixel pitch from default 2.0 cm square assumption to actual user square pitch
     const rawSquarePx = calibrated.pixelsPerCm * 2.0;
     calibrated = {
+      ...calibrated,
       label: `Checkerboard (${refSpec.widthCm} cm squares)`,
       pixelsPerCm: Number((rawSquarePx / refSpec.widthCm).toFixed(2)),
-      kind: 'checkerboard',
     };
   } else if (calibrated && calibrated.kind === 'credit-card' && refSpec.type === 'custom' && refSpec.widthCm > 0 && cues.calibrationDetected?.rect) {
     const r = cues.calibrationDetected.rect;
     const spanPx = Math.max(r.maxX - r.minX, r.maxY - r.minY);
     calibrated = {
+      ...calibrated,
       label: `Custom Reference (${refSpec.widthCm} cm)`,
       pixelsPerCm: Number((spanPx / refSpec.widthCm).toFixed(2)),
       kind: 'custom',
@@ -2105,6 +2246,7 @@ export function solveMultiViewReconstruction(
       isInternalBox: isBox,
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
       missingViews,
       summaryMessage: `Waiting for calibrated views: ${missingViews.join(', ')}.`,
       cautionMessage: isBox
@@ -2131,6 +2273,7 @@ export function solveMultiViewReconstruction(
       isInternalBox: isBox,
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
       missingViews: [],
       summaryMessage: 'Insufficient calibration data across one or more views.',
       cautionMessage: 'Ensure both subject and calibration marker are clear in Front, Side, and Top views.',
@@ -2149,17 +2292,18 @@ export function solveMultiViewReconstruction(
   const errD = Math.abs(dSide - dTop) / Math.max(0.1, dSide, dTop);
   const maxErrPct = Math.round(Math.max(errH, errW, errD) * 1000) / 10;
 
-  if (maxErrPct > 30) {
+  if (maxErrPct > 25) {
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
       isInternalBox: isBox,
       wallDeductionMm: 0,
       crossViewDiscrepancyPct: maxErrPct,
+      cameraCalibrated: false,
       missingViews: ['angled'],
       summaryMessage: `Cross-view scale mismatch (${maxErrPct}% discrepancy).`,
       cautionMessage:
-        'Views disagree beyond acceptable tolerance (severe perspective tilt, shifted reference scale, or different objects). Retake orthogonal views with marker flat beside object.',
+        'Views disagree beyond tolerance (different camera distance, reference off-plane, perspective tilt, or mismatched objects). Retake aligned views.',
     };
   }
 
@@ -2192,8 +2336,14 @@ export function solveMultiViewReconstruction(
     .sort((a, b) => b - a);
 
   const hasAngled = Boolean(views.angled?.valid);
+  const allCameraCalibrated = Boolean(
+    front.calibrationDetected.cameraCalibrated &&
+      side.calibrationDetected.cameraCalibrated &&
+      top.calibrationDetected.cameraCalibrated
+  );
+  // Strictly reserve 'verified' for full intrinsic/pose camera calibration + ground-truth validated captures
   const status: DimensionSourceStatus =
-    maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
+    allCameraCalibrated && maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
 
   return {
     status,
@@ -2201,15 +2351,18 @@ export function solveMultiViewReconstruction(
     isInternalBox: isBox,
     wallDeductionMm,
     crossViewDiscrepancyPct: maxErrPct,
+    cameraCalibrated: allCameraCalibrated,
     missingViews: [],
     summaryMessage: isBox
-      ? `Reconstructed internal box size: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`
-      : `Reconstructed product size: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`,
+      ? `Internal box dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`
+      : `Product dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`,
     cautionMessage:
       status === 'verified'
-        ? 'Multi-view calibrated consistency verified across Front, Side, and Top views. Confirm dimensions before optimizing.'
-        : wallUncertain
-          ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to refine wall thickness.`
-          : `Moderate perspective/scale variance (${maxErrPct}%). Adding the 4th angled view or leveling the camera improves alignment.`,
+        ? 'Camera intrinsics, 6-DoF pose, and multi-view consistency verified.'
+        : !allCameraCalibrated
+          ? `Estimated via planar marker scale (${maxErrPct}% cross-view variance). Full camera intrinsics, distortion correction, and marker-vs-object plane verification are unavailable without OpenCV/pose calibration — confirm dimensions below.`
+          : wallUncertain
+            ? `Estimated internal space using standard ${wallDeductionMm} mm single-wall allowance. Select cardboard grade to confirm wall thickness.`
+            : `Moderate perspective/scale variance (${maxErrPct}%). Retake views parallel to the reference plane for tighter consistency.`,
   };
 }
