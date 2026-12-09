@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_CALIBRATION_REFERENCES,
   buildAnalysisMessages,
   calibrate2DFromReference,
   classifyBoxImageContent,
   classifyProductImageContent,
+  computeCalibrationInputFingerprint,
+  computeFingerprint,
   estimateBoxDimensionsFromAnalysis,
   estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
@@ -11,6 +14,7 @@ import {
   mapPointHomography,
   measureCalibratedDualView,
   parsePrintedBoxText,
+  reprocessMeasurementViews,
   solveMultiViewReconstruction,
   solvePlanarHomography,
   validatePhotoFile,
@@ -22,6 +26,11 @@ import {
   SAMPLE_SCENARIOS,
   STARTER_SAVED_PRODUCTS,
 } from '../test/fixtures';
+import {
+  CalibrationReferenceSpec,
+  CaptureViewId,
+  CapturedViewAnalysis,
+} from '../types/packaging';
 import {
   deleteBoxPhoto,
   loadAllBoxPhotos,
@@ -776,5 +785,225 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const mappedCorner = mapPointHomography(H!, 320, 120);
     expect(mappedCorner![0]).toBeCloseTo(8.56, 2);
     expect(mappedCorner![1]).toBeCloseTo(0, 2);
+  });
+
+  it('tracks image-set/calibration/reconstruction versions, reuses unchanged slots, and blocks stale data on invalid replacement', () => {
+    const cr80: CalibrationReferenceSpec = DEFAULT_CALIBRATION_REFERENCES['credit-card'];
+    const calFp = computeCalibrationInputFingerprint(cr80);
+    const makeCalibratedView = (
+      viewId: CaptureViewId,
+      targetKind: 'product' | 'box',
+      wPx: number,
+      hPx: number,
+      tag: string,
+      opts?: { valid?: boolean; rejectedReason?: CapturedViewAnalysis['rejectedReason']; pxPerCm?: number; markerKind?: CalibrationReferenceSpec['type'] }
+    ): CapturedViewAnalysis => {
+      const pxPerCm = opts?.pxPerCm ?? 10;
+      const valid = opts?.valid ?? true;
+      const imgFp = computeFingerprint(`${targetKind}|${viewId}|${wPx}x${hPx}|${tag}`);
+      return {
+        viewId,
+        valid,
+        rejectedReason: valid ? null : (opts?.rejectedReason ?? 'perspective-tilt'),
+        errorMessage: valid ? null : 'Rejected view',
+        previewDataUrl: `data:image/png;base64,${btoa(tag)}`,
+        foregroundPx: { width: wPx, height: hPx },
+        edgeClipped: false,
+        imageQualityOk: true,
+        calibrationDetected: valid
+          ? {
+              label: 'CR80',
+              pixelsPerCm: pxPerCm,
+              kind: opts?.markerKind ?? 'credit-card',
+              cameraCalibrated: true,
+            }
+          : null,
+        checkerboardDetected: opts?.markerKind === 'checkerboard',
+        structureState: targetKind === 'box' && viewId === 'top' ? 'open' : 'unknown',
+        ocrRawText: '',
+        parsedStamp: {
+          length: null,
+          width: null,
+          height: null,
+          unit: null,
+          dimensionBasisHint: null,
+          materialHint: null,
+          reusableHint: false,
+          fragileHint: false,
+          matchedText: null,
+          missingFields: ['length', 'width', 'height', 'unit'],
+          confidence: 'manual-needed',
+          detectedFieldsCount: 0,
+        },
+        imageFingerprint: imgFp,
+        calibrationInputFingerprint: calFp,
+        calibrationVersion: `cal-${computeFingerprint(`${imgFp}|${calFp}|${pxPerCm}`)}`,
+        rawPixelsPerCmBase: pxPerCm,
+        rawMarkerKind: opts?.markerKind ?? 'credit-card',
+        rawMarkerRectSpanPx: 86,
+      };
+    };
+
+    // 1. Initial product capture (22 x 9 x 8 cm)
+    const prodViewsV1: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {
+      front: makeCalibratedView('front', 'product', 90, 220, 'p1-f'),
+      side: makeCalibratedView('side', 'product', 80, 220, 'p1-s'),
+      top: makeCalibratedView('top', 'product', 90, 80, 'p1-t'),
+    };
+    const pRun1 = reprocessMeasurementViews({
+      targetKind: 'product',
+      targetId: 'prod-abc',
+      previousViews: {},
+      nextViews: prodViewsV1,
+      refSpec: cr80,
+    });
+    expect(pRun1.reconstruction?.status).toBe('verified');
+    expect(pRun1.reconstruction?.dimensionsCm).toEqual({ length: 22, width: 9, height: 8 });
+    expect(pRun1.reconstruction?.lineage?.processingStatus).toBe('valid');
+
+    // Initial box capture (30 x 20 x 15 cm outer - 6mm walls = 29.4 x 19.4 x 14.4 cm)
+    const boxViewsV1: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {
+      front: makeCalibratedView('front', 'box', 300, 150, 'b1-f'),
+      side: makeCalibratedView('side', 'box', 200, 150, 'b1-s'),
+      top: makeCalibratedView('top', 'box', 300, 200, 'b1-t'),
+    };
+    const bRun1 = reprocessMeasurementViews({
+      targetKind: 'box',
+      targetId: 'box-xyz',
+      previousViews: {},
+      nextViews: boxViewsV1,
+      refSpec: cr80,
+      materialType: 'single-wall',
+      establishedWallThicknessMm: 3,
+    });
+    expect(bRun1.reconstruction?.dimensionsCm).toEqual({ length: 29.4, width: 19.4, height: 14.4 });
+
+    const prodSpec1: ProductSpec = {
+      name: 'Measured Item',
+      length: pRun1.reconstruction!.dimensionsCm!.length,
+      width: pRun1.reconstruction!.dimensionsCm!.width,
+      height: pRun1.reconstruction!.dimensionsCm!.height,
+      dimensionUnit: 'cm',
+      weight: 0.6,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+      measurementLineage: pRun1.reconstruction!.lineage,
+    };
+    const boxOpt1: BoxOption = {
+      id: 'box-xyz',
+      name: 'Calibrated Box 1',
+      length: bRun1.reconstruction!.dimensionsCm!.length,
+      width: bRun1.reconstruction!.dimensionsCm!.width,
+      height: bRun1.reconstruction!.dimensionsCm!.height,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 500,
+      availableQty: 10,
+      hasPhoto: true,
+      dimensionsConfirmed: true,
+      measurementLineage: bRun1.reconstruction!.lineage,
+    };
+
+    const opt1 = evaluatePackagingWorkflow(prodSpec1, [boxOpt1], [boxOpt1], DEFAULT_SETTINGS);
+    expect(opt1.ready).toBe(true);
+    expect(opt1.optimization.inputAudit?.productMeasurementVersion).toBe(
+      pRun1.reconstruction?.lineage?.measurementResultVersion
+    );
+    expect(opt1.optimization.inputAudit?.boxes[0].measurementVersion).toBe(
+      bRun1.reconstruction?.lineage?.measurementResultVersion
+    );
+
+    // 2. Replace only Top/Side/Front product set -> untouched views reused, versions bump, new dimensions reach optimizer
+    const prodViewsV2: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {
+      front: makeCalibratedView('front', 'product', 60, 150, 'p2-f'),
+      side: makeCalibratedView('side', 'product', 50, 150, 'p2-s'),
+      top: prodViewsV1.top, // simulate partial unchanged check when view matches vs replaced:
+    };
+    const pRunPartialSameTop = reprocessMeasurementViews({
+      targetKind: 'product',
+      targetId: 'prod-abc',
+      previousViews: prodViewsV1,
+      nextViews: prodViewsV2,
+      refSpec: cr80,
+      previousResult: pRun1.reconstruction,
+    });
+    // Cross-view mismatch because top is still 9x8 while front/side changed to 6x15 & 5x15 (>25%) -> fails cleanly!
+    expect(pRunPartialSameTop.reconstruction?.status).toBe('insufficient-data');
+    expect(pRunPartialSameTop.reconstruction?.lineage?.processingStatus).toBe('failed');
+    expect(pRunPartialSameTop.reconstruction?.lineage?.reusedViewIds).toEqual(['top']);
+    expect(pRunPartialSameTop.reconstruction?.lineage?.recomputedViewIds).toEqual(['front', 'side']);
+
+    // Complete replacement with matching smaller Top (15 x 6 x 5 cm)
+    const pRun2 = reprocessMeasurementViews({
+      targetKind: 'product',
+      targetId: 'prod-abc',
+      previousViews: pRunPartialSameTop.views,
+      nextViews: {
+        ...prodViewsV2,
+        top: makeCalibratedView('top', 'product', 60, 50, 'p2-t'),
+      },
+      refSpec: cr80,
+      previousResult: pRunPartialSameTop.reconstruction,
+    });
+    expect(pRun2.reconstruction?.status).toBe('verified');
+    expect(pRun2.reconstruction?.dimensionsCm).toEqual({ length: 15, width: 6, height: 5 });
+    expect(pRun2.reconstruction?.lineage?.reusedViewIds).toEqual(['front', 'side']);
+    expect(pRun2.reconstruction?.lineage?.recomputedViewIds).toEqual(['top']);
+    expect(pRun2.reconstruction?.lineage?.imageSetVersion).not.toBe(
+      pRun1.reconstruction?.lineage?.imageSetVersion
+    );
+    expect(pRun2.reconstruction?.lineage?.measurementResultVersion).not.toBe(
+      pRun1.reconstruction?.lineage?.measurementResultVersion
+    );
+
+    // 3. Reference spec change recalibrates existing views without stale pixels/cm cache
+    const customRef: CalibrationReferenceSpec = {
+      type: 'checkerboard',
+      widthCm: 4, // double square size -> half pixelsPerCm? Wait: 2x physical size -> half px/cm -> 2x physical cm
+      heightCm: 4,
+      label: 'Checkerboard 4 cm',
+    };
+    const checkerBoxViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {
+      front: makeCalibratedView('front', 'box', 300, 150, 'cb-f', { markerKind: 'checkerboard' }),
+      side: makeCalibratedView('side', 'box', 200, 150, 'cb-s', { markerKind: 'checkerboard' }),
+      top: makeCalibratedView('top', 'box', 300, 200, 'cb-t', { markerKind: 'checkerboard' }),
+    };
+    const cbRun1 = reprocessMeasurementViews({
+      targetKind: 'box',
+      targetId: 'box-xyz',
+      previousViews: {},
+      nextViews: checkerBoxViews,
+      refSpec: DEFAULT_CALIBRATION_REFERENCES.checkerboard,
+      materialType: 'single-wall',
+      establishedWallThicknessMm: 3,
+    });
+    const cbRun2 = reprocessMeasurementViews({
+      targetKind: 'box',
+      targetId: 'box-xyz',
+      previousViews: cbRun1.views,
+      nextViews: cbRun1.views,
+      refSpec: customRef,
+      materialType: 'single-wall',
+      establishedWallThicknessMm: 3,
+      previousResult: cbRun1.reconstruction,
+    });
+    expect(cbRun2.reconstruction?.lineage?.recomputedViewIds).toEqual(['front', 'side', 'top']);
+    expect(cbRun2.reconstruction?.lineage?.calibrationVersion).not.toBe(
+      cbRun1.reconstruction?.lineage?.calibrationVersion
+    );
+    expect(cbRun2.reconstruction?.dimensionsCm?.length).toBeGreaterThan(50);
+
+    // 4. Invalid replacement blocks optimizer cleanly instead of falling back to old dimensions
+    const failedBox = {
+      ...boxOpt1,
+      measurementLineage: pRunPartialSameTop.reconstruction?.lineage,
+    };
+    const optAfterFailed = optimizePackaging(prodSpec1, [failedBox], DEFAULT_SETTINGS);
+    expect(optAfterFailed.recommended).toBeNull();
+    expect(optAfterFailed.evaluations[0].status).toBe('rejected');
   });
 });

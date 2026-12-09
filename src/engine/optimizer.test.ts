@@ -1817,4 +1817,112 @@ describe('Shared Primary Inventory Allocation Priority', () => {
       { id: 'box-b', qty: 3 },
     ]);
   });
+
+  it('rejects invalidated or failed measurement lineages and records exact inputAudit versions', () => {
+    const validProduct: ProductSpec = {
+      name: 'Measured Gadget',
+      length: 18,
+      width: 12,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 0.7,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+      measurementLineage: {
+        targetKind: 'product',
+        targetId: 'prod-1',
+        imageSetVersion: 'img-v1',
+        calibrationVersion: 'cal-v1',
+        reconstructionVersion: 'rec-v1',
+        measurementResultVersion: 'meas-v1',
+        processingStatus: 'valid',
+        reusedViewIds: [],
+        recomputedViewIds: ['front', 'side', 'top'],
+        invalidatedAt: null,
+      },
+    };
+    const validBox: BoxOption = {
+      id: 'box-cal-1',
+      name: 'Calibrated Box',
+      length: 22,
+      width: 16,
+      height: 12,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 500,
+      availableQty: 20,
+      measurementLineage: {
+        targetKind: 'box',
+        targetId: 'box-cal-1',
+        imageSetVersion: 'img-box-v1',
+        calibrationVersion: 'cal-box-v1',
+        reconstructionVersion: 'rec-box-v1',
+        measurementResultVersion: 'meas-box-v1',
+        processingStatus: 'valid',
+        reusedViewIds: [],
+        recomputedViewIds: ['front', 'side', 'top'],
+        invalidatedAt: null,
+      },
+    };
+
+    const validRes = optimizePackaging(validProduct, [validBox], DEFAULT_SETTINGS);
+    expect(validRes.valid).toBe(true);
+    expect(validRes.recommended?.box.id).toBe('box-cal-1');
+    expect(validRes.inputAudit).toEqual({
+      productTargetId: 'prod-1',
+      productName: 'Measured Gadget',
+      productMeasurementVersion: 'meas-v1',
+      productImageSetVersion: 'img-v1',
+      productDimsCm: { length: 18, width: 12, height: 8 },
+      boxes: [
+        {
+          boxId: 'box-cal-1',
+          boxName: 'Calibrated Box',
+          measurementVersion: 'meas-box-v1',
+          imageSetVersion: 'img-box-v1',
+          internalDimsMm: { length: 220, width: 160, height: 120 },
+        },
+      ],
+    });
+
+    // Invalidated product measurement cannot run optimization
+    const invalidProdRes = optimizePackaging(
+      {
+        ...validProduct,
+        measurementLineage: {
+          ...validProduct.measurementLineage!,
+          processingStatus: 'failed',
+          measurementResultVersion: 'inv-v2',
+        },
+      },
+      [validBox],
+      DEFAULT_SETTINGS
+    );
+    expect(invalidProdRes.valid).toBe(false);
+    expect(invalidProdRes.recommended).toBeNull();
+    expect(invalidProdRes.validationErrors[0]).toContain('invalidated or failed');
+
+    // Invalidated box measurement is strictly rejected even if dims numerically look large enough
+    const invalidBoxRes = optimizePackaging(
+      validProduct,
+      [
+        {
+          ...validBox,
+          measurementLineage: {
+            ...validBox.measurementLineage!,
+            processingStatus: 'invalidated',
+            measurementResultVersion: 'inv-box-v2',
+          },
+        },
+      ],
+      DEFAULT_SETTINGS
+    );
+    expect(invalidBoxRes.valid).toBe(true);
+    expect(invalidBoxRes.recommended).toBeNull();
+    expect(invalidBoxRes.evaluations[0].status).toBe('rejected');
+  });
 });

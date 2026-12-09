@@ -9,9 +9,11 @@ import {
   DimensionUnit,
   ImageContentValidation,
   MaterialType,
+  MeasurementLineage,
   MultiViewReconstructionResult,
   ParsedBoxStamp,
   PhotoAnalysisStatus,
+  PipelineProcessingStatus,
   ProductCategoryId,
   ProductMeasurementMethod,
   ProductPhotoSuggestion,
@@ -1938,6 +1940,28 @@ export function mapPointHomography(
 }
 
 /**
+ * Computes a deterministic dual-pass FNV-1a hex fingerprint for image-set & dependency tracking.
+ */
+export function computeFingerprint(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function computeCalibrationInputFingerprint(refSpec: CalibrationReferenceSpec): string {
+  return computeFingerprint(
+    `${refSpec.type}|${Number(refSpec.widthCm) || 0}|${Number(refSpec.heightCm) || 0}|${refSpec.label || ''}`
+  );
+}
+
+/**
  * Validates and extracts calibrated geometric cues for a single capture slot (front, side, top, or angled)
  * in either Product or Cardboard Box capture workflows.
  */
@@ -1977,6 +2001,30 @@ export async function analyzeCaptureView(
 
   const previewDataUrl = encodeCompressedPhoto(canvas);
   const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
+  const imageFingerprint = computeFingerprint(
+    `${targetKind}|${viewId}|${srcW}x${srcH}|${file.size}|${previewDataUrl}`
+  );
+  const calInputFp = computeCalibrationInputFingerprint(refSpec);
+  const rawPixelsPerCmBase = cues.calibrationDetected?.pixelsPerCm ?? null;
+  const rawMarkerKind = cues.calibrationDetected?.kind ?? null;
+  const rawMarkerRectSpanPx = cues.calibrationDetected?.rect
+    ? Math.max(
+        cues.calibrationDetected.rect.maxX - cues.calibrationDetected.rect.minX,
+        cues.calibrationDetected.rect.maxY - cues.calibrationDetected.rect.minY
+      )
+    : null;
+
+  const finalizeView = (view: CapturedViewAnalysis): CapturedViewAnalysis => ({
+    ...view,
+    imageFingerprint,
+    calibrationInputFingerprint: calInputFp,
+    calibrationVersion: `cal-${computeFingerprint(
+      `${imageFingerprint}|${calInputFp}|${view.valid ? (view.calibrationDetected?.pixelsPerCm ?? 0) : (view.rejectedReason ?? 'invalid')}`
+    )}`,
+    rawPixelsPerCmBase,
+    rawMarkerKind,
+    rawMarkerRectSpanPx,
+  });
 
   let ocrRawText = '';
   const TextDetectorCtor = getTextDetectorConstructor();
@@ -2000,7 +2048,7 @@ export async function analyzeCaptureView(
       : classifyBoxImageContent(cues, ocrRawText);
 
   if (!catValidation.valid) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: catValidation.reason,
@@ -2014,11 +2062,11 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   if (cues.edgeClipped) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'cropped',
@@ -2033,12 +2081,12 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   // Reconcile calibration marker with user-configured reference dimensions & strict geometric checks
   if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'invalid-calibration',
@@ -2053,7 +2101,7 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   let calibrated: CapturedViewAnalysis['calibrationDetected'] = cues.calibrationDetected
@@ -2068,7 +2116,7 @@ export async function analyzeCaptureView(
     : null;
 
   if (cues.calibrationDetected?.markerClipped) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'invalid-calibration',
@@ -2083,11 +2131,11 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   if (cues.calibrationDetected && (cues.calibrationDetected.skewPct ?? 0) > 18) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'perspective-tilt',
@@ -2101,7 +2149,7 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   if (
@@ -2109,7 +2157,7 @@ export async function analyzeCaptureView(
     refSpec.type === 'a4-sheet' &&
     calibrated.kind === 'credit-card'
   ) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'invalid-calibration',
@@ -2124,7 +2172,7 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   if (calibrated && calibrated.kind === 'checkerboard' && refSpec.type === 'checkerboard' && refSpec.widthCm > 0) {
@@ -2146,7 +2194,7 @@ export async function analyzeCaptureView(
   }
 
   if (!calibrated) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'missing-reference',
@@ -2161,7 +2209,7 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   // For cardboard box top/interior view, require an open interior cavity unless explicit inside stamp exists
@@ -2171,7 +2219,7 @@ export async function analyzeCaptureView(
     cues.structureState === 'closed' &&
     parsedStamp.length === null
   ) {
-    return {
+    return finalizeView({
       viewId,
       valid: false,
       rejectedReason: 'closed-interior',
@@ -2186,7 +2234,7 @@ export async function analyzeCaptureView(
       structureState: cues.structureState,
       ocrRawText,
       parsedStamp,
-    };
+    });
   }
 
   const prodMeta =
@@ -2198,7 +2246,7 @@ export async function analyzeCaptureView(
         })
       : null;
 
-  return {
+  return finalizeView({
     viewId,
     valid: true,
     rejectedReason: null,
@@ -2220,6 +2268,280 @@ export async function analyzeCaptureView(
           suggestedKeepUpright: prodMeta.suggestedKeepUpright,
         }
       : {}),
+  });
+}
+
+/**
+ * Re-evaluates planar calibration rules for an already-decoded view when CalibrationReferenceSpec changes,
+ * without reusing stale pixels/cm or bypassing image-type/crop/tilt/closed-interior checks.
+ */
+export function recalibrateCaptureView(
+  view: CapturedViewAnalysis,
+  targetKind: 'product' | 'box',
+  refSpec: CalibrationReferenceSpec
+): CapturedViewAnalysis {
+  const calInputFp = computeCalibrationInputFingerprint(refSpec);
+  const imgFp =
+    view.imageFingerprint ??
+    computeFingerprint(`${targetKind}|${view.viewId}|${view.previewDataUrl}`);
+  const makeCalVersion = (suffix: string) =>
+    `cal-${computeFingerprint(`${imgFp}|${calInputFp}|${suffix}`)}`;
+
+  // Non-calibration rejections cannot be rescued simply by changing refSpec
+  if (
+    !view.valid &&
+    view.rejectedReason &&
+    view.rejectedReason !== 'invalid-calibration' &&
+    view.rejectedReason !== 'missing-reference'
+  ) {
+    return {
+      ...view,
+      imageFingerprint: imgFp,
+      calibrationInputFingerprint: calInputFp,
+      calibrationVersion: makeCalVersion(view.rejectedReason),
+    };
+  }
+
+  if (refSpec.widthCm <= 0 || refSpec.heightCm <= 0) {
+    return {
+      ...view,
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Calibration reference dimensions must be greater than 0 cm before analyzing photos.',
+      calibrationDetected: null,
+      imageFingerprint: imgFp,
+      calibrationInputFingerprint: calInputFp,
+      calibrationVersion: makeCalVersion('invalid-cal-dim'),
+    };
+  }
+
+  const basePxPerCm = view.rawPixelsPerCmBase ?? view.calibrationDetected?.pixelsPerCm ?? null;
+  const markerKind = view.rawMarkerKind ?? view.calibrationDetected?.kind ?? null;
+  if (!basePxPerCm || !markerKind) {
+    return {
+      ...view,
+      valid: false,
+      rejectedReason: 'missing-reference',
+      errorMessage:
+        'Calibration marker not detected clearly in this photo. Place a checkerboard or crisp white CR80 card / A4 sheet beside the item on a contrasting background.',
+      calibrationDetected: null,
+      imageFingerprint: imgFp,
+      calibrationInputFingerprint: calInputFp,
+      calibrationVersion: makeCalVersion('missing-ref'),
+    };
+  }
+
+  if (refSpec.type === 'a4-sheet' && markerKind === 'credit-card') {
+    return {
+      ...view,
+      valid: false,
+      rejectedReason: 'invalid-calibration',
+      errorMessage:
+        'Detected marker aspect ratio (~1.59:1) does not match A4 Paper (1.41:1). Select the matching reference card or retake.',
+      calibrationDetected: null,
+      imageFingerprint: imgFp,
+      calibrationInputFingerprint: calInputFp,
+      calibrationVersion: makeCalVersion('aspect-mismatch'),
+    };
+  }
+
+  let nextPixelsPerCm = basePxPerCm;
+  let nextLabel = view.calibrationDetected?.label ?? refSpec.label;
+  let nextKind: CalibrationReferenceType = markerKind;
+
+  if (markerKind === 'checkerboard' && refSpec.type === 'checkerboard') {
+    const rawSquarePx = basePxPerCm * 2.0;
+    nextPixelsPerCm = Number((rawSquarePx / refSpec.widthCm).toFixed(2));
+    nextLabel = `Checkerboard (${refSpec.widthCm} cm squares)`;
+  } else if (markerKind === 'credit-card' && refSpec.type === 'custom' && view.rawMarkerRectSpanPx) {
+    nextPixelsPerCm = Number((view.rawMarkerRectSpanPx / refSpec.widthCm).toFixed(2));
+    nextLabel = `Custom Reference (${refSpec.widthCm} cm)`;
+    nextKind = 'custom';
+  }
+
+  const nextCal = {
+    label: nextLabel,
+    pixelsPerCm: nextPixelsPerCm,
+    kind: nextKind,
+    skewPct: view.calibrationDetected?.skewPct ?? 0,
+    solidity: view.calibrationDetected?.solidity ?? 1,
+    cameraCalibrated: false,
+  };
+
+  if (
+    targetKind === 'box' &&
+    view.viewId === 'top' &&
+    view.structureState === 'closed' &&
+    view.parsedStamp.length === null
+  ) {
+    return {
+      ...view,
+      valid: false,
+      rejectedReason: 'closed-interior',
+      errorMessage:
+        'Top/Interior box view appears closed. Open the box flaps to show the interior for internal dimension measurement.',
+      calibrationDetected: nextCal,
+      imageFingerprint: imgFp,
+      calibrationInputFingerprint: calInputFp,
+      calibrationVersion: makeCalVersion('closed-interior'),
+    };
+  }
+
+  return {
+    ...view,
+    valid: true,
+    rejectedReason: null,
+    errorMessage: null,
+    calibrationDetected: nextCal,
+    imageFingerprint: imgFp,
+    calibrationInputFingerprint: calInputFp,
+    calibrationVersion: makeCalVersion(String(nextPixelsPerCm)),
+  };
+}
+
+function buildLineageRecord(
+  views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
+  options: {
+    targetKind: 'product' | 'box';
+    targetId?: string;
+    materialType?: MaterialType;
+    establishedWallThicknessMm?: number | null;
+    refSpec?: CalibrationReferenceSpec;
+    reusedViewIds?: CaptureViewId[];
+    recomputedViewIds?: CaptureViewId[];
+    invalidatedAt?: string | null;
+  },
+  reconstructionStatus: DimensionSourceStatus,
+  dimensionsCm: { length: number; width: number; height: number } | null
+): MeasurementLineage {
+  const orderedIds: CaptureViewId[] = ['front', 'side', 'top', 'angled'];
+  const presentIds = orderedIds.filter((id) => Boolean(views[id]));
+  const viewFpSignature = presentIds
+    .map((id) => {
+      const v = views[id]!;
+      const fp = v.imageFingerprint ?? computeFingerprint(v.previewDataUrl);
+      return `${id}:${fp}:${v.valid ? '1' : '0'}`;
+    })
+    .join('|');
+  const calFpSignature = presentIds
+    .map((id) => {
+      const v = views[id]!;
+      return `${id}:${v.calibrationVersion ?? computeFingerprint(String(v.calibrationDetected?.pixelsPerCm ?? 0))}`;
+    })
+    .join('|');
+  const refSig = options.refSpec ? computeCalibrationInputFingerprint(options.refSpec) : 'default-ref';
+  const targetId = options.targetId || (options.targetKind === 'box' ? 'box-draft' : 'product-draft');
+
+  const imageSetVersion = `img-${computeFingerprint(`${options.targetKind}|${targetId}|${viewFpSignature || 'empty'}`)}`;
+  const calibrationVersion = `cal-${computeFingerprint(`${imageSetVersion}|${refSig}|${calFpSignature || 'none'}`)}`;
+  const reconstructionVersion = `rec-${computeFingerprint(
+    `${calibrationVersion}|${options.materialType ?? ''}|${options.establishedWallThicknessMm ?? ''}|${dimensionsCm ? `${dimensionsCm.length}x${dimensionsCm.width}x${dimensionsCm.height}` : 'none'}`
+  )}`;
+
+  const anyInvalid = presentIds.some((id) => !views[id]?.valid);
+  const processingStatus: PipelineProcessingStatus =
+    presentIds.length === 0
+      ? 'invalidated'
+      : anyInvalid || !dimensionsCm || reconstructionStatus === 'insufficient-data'
+        ? 'failed'
+        : 'valid';
+
+  const measurementResultVersion =
+    processingStatus === 'valid'
+      ? `meas-${computeFingerprint(`${reconstructionVersion}|${reconstructionStatus}`)}`
+      : `inv-${computeFingerprint(`${reconstructionVersion}|${processingStatus}`)}`;
+
+  return {
+    targetKind: options.targetKind,
+    targetId,
+    imageSetVersion,
+    calibrationVersion,
+    reconstructionVersion,
+    measurementResultVersion,
+    processingStatus,
+    reusedViewIds: options.reusedViewIds ?? [],
+    recomputedViewIds: options.recomputedViewIds ?? presentIds,
+    invalidatedAt: options.invalidatedAt ?? (processingStatus !== 'valid' ? new Date().toISOString() : null),
+  };
+}
+
+/**
+ * Diffs previous vs next capture views and reference config, selectively reuses provably unchanged
+ * view calibration results, invalidates dependent reconstruction outputs, and runs multi-view synthesis.
+ */
+export function reprocessMeasurementViews(params: {
+  targetKind: 'product' | 'box';
+  targetId: string;
+  previousViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>;
+  nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>;
+  refSpec: CalibrationReferenceSpec;
+  materialType?: MaterialType;
+  establishedWallThicknessMm?: number | null;
+  previousResult?: MultiViewReconstructionResult | null;
+  changedViewIds?: CaptureViewId[];
+}): {
+  views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>;
+  reconstruction: MultiViewReconstructionResult | null;
+} {
+  const orderedIds: CaptureViewId[] = ['front', 'side', 'top', 'angled'];
+  const nextRefFp = computeCalibrationInputFingerprint(params.refSpec);
+  const resolvedViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {};
+  const reusedViewIds: CaptureViewId[] = [];
+  const recomputedViewIds: CaptureViewId[] = [];
+  const explicitChanged = new Set(params.changedViewIds ?? []);
+
+  for (const id of orderedIds) {
+    const candidate = params.nextViews[id];
+    if (!candidate) {
+      if (params.previousViews[id]) {
+        recomputedViewIds.push(id);
+      }
+      continue;
+    }
+    const prev = params.previousViews[id];
+    const sameImage =
+      Boolean(prev) &&
+      !explicitChanged.has(id) &&
+      (prev?.imageFingerprint ?? prev?.previewDataUrl) ===
+        (candidate.imageFingerprint ?? candidate.previewDataUrl);
+    const sameRef = (candidate.calibrationInputFingerprint ?? '') === nextRefFp;
+
+    if (sameImage && sameRef) {
+      resolvedViews[id] = candidate;
+      reusedViewIds.push(id);
+    } else if (!sameRef) {
+      resolvedViews[id] = recalibrateCaptureView(candidate, params.targetKind, params.refSpec);
+      recomputedViewIds.push(id);
+    } else {
+      resolvedViews[id] = candidate;
+      recomputedViewIds.push(id);
+    }
+  }
+
+  if (Object.keys(resolvedViews).length === 0) {
+    return { views: resolvedViews, reconstruction: null };
+  }
+
+  const invalidatedAt =
+    recomputedViewIds.length > 0 || !params.previousResult
+      ? new Date().toISOString()
+      : params.previousResult?.lineage?.invalidatedAt ?? null;
+
+  const reconstruction = solveMultiViewReconstruction(resolvedViews, {
+    targetKind: params.targetKind,
+    materialType: params.materialType,
+    establishedWallThicknessMm: params.establishedWallThicknessMm,
+    targetId: params.targetId,
+    refSpec: params.refSpec,
+    reusedViewIds,
+    recomputedViewIds,
+    invalidatedAt,
+  });
+
+  return {
+    views: resolvedViews,
+    reconstruction,
   };
 }
 
@@ -2233,6 +2555,11 @@ export function solveMultiViewReconstruction(
     targetKind: 'product' | 'box';
     materialType?: MaterialType;
     establishedWallThicknessMm?: number | null;
+    targetId?: string;
+    refSpec?: CalibrationReferenceSpec;
+    reusedViewIds?: CaptureViewId[];
+    recomputedViewIds?: CaptureViewId[];
+    invalidatedAt?: string | null;
   }
 ): MultiViewReconstructionResult {
   const isBox = options.targetKind === 'box';
@@ -2240,6 +2567,7 @@ export function solveMultiViewReconstruction(
   const missingViews = required.filter((id) => !views[id] || !views[id]?.valid);
 
   if (missingViews.length > 0) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
@@ -2252,6 +2580,7 @@ export function solveMultiViewReconstruction(
       cautionMessage: isBox
         ? 'Upload calibrated Front, Side, and open Top/Interior box views with the calibration reference visible.'
         : 'Upload calibrated Front, Side, and Top product views with the calibration reference visible.',
+      lineage,
     };
   }
 
@@ -2267,6 +2596,7 @@ export function solveMultiViewReconstruction(
     !side.calibrationDetected ||
     !top.calibrationDetected
   ) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
@@ -2277,6 +2607,7 @@ export function solveMultiViewReconstruction(
       missingViews: [],
       summaryMessage: 'Insufficient calibration data across one or more views.',
       cautionMessage: 'Ensure both subject and calibration marker are clear in Front, Side, and Top views.',
+      lineage,
     };
   }
 
@@ -2293,6 +2624,7 @@ export function solveMultiViewReconstruction(
   const maxErrPct = Math.round(Math.max(errH, errW, errD) * 1000) / 10;
 
   if (maxErrPct > 25) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
       dimensionsCm: null,
@@ -2304,6 +2636,7 @@ export function solveMultiViewReconstruction(
       summaryMessage: `Cross-view scale mismatch (${maxErrPct}% discrepancy).`,
       cautionMessage:
         'Views disagree beyond tolerance (different camera distance, reference off-plane, perspective tilt, or mismatched objects). Retake aligned views.',
+      lineage,
     };
   }
 
@@ -2345,14 +2678,18 @@ export function solveMultiViewReconstruction(
   const status: DimensionSourceStatus =
     allCameraCalibrated && maxErrPct <= 12 && !wallUncertain ? 'verified' : 'estimated';
 
+  const dimsOut = { length: sorted[0], width: sorted[1], height: sorted[2] };
+  const lineage = buildLineageRecord(views, options, status, dimsOut);
+
   return {
     status,
-    dimensionsCm: { length: sorted[0], width: sorted[1], height: sorted[2] },
+    dimensionsCm: dimsOut,
     isInternalBox: isBox,
     wallDeductionMm,
     crossViewDiscrepancyPct: maxErrPct,
     cameraCalibrated: allCameraCalibrated,
     missingViews: [],
+    lineage,
     summaryMessage: isBox
       ? `Internal box dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (−${wallDeductionMm} mm walls, ${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`
       : `Product dimensions: ${sorted[0]} × ${sorted[1]} × ${sorted[2]} cm (${maxErrPct}% cross-view variance${hasAngled ? ', 4 views' : ''}).`,

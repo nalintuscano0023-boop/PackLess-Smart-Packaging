@@ -258,6 +258,13 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         })}
       </div>
 
+      {loadingSlot && (
+        <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)]/45 px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] flex items-center gap-1.5">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-text)] shrink-0" />
+          <span>Reprocessing {loadingSlot} view and dependent calibration stages…</span>
+        </div>
+      )}
+
       {/* Inline View Error / Reconstruction Status */}
       {(slotError || rejectedSlot?.errorMessage) && (
         <div
@@ -286,6 +293,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                 : reconstruction.status === 'estimated'
                   ? 'Estimated'
                   : 'Insufficient data'}
+              {reconstruction.lineage?.processingStatus === 'failed' && ' · Measurements invalidated'}
             </span>
             {reconstruction.dimensionsCm && (
               <span className="font-mono font-semibold">
@@ -295,6 +303,20 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             )}
           </div>
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>
+          {reconstruction.lineage && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-[10px] font-mono opacity-75">
+              <span>Images: {reconstruction.lineage.imageSetVersion}</span>
+              <span>Result: {reconstruction.lineage.measurementResultVersion}</span>
+              {reconstruction.lineage.recomputedViewIds.length > 0 && (
+                <span>
+                  Updated: {reconstruction.lineage.recomputedViewIds.join(', ')}
+                  {reconstruction.lineage.reusedViewIds.length > 0
+                    ? ` · Reused: ${reconstruction.lineage.reusedViewIds.join(', ')}`
+                    : ''}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

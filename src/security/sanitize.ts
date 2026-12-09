@@ -2,12 +2,15 @@ import {
   AllocationDeduction,
   AllocationRecord,
   BoxOption,
+  CaptureViewId,
   DecisionMode,
   DimensionUnit,
   MaterialType,
+  MeasurementLineage,
   OptimizationObjective,
   OptimizationSettings,
   PackagingCondition,
+  PipelineProcessingStatus,
   ProductSpec,
   SavedOptimization,
   SavedProduct,
@@ -142,6 +145,55 @@ export function sanitizeWeightUnit(value: unknown, fallback: WeightUnit = 'kg'):
     : fallback;
 }
 
+const VALID_PROCESSING_STATUSES: ReadonlySet<string> = new Set([
+  'idle',
+  'processing',
+  'valid',
+  'invalidated',
+  'failed',
+]);
+
+const VALID_VIEW_IDS: ReadonlySet<string> = new Set([
+  'front',
+  'side',
+  'top',
+  'angled',
+]);
+
+export function sanitizeMeasurementLineage(raw: unknown): MeasurementLineage | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const targetKind = raw.targetKind === 'box' ? 'box' : raw.targetKind === 'product' ? 'product' : null;
+  if (!targetKind) return undefined;
+  const imageSetVersion = sanitizeText(raw.imageSetVersion, 80);
+  const calibrationVersion = sanitizeText(raw.calibrationVersion, 80);
+  const reconstructionVersion = sanitizeText(raw.reconstructionVersion, 80);
+  const measurementResultVersion = sanitizeText(raw.measurementResultVersion, 80);
+  if (!imageSetVersion || !measurementResultVersion) return undefined;
+  const processingStatus: PipelineProcessingStatus =
+    typeof raw.processingStatus === 'string' && VALID_PROCESSING_STATUSES.has(raw.processingStatus)
+      ? (raw.processingStatus as PipelineProcessingStatus)
+      : 'idle';
+  const sanitizeViews = (val: unknown): CaptureViewId[] =>
+    Array.isArray(val)
+      ? val.filter((v): v is CaptureViewId => typeof v === 'string' && VALID_VIEW_IDS.has(v))
+      : [];
+  return {
+    targetKind,
+    targetId: sanitizeId(raw.targetId, targetKind === 'box' ? 'box' : 'prod'),
+    imageSetVersion,
+    calibrationVersion: calibrationVersion || imageSetVersion,
+    reconstructionVersion: reconstructionVersion || imageSetVersion,
+    measurementResultVersion,
+    processingStatus,
+    reusedViewIds: sanitizeViews(raw.reusedViewIds),
+    recomputedViewIds: sanitizeViews(raw.recomputedViewIds),
+    invalidatedAt:
+      typeof raw.invalidatedAt === 'string' && !Number.isNaN(Date.parse(raw.invalidatedAt))
+        ? raw.invalidatedAt
+        : null,
+  };
+}
+
 export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
   if (!isPlainObject(raw)) return null;
   const name = sanitizeText(raw.name, SECURITY_LIMITS.MAX_NAME_LENGTH);
@@ -160,6 +212,7 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
       : undefined;
 
   const sanitizedAssetPath = sanitizeDemoPhotoPath(raw.photoAssetPath);
+  const measurementLineage = sanitizeMeasurementLineage(raw.measurementLineage);
 
   return {
     name,
@@ -175,6 +228,7 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
     ...(category ? { category } : {}),
     ...(raw.hasPhoto || sanitizedAssetPath ? { hasPhoto: true } : {}),
     ...(sanitizedAssetPath ? { photoAssetPath: sanitizedAssetPath } : {}),
+    ...(measurementLineage ? { measurementLineage } : {}),
   };
 }
 
@@ -209,6 +263,7 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
       : 'good';
 
   const notes = sanitizeText(raw.notes, SECURITY_LIMITS.MAX_NOTES_LENGTH);
+  const measurementLineage = sanitizeMeasurementLineage(raw.measurementLineage);
 
   return {
     id: sanitizeId(raw.id, 'box'),
@@ -241,6 +296,7 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
     ...(sanitizeDemoPhotoPath(raw.photoAssetPath)
       ? { photoAssetPath: sanitizeDemoPhotoPath(raw.photoAssetPath) ?? undefined }
       : {}),
+    ...(measurementLineage ? { measurementLineage } : {}),
   };
 }
 

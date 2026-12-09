@@ -30,6 +30,7 @@ export interface ProductSpec {
   category?: ProductCategoryId;
   hasPhoto?: boolean;
   photoAssetPath?: string;
+  measurementLineage?: MeasurementLineage;
 }
 
 export type DecisionMode = 'balanced' | 'material-savings' | 'max-protection';
@@ -54,6 +55,7 @@ export interface BoxOption {
   dimensionsConfirmed?: boolean;
   isDemo?: boolean;
   photoAssetPath?: string;
+  measurementLineage?: MeasurementLineage;
 }
 
 export interface DemoBoxPreset {
@@ -104,6 +106,26 @@ export interface CalibrationReferenceSpec {
   label: string;
 }
 
+export type PipelineProcessingStatus =
+  | 'idle'
+  | 'processing'
+  | 'valid'
+  | 'invalidated'
+  | 'failed';
+
+export interface MeasurementLineage {
+  targetKind: 'product' | 'box';
+  targetId: string;
+  imageSetVersion: string;
+  calibrationVersion: string;
+  reconstructionVersion: string;
+  measurementResultVersion: string;
+  processingStatus: PipelineProcessingStatus;
+  reusedViewIds: CaptureViewId[];
+  recomputedViewIds: CaptureViewId[];
+  invalidatedAt: string | null;
+}
+
 export interface CapturedViewAnalysis {
   viewId: CaptureViewId;
   valid: boolean;
@@ -136,6 +158,12 @@ export interface CapturedViewAnalysis {
   suggestedName?: string;
   suggestedFragile?: boolean;
   suggestedKeepUpright?: boolean;
+  imageFingerprint?: string;
+  calibrationInputFingerprint?: string;
+  calibrationVersion?: string;
+  rawPixelsPerCmBase?: number | null;
+  rawMarkerKind?: CalibrationReferenceType | null;
+  rawMarkerRectSpanPx?: number | null;
 }
 
 export interface MultiViewReconstructionResult {
@@ -148,6 +176,7 @@ export interface MultiViewReconstructionResult {
   summaryMessage: string;
   cautionMessage: string;
   missingViews: CaptureViewId[];
+  lineage?: MeasurementLineage;
 }
 
 export interface ParsedBoxStamp {
@@ -397,6 +426,21 @@ export interface AllocationRecord {
   sourceInventory?: 'demo' | 'library';
 }
 
+export interface OptimizerInputAudit {
+  productTargetId: string;
+  productName: string;
+  productMeasurementVersion: string | null;
+  productImageSetVersion: string | null;
+  productDimsCm: { length: number; width: number; height: number };
+  boxes: Array<{
+    boxId: string;
+    boxName: string;
+    measurementVersion: string | null;
+    imageSetVersion: string | null;
+    internalDimsMm: DimensionsMm;
+  }>;
+}
+
 export interface OptimizationResult {
   valid: boolean;
   validationErrors: string[];
@@ -414,6 +458,7 @@ export interface OptimizationResult {
   comparison: OptimizationComparison | null;
   explanation: string[];
   minimumNeededInternalMm: DimensionsMm;
+  inputAudit?: OptimizerInputAudit;
 }
 
 export interface BatchItemInput {

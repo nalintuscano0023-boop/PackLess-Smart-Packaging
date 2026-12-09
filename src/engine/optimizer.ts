@@ -8,6 +8,7 @@ import {
   OptimizationObjective,
   OptimizationResult,
   OptimizationSettings,
+  OptimizerInputAudit,
   OrientedProduct,
   ProductSpec,
   SmartAlert,
@@ -303,6 +304,26 @@ export function evaluateBox(
     };
   }
 
+  if (
+    box.measurementLineage &&
+    (box.measurementLineage.processingStatus === 'invalidated' ||
+      box.measurementLineage.processingStatus === 'failed')
+  ) {
+    return {
+      box,
+      internalMm,
+      externalMm,
+      internalVolumeCm3,
+      externalVolumeCm3,
+      externalSurfaceAreaCm2,
+      estimatedCardboardMassG,
+      status: 'rejected',
+      rejectionReason:
+        'Box image measurement was invalidated or failed; capture valid views to update dimensions.',
+      warnings: ['Invalidated or failed box measurement'],
+    };
+  }
+
   if (settings.ignoreOutOfStock && box.availableQty !== null && box.availableQty <= 0) {
     return {
       box,
@@ -510,6 +531,16 @@ export function validateProduct(product: ProductSpec): string[] {
     if (!Number.isFinite(grams) || grams > SECURITY_LIMITS.MAX_WEIGHT_G) {
       errors.push('Product weight exceeds maximum supported limit (50,000 kg).');
     }
+  }
+
+  if (
+    product.measurementLineage &&
+    (product.measurementLineage.processingStatus === 'invalidated' ||
+      product.measurementLineage.processingStatus === 'failed')
+  ) {
+    errors.push(
+      'Product image measurement was invalidated or failed. Reprocess valid photos before optimizing.'
+    );
   }
   return errors;
 }
@@ -1045,6 +1076,27 @@ export function optimizePackaging(
     product.keepUpright
   );
 
+  const buildInputAudit = (resolvedBoxEvals?: BoxEvaluation[]): OptimizerInputAudit => ({
+    productTargetId: product.measurementLineage?.targetId ?? 'current-product',
+    productName: product.name,
+    productMeasurementVersion: product.measurementLineage?.measurementResultVersion ?? null,
+    productImageSetVersion: product.measurementLineage?.imageSetVersion ?? null,
+    productDimsCm: {
+      length: Number((productDimsMm.length / 10).toFixed(2)),
+      width: Number((productDimsMm.width / 10).toFixed(2)),
+      height: Number((productDimsMm.height / 10).toFixed(2)),
+    },
+    boxes: (resolvedBoxEvals ?? boxes.map((b) => ({ box: b, internalMm: resolveBoxDimensionsMm(b).internalMm }))).map(
+      (ev) => ({
+        boxId: ev.box.id,
+        boxName: ev.box.name,
+        measurementVersion: ev.box.measurementLineage?.measurementResultVersion ?? null,
+        imageSetVersion: ev.box.measurementLineage?.imageSetVersion ?? null,
+        internalDimsMm: ev.internalMm,
+      })
+    ),
+  });
+
   if (validationErrors.length > 0) {
     return {
       valid: false,
@@ -1063,6 +1115,7 @@ export function optimizePackaging(
       comparison: null,
       explanation: ['Fix product dimensions and weight inputs to run optimization.'],
       minimumNeededInternalMm,
+      inputAudit: buildInputAudit(),
     };
   }
 
@@ -1267,6 +1320,7 @@ export function optimizePackaging(
     comparison,
     explanation,
     minimumNeededInternalMm,
+    inputAudit: buildInputAudit(orderedEvaluations),
   };
 }
 

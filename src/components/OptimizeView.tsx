@@ -35,6 +35,7 @@ import {
   CapturedViewAnalysis,
   DecisionMode,
   DimensionUnit,
+  MultiViewReconstructionResult,
   OptimizationObjective,
   OptimizationResult,
   OptimizationSettings,
@@ -49,7 +50,7 @@ import {
 } from '../data/presets';
 import {
   DEFAULT_CALIBRATION_REFERENCES,
-  solveMultiViewReconstruction,
+  reprocessMeasurementViews,
 } from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
 import {
@@ -67,7 +68,7 @@ import {
 import { SECURITY_LIMITS, sanitizeExportFilename } from '../security/sanitize';
 import { BoxComparisonVisual } from './BoxComparisonVisual';
 import { BatchOptimizePanel } from './BatchOptimizePanel';
-import { BoxPhotoUploadCard } from './BoxPhotoUploadCard';
+import { BoxPhotoUploadCard, BoxPipelineStatus } from './BoxPhotoUploadCard';
 import { LibraryView } from './LibraryView';
 import { MultiViewCaptureGrid } from './MultiViewCaptureGrid';
 import { WhatIfSimulatorPanel } from './WhatIfSimulatorPanel';
@@ -174,10 +175,21 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const [productViews, setProductViews] = useState<
     Partial<Record<CaptureViewId, CapturedViewAnalysis>>
   >({});
+  const [productReconstruction, setProductReconstruction] =
+    useState<MultiViewReconstructionResult | null>(null);
   const [productPhotoValid, setProductPhotoValid] = useState(false);
   const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
   const [boxUploadValid, setBoxUploadValid] = useState(false);
   const [boxUploadRejected, setBoxUploadRejected] = useState(false);
+  const [activeMeasuredBoxId, setActiveMeasuredBoxId] = useState<string | null>(null);
+  const [boxPipelineState, setBoxPipelineState] = useState<BoxPipelineStatus>({
+    targetBoxId: null,
+    hasActiveViews: false,
+    valid: false,
+    rejected: false,
+    pendingConfirm: false,
+    reconstruction: null,
+  });
 
   const getBoxThumb = (box: BoxOption): string | undefined =>
     boxPhotos[box.id] ?? box.photoAssetPath;
@@ -228,32 +240,58 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     selectedProductId && savedProducts.some((p) => p.id === selectedProductId)
   );
 
-  const productReconstruction = useMemo(
-    () =>
-      Object.keys(productViews).length > 0
-        ? solveMultiViewReconstruction(productViews, { targetKind: 'product' })
-        : null,
-    [productViews]
-  );
+  const runProductPipeline = (
+    nextRawViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
+    nextRefSpec: CalibrationReferenceSpec,
+    changedIds?: CaptureViewId[]
+  ) => {
+    const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
+      targetKind: 'product',
+      targetId: selectedProductId || 'current-product',
+      previousViews: productViews,
+      nextViews: nextRawViews,
+      refSpec: nextRefSpec,
+      previousResult: productReconstruction,
+      changedViewIds: changedIds,
+    });
 
-  // Automatically trigger 3D reconstruction & populate Product L x W x H when required calibrated views are ready
-  useEffect(() => {
-    const viewList = Object.values(productViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
-    if (viewList.length === 0) return;
+    setProductViews(resolvedViews);
+    setProductReconstruction(reconstruction);
+
+    const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
+    if (viewList.length === 0) {
+      setProductPhotoUrl(null);
+      setProductPhotoValid(false);
+      setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      if (product.hasPhoto || product.photoAssetPath || product.measurementLineage) {
+        onChangeProduct({
+          ...product,
+          length: 0,
+          width: 0,
+          height: 0,
+          hasPhoto: false,
+          photoAssetPath: undefined,
+          measurementLineage: undefined,
+        });
+      }
+      return;
+    }
 
     const rejected = viewList.some((v) => !v.valid);
     const frontPreview =
-      productViews.front?.previewDataUrl ??
-      productViews.top?.previewDataUrl ??
-      productViews.side?.previewDataUrl ??
+      resolvedViews.front?.previewDataUrl ??
+      resolvedViews.top?.previewDataUrl ??
+      resolvedViews.side?.previewDataUrl ??
       null;
     setProductPhotoUrl(frontPreview);
 
-    if (productReconstruction?.dimensionsCm && !rejected) {
-      const dims = productReconstruction.dimensionsCm;
-      const metaView = productViews.front ?? productViews.side ?? productViews.top;
+    if (reconstruction?.dimensionsCm && !rejected) {
+      const dims = reconstruction.dimensionsCm;
+      const metaView = resolvedViews.front ?? resolvedViews.side ?? resolvedViews.top;
       setProductPhotoValid(true);
-      setHasEstimatedDims(productReconstruction.status === 'estimated');
+      setHasEstimatedDims(reconstruction.status !== 'verified');
+      setSubmitError(null);
       onChangeProduct({
         ...product,
         name:
@@ -267,6 +305,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         dimensionUnit: 'cm',
         hasPhoto: true,
         photoAssetPath: undefined,
+        measurementLineage: reconstruction.lineage,
         ...(metaView && !product.name.trim()
           ? {
               fragile: Boolean(metaView.suggestedFragile),
@@ -275,40 +314,60 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           : {}),
       });
     } else {
+      // Prevent stale product dimensions or previous optimization results from surviving failed/incomplete replacement
       setProductPhotoValid(false);
       setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      onChangeProduct({
+        ...product,
+        length: 0,
+        width: 0,
+        height: 0,
+        hasPhoto: false,
+        photoAssetPath: undefined,
+        measurementLineage: reconstruction?.lineage,
+      });
     }
-  }, [productViews, productReconstruction]);
+  };
 
   const handleUpdateProductView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
-    setProductViews((prev) => ({ ...prev, [viewId]: result }));
+    runProductPipeline({ ...productViews, [viewId]: result }, productRefSpec, [viewId]);
   };
 
   const handleRemoveProductView = (viewId: CaptureViewId) => {
-    setProductViews((prev) => {
-      const next = { ...prev };
-      delete next[viewId];
-      if (Object.keys(next).length === 0) {
-        setProductPhotoUrl(null);
-        setProductPhotoValid(false);
-        setHasEstimatedDims(false);
-        if (product.hasPhoto || product.photoAssetPath) {
-          onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
-        }
-      }
-      return next;
-    });
+    setJustSavedOpt(false);
+    setJustSavedProduct(false);
+    const next = { ...productViews };
+    delete next[viewId];
+    runProductPipeline(next, productRefSpec, [viewId]);
+  };
+
+  const handleChangeProductRefSpec = (nextSpec: CalibrationReferenceSpec) => {
+    setProductRefSpec(nextSpec);
+    if (Object.keys(productViews).length > 0) {
+      runProductPipeline(productViews, nextSpec);
+    }
   };
 
   const handleClearProductPhoto = () => {
     setProductPhotoUrl(null);
     setProductViews({});
+    setProductReconstruction(null);
     setProductPhotoValid(false);
     setHasEstimatedDims(false);
-    if (product.hasPhoto || product.photoAssetPath) {
-      onChangeProduct({ ...product, hasPhoto: false, photoAssetPath: undefined });
+    setSubmittedRun(null);
+    if (product.hasPhoto || product.photoAssetPath || product.measurementLineage) {
+      onChangeProduct({
+        ...product,
+        length: 0,
+        width: 0,
+        height: 0,
+        hasPhoto: false,
+        photoAssetPath: undefined,
+        measurementLineage: undefined,
+      });
     }
   };
 
@@ -325,21 +384,36 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     [boxes, selectedBoxIds]
   );
 
+  const hasActiveProductViews = Object.keys(productViews).length > 0;
   const rejectedProductView = Object.values(productViews).find((v) => v && !v.valid);
   const isProductPhotoRejected = Boolean(rejectedProductView);
   const productPhotoError = rejectedProductView?.errorMessage ?? null;
+  const productLineageBroken =
+    product.measurementLineage?.processingStatus === 'failed' ||
+    product.measurementLineage?.processingStatus === 'invalidated';
   const hasValidatedProductPhoto =
     !isProductPhotoRejected &&
-    (productPhotoValid ||
-      Boolean(
-        isSavedProductActive &&
-          product.hasPhoto &&
-          (boxPhotos[selectedProductId] ?? product.photoAssetPath)
-      ));
+    !productLineageBroken &&
+    (hasActiveProductViews
+      ? productPhotoValid && Boolean(productReconstruction?.dimensionsCm)
+      : productPhotoValid ||
+        Boolean(
+          isSavedProductActive &&
+            product.hasPhoto &&
+            (boxPhotos[selectedProductId] ?? product.photoAssetPath)
+        ));
   const hasValidatedBoxPhoto =
     !boxUploadRejected &&
-    (boxUploadValid ||
-      activeBoxes.some((b) => Boolean(b.hasPhoto && (boxPhotos[b.id] ?? b.photoAssetPath))));
+    !boxPipelineState.pendingConfirm &&
+    (boxPipelineState.hasActiveViews
+      ? boxPipelineState.valid && Boolean(boxPipelineState.reconstruction?.dimensionsCm)
+      : boxUploadValid ||
+        activeBoxes.some(
+          (b) =>
+            Boolean(b.hasPhoto && (boxPhotos[b.id] ?? b.photoAssetPath)) &&
+            b.measurementLineage?.processingStatus !== 'failed' &&
+            b.measurementLineage?.processingStatus !== 'invalidated'
+        ));
 
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
   const canOptimize =
@@ -353,10 +427,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     const boxSig = activeBoxes
       .map(
         (b) =>
-          `${b.id}:${b.length}x${b.width}x${b.height}:${b.dimensionUnit}:${b.dimensionBasis}:${b.materialType}:${b.availableQty ?? 'any'}:${b.condition ?? 'good'}`
+          `${b.id}:${b.length}x${b.width}x${b.height}:${b.dimensionUnit}:${b.dimensionBasis}:${b.materialType}:${b.availableQty ?? 'any'}:${b.condition ?? 'good'}:${b.measurementLineage?.measurementResultVersion ?? ''}`
       )
       .join('|');
-    const prodSig = `${product.name}|${product.length}x${product.width}x${product.height}:${product.dimensionUnit}|${product.weight}${product.weightUnit}|${product.fragile}|${product.allowRotation}|${product.keepUpright}`;
+    const prodSig = `${product.name}|${product.length}x${product.width}x${product.height}:${product.dimensionUnit}|${product.weight}${product.weightUnit}|${product.fragile}|${product.allowRotation}|${product.keepUpright}|${product.measurementLineage?.measurementResultVersion ?? ''}`;
     const setSig = `${settings.decisionMode}|${settings.preferReusable}|${settings.nonFragileClearanceMm}|${settings.fragileClearanceMm}|${settings.optimizeBy}|${settings.ignoreOutOfStock}`;
     return `${prodSig}__${boxSig}__${baselineBoxId}__${orderQty}__${setSig}`;
   }, [activeBoxes, product, baselineBoxId, orderQty, settings]);
@@ -447,6 +521,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setHasEstimatedDims(false);
     const savedPhoto = boxPhotos[found.id] ?? null;
     setProductViews({});
+    setProductReconstruction(null);
     setProductPhotoUrl(savedPhoto);
     setProductPhotoValid(Boolean(found.hasPhoto && (savedPhoto ?? found.photoAssetPath)));
     setOrderQty(found.defaultOrderQty || 1);
@@ -713,10 +788,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </button>
               </div>
 
-              <MultiViewCaptureGrid
+      <MultiViewCaptureGrid
                 targetKind="product"
                 refSpec={productRefSpec}
-                onChangeRefSpec={setProductRefSpec}
+                onChangeRefSpec={handleChangeProductRefSpec}
                 views={productViews}
                 onUpdateView={handleUpdateProductView}
                 onRemoveView={handleRemoveProductView}
@@ -989,15 +1064,69 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 <BoxPhotoUploadCard
                   compact
                   initialBox={editingQuickBox}
+                  activeTargetBoxId={activeMeasuredBoxId}
                   initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
                   defaultUnit={product.dimensionUnit}
                   onBoxValidationChange={(valid, rejected) => {
                     setBoxUploadValid(valid);
                     setBoxUploadRejected(rejected);
                   }}
+                  onPipelineStateChange={(nextState) => {
+                    setBoxPipelineState(nextState);
+                    if (
+                      nextState.hasActiveViews &&
+                      (!nextState.valid || nextState.rejected || nextState.pendingConfirm)
+                    ) {
+                      setSubmittedRun(null);
+                      const targetId = nextState.targetBoxId;
+                      if (targetId && (!nextState.valid || nextState.rejected)) {
+                        const existingBox = boxes.find((b) => b.id === targetId);
+                        if (
+                          existingBox &&
+                          existingBox.measurementLineage?.processingStatus !== 'failed' &&
+                          existingBox.measurementLineage?.processingStatus !== 'invalidated'
+                        ) {
+                          onSaveBox({
+                            ...existingBox,
+                            dimensionsConfirmed: false,
+                            measurementLineage: nextState.reconstruction?.lineage
+                              ? { ...nextState.reconstruction.lineage, targetId }
+                              : {
+                                  targetKind: 'box',
+                                  targetId,
+                                  imageSetVersion: 'invalidated',
+                                  calibrationVersion: 'invalidated',
+                                  reconstructionVersion: 'invalidated',
+                                  measurementResultVersion: 'invalidated',
+                                  processingStatus: nextState.rejected ? 'failed' : 'invalidated',
+                                  reusedViewIds: [],
+                                  recomputedViewIds: [],
+                                  invalidatedAt: new Date().toISOString(),
+                                },
+                          });
+                        }
+                      }
+                    }
+                  }}
+                  onStartNewBox={() => {
+                    setActiveMeasuredBoxId(null);
+                    setBoxPipelineState({
+                      targetBoxId: null,
+                      hasActiveViews: false,
+                      valid: false,
+                      rejected: false,
+                      pendingConfirm: false,
+                      reconstruction: null,
+                    });
+                    setBoxUploadValid(false);
+                    setBoxUploadRejected(false);
+                  }}
                   onSaveBoxWithPhoto={(newBox, photoUrl) => {
                     onSaveBox(newBox, photoUrl);
                     setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
+                    if (!editingQuickBox) {
+                      setActiveMeasuredBoxId(newBox.id);
+                    }
                     setEditingQuickBox(null);
                   }}
                   onCancel={
@@ -1063,7 +1192,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteBox(box.id)}
+                          onClick={() => {
+                            if (activeMeasuredBoxId === box.id) {
+                              setActiveMeasuredBoxId(null);
+                            }
+                            onDeleteBox(box.id);
+                          }}
                           aria-label={`Remove ${box.name}`}
                           title="Delete saved box"
                           className="p-1 rounded hover:bg-[var(--rose-bg)] text-[var(--rose-text)] cursor-pointer"
@@ -1134,15 +1268,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           ? 'Upload a valid product photo above before optimizing.'
                           : boxUploadRejected
                             ? 'Replace or remove the rejected box upload image before optimizing.'
-                            : !hasValidatedBoxPhoto
-                              ? 'Upload a valid cardboard box photo above before optimizing.'
-                              : hasEstimatedDims
-                                ? 'Confirm estimated product dimensions above before optimizing.'
-                                : activeBoxes.length === 0
-                                  ? boxUploadValid
-                                    ? 'Click "Confirm & Save Box" above to add your box to optimization.'
-                                    : 'No boxes added yet. Add your available shipping boxes to begin.'
-                                  : liveValidationErrors[0])}
+                            : boxPipelineState.pendingConfirm
+                              ? 'Box images updated — click "Save Box Changes" above before optimizing.'
+                              : !hasValidatedBoxPhoto
+                                ? 'Upload a valid cardboard box photo above before optimizing.'
+                                : hasEstimatedDims
+                                  ? 'Confirm estimated product dimensions above before optimizing.'
+                                  : activeBoxes.length === 0
+                                    ? boxUploadValid
+                                      ? 'Click "Confirm & Save Box" above to add your box to optimization.'
+                                      : 'No boxes added yet. Add your available shipping boxes to begin.'
+                                    : liveValidationErrors[0])}
                   </span>
                 </div>
               )}
@@ -2066,6 +2202,15 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <dt className="font-semibold text-[var(--text-primary)]">Trade-Offs</dt>
                         <dd className="text-[var(--text-secondary)]">{result.structuredExplanation.tradeOffs}</dd>
                       </div>
+                      {result.inputAudit && (
+                        <div className="sm:col-span-2 pt-1 border-t border-[var(--border-default)] font-mono text-[10px] text-[var(--text-secondary)]">
+                          Input Version Trace · Product ({result.inputAudit.productDimsCm.length}×{result.inputAudit.productDimsCm.width}×{result.inputAudit.productDimsCm.height} cm):{' '}
+                          {result.inputAudit.productMeasurementVersion ?? 'manual'} · Active boxes:{' '}
+                          {result.inputAudit.boxes
+                            .map((b) => `${b.boxName}=${b.measurementVersion ?? 'library'}`)
+                            .join(', ')}
+                        </div>
+                      )}
                     </dl>
                   )}
 
