@@ -26,6 +26,7 @@ interface MultiViewCaptureGridProps {
   onChangeRefSpec: (next: CalibrationReferenceSpec) => void;
   views: Partial<Record<CaptureViewId, CapturedViewAnalysis>>;
   onUpdateView: (viewId: CaptureViewId, result: CapturedViewAnalysis) => void;
+  onReplaceAllViews?: (nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>) => void;
   onRemoveView: (viewId: CaptureViewId) => void;
   reconstruction: MultiViewReconstructionResult | null;
 }
@@ -33,28 +34,43 @@ interface MultiViewCaptureGridProps {
 interface DemoExampleSpec {
   id: string;
   label: string;
-  imagePath: string;
-  filename: string;
+  categoryLabel: string;
+  views: Record<CaptureViewId, { imagePath: string; filename: string }>;
 }
 
 const PRODUCT_DEMO_EXAMPLES: readonly DemoExampleSpec[] = [
   {
     id: 'demo-smartphone',
     label: 'Smartphone',
-    imagePath: '/demo-products/smartphone.png',
-    filename: 'smartphone-demo.png',
+    categoryLabel: 'Electronics',
+    views: {
+      front: { imagePath: '/demo-products/smartphone-front.png', filename: 'smartphone-front-demo.png' },
+      side: { imagePath: '/demo-products/smartphone-side.png', filename: 'smartphone-side-demo.png' },
+      top: { imagePath: '/demo-products/smartphone-top.png', filename: 'smartphone-top-demo.png' },
+      angled: { imagePath: '/demo-products/smartphone-angled.png', filename: 'smartphone-angled-demo.png' },
+    },
   },
   {
     id: 'demo-water-bottle',
     label: 'Water Bottle',
-    imagePath: '/demo-products/water-bottle.png',
-    filename: 'water-bottle-demo.png',
+    categoryLabel: 'Drinkware',
+    views: {
+      front: { imagePath: '/demo-products/water-bottle-front.png', filename: 'water-bottle-front-demo.png' },
+      side: { imagePath: '/demo-products/water-bottle-side.png', filename: 'water-bottle-side-demo.png' },
+      top: { imagePath: '/demo-products/water-bottle-top.png', filename: 'water-bottle-top-demo.png' },
+      angled: { imagePath: '/demo-products/water-bottle-angled.png', filename: 'water-bottle-angled-demo.png' },
+    },
   },
   {
     id: 'demo-running-shoe',
     label: 'Running Shoe',
-    imagePath: '/demo-products/shoes.png',
-    filename: 'running-shoe-demo.png',
+    categoryLabel: 'Footwear',
+    views: {
+      front: { imagePath: '/demo-products/running-shoe-front.png', filename: 'running-shoe-front-demo.png' },
+      side: { imagePath: '/demo-products/running-shoe-side.png', filename: 'running-shoe-side-demo.png' },
+      top: { imagePath: '/demo-products/running-shoe-top.png', filename: 'running-shoe-top-demo.png' },
+      angled: { imagePath: '/demo-products/running-shoe-angled.png', filename: 'running-shoe-angled-demo.png' },
+    },
   },
 ];
 
@@ -62,20 +78,35 @@ const BOX_DEMO_EXAMPLES: readonly DemoExampleSpec[] = [
   {
     id: 'demo-small-box',
     label: 'Small Shipping Box',
-    imagePath: '/demo-boxes/small-box.png',
-    filename: 'small-box-demo.png',
+    categoryLabel: 'Small Carton',
+    views: {
+      front: { imagePath: '/demo-boxes/small-box-front.png', filename: 'small-box-front-demo.png' },
+      side: { imagePath: '/demo-boxes/small-box-side.png', filename: 'small-box-side-demo.png' },
+      top: { imagePath: '/demo-boxes/small-box-top.png', filename: 'small-box-top-demo.png' },
+      angled: { imagePath: '/demo-boxes/small-box-angled.png', filename: 'small-box-angled-demo.png' },
+    },
   },
   {
     id: 'demo-medium-box',
     label: 'Medium Shipping Box',
-    imagePath: '/demo-boxes/medium-box.png',
-    filename: 'medium-box-demo.png',
+    categoryLabel: 'Medium Carton',
+    views: {
+      front: { imagePath: '/demo-boxes/medium-box-front.png', filename: 'medium-box-front-demo.png' },
+      side: { imagePath: '/demo-boxes/medium-box-side.png', filename: 'medium-box-side-demo.png' },
+      top: { imagePath: '/demo-boxes/medium-box-top.png', filename: 'medium-box-top-demo.png' },
+      angled: { imagePath: '/demo-boxes/medium-box-angled.png', filename: 'medium-box-angled-demo.png' },
+    },
   },
   {
     id: 'demo-large-box',
     label: 'Large Shipping Box',
-    imagePath: '/demo-boxes/large-box.png',
-    filename: 'large-box-demo.png',
+    categoryLabel: 'Large Carton',
+    views: {
+      front: { imagePath: '/demo-boxes/large-box-front.png', filename: 'large-box-front-demo.png' },
+      side: { imagePath: '/demo-boxes/large-box-side.png', filename: 'large-box-side-demo.png' },
+      top: { imagePath: '/demo-boxes/large-box-top.png', filename: 'large-box-top-demo.png' },
+      angled: { imagePath: '/demo-boxes/large-box-angled.png', filename: 'large-box-angled-demo.png' },
+    },
   },
 ];
 
@@ -85,9 +116,9 @@ const VIEW_SLOTS: Array<{
   boxLabel: string;
   required: boolean;
 }> = [
-  { id: 'front', productLabel: 'Front View', boxLabel: 'Front View', required: true },
-  { id: 'side', productLabel: 'Side View', boxLabel: 'Side View', required: true },
-  { id: 'top', productLabel: 'Top View', boxLabel: 'Top / Interior', required: true },
+  { id: 'front', productLabel: 'Front View', boxLabel: 'Front Exterior', required: true },
+  { id: 'side', productLabel: 'Side View', boxLabel: 'Side Exterior', required: true },
+  { id: 'top', productLabel: 'Top View', boxLabel: 'Top / Open Box', required: true },
   { id: 'angled', productLabel: 'Angled View', boxLabel: 'Interior / Angled', required: false },
 ];
 
@@ -97,6 +128,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   onChangeRefSpec,
   views,
   onUpdateView,
+  onReplaceAllViews,
   onRemoveView,
   reconstruction,
 }) => {
@@ -138,50 +170,88 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   };
 
   const handleSelectDemo = async (demo: DemoExampleSpec) => {
-    // Toggle off cleanly if clicking the active demo card
-    if (activeDemoId === demo.id && views.front?.isDemoExample) {
+    const viewIds: CaptureViewId[] = ['front', 'side', 'top', 'angled'];
+    const hasAnyUserView = viewIds.some((id) => views[id] && !views[id]?.isDemoExample);
+    const allCurrentDemo =
+      activeDemoId === demo.id &&
+      viewIds.some((id) => Boolean(views[id]?.isDemoExample)) &&
+      !hasAnyUserView;
+
+    // Toggle off cleanly if clicking the active demo card while no real user photos are loaded
+    if (allCurrentDemo) {
       setActiveDemoId(null);
       setSlotError(null);
-      onRemoveView('front');
+      if (onReplaceAllViews) {
+        onReplaceAllViews({});
+      } else {
+        for (const id of viewIds) {
+          onRemoveView(id);
+        }
+      }
       return;
     }
-    // Protect existing user-uploaded Front view from accidental overwrite
-    if (views.front && !views.front.isDemoExample) {
+
+    // Protect existing real user-uploaded photos from accidental overwrite
+    if (hasAnyUserView) {
       setSlotError(
-        'Remove or replace your uploaded Front photo before loading a demo example.'
+        'Remove or clear your uploaded photos before loading a 4-view demo example.'
       );
       return;
     }
+
     setSlotError(null);
     setLoadingDemoId(demo.id);
-    setLoadingSlot('front');
     try {
-      const res = await fetch(demo.imagePath);
-      if (!res.ok) {
-        throw new Error(`Could not load ${demo.label} demo image.`);
+      const entries = await Promise.all(
+        viewIds.map(async (viewId) => {
+          const asset = demo.views[viewId];
+          const res = await fetch(asset.imagePath);
+          if (!res.ok) {
+            throw new Error(`Could not load ${demo.label} (${viewId}) demo image.`);
+          }
+          const blob = await res.blob();
+          const file = new File([blob], asset.filename, {
+            type: blob.type || 'image/png',
+          });
+          const analyzed = await analyzeCaptureView(file, viewId, targetKind, refSpec);
+          const demoResult: CapturedViewAnalysis = {
+            ...analyzed,
+            isDemoExample: true,
+          };
+          return [viewId, demoResult] as const;
+        })
+      );
+
+      const nextAll: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {};
+      for (const [viewId, demoResult] of entries) {
+        nextAll[viewId] = demoResult;
       }
-      const blob = await res.blob();
-      const file = new File([blob], demo.filename, { type: blob.type || 'image/png' });
-      const analyzed = await analyzeCaptureView(file, 'front', targetKind, refSpec);
-      const demoResult: CapturedViewAnalysis = {
-        ...analyzed,
-        isDemoExample: true,
-      };
+
       setActiveDemoId(demo.id);
-      onUpdateView('front', demoResult);
-      if (!demoResult.valid && demoResult.errorMessage) {
-        const prefix = demoResult.viewIdentificationSummary
-          ? `${demoResult.viewIdentificationSummary} · `
+      if (onReplaceAllViews) {
+        onReplaceAllViews(nextAll);
+      } else {
+        for (const [viewId, demoResult] of entries) {
+          onUpdateView(viewId, demoResult);
+        }
+      }
+
+      const firstInvalid = entries.find(([, r]) => !r.valid && r.errorMessage);
+      if (firstInvalid) {
+        const [invalidViewId, invalidResult] = firstInvalid;
+        const prefix = invalidResult.viewIdentificationSummary
+          ? `${invalidResult.viewIdentificationSummary} · `
           : '';
-        setSlotError(`DEMO (${demo.label}): ${prefix}${demoResult.errorMessage}`);
+        setSlotError(
+          `DEMO (${demo.label} · ${invalidViewId.toUpperCase()}): ${prefix}${invalidResult.errorMessage}`
+        );
       }
     } catch (err) {
       setSlotError(
-        err instanceof Error ? err.message : `Could not load ${demo.label} demo image.`
+        err instanceof Error ? err.message : `Could not load ${demo.label} demo views.`
       );
     } finally {
       setLoadingDemoId(null);
-      setLoadingSlot(null);
     }
   };
 
@@ -316,7 +386,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {VIEW_SLOTS.map((slot) => {
           const viewData = views[slot.id];
-          const isBusy = loadingSlot === slot.id;
+          const isBusy = loadingSlot === slot.id || Boolean(loadingDemoId);
           const label = targetKind === 'box' ? slot.boxLabel : slot.productLabel;
           const ariaLabel = `Upload ${targetKind} ${slot.id} view`;
 
@@ -375,7 +445,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                     <img
                       src={viewData.previewDataUrl}
                       alt={`${targetKind} ${label} preview`}
-                      className="w-full h-12 object-cover rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
+                      className="w-full h-12 object-contain rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
                     />
                     {viewData.isDemoExample && (
                       <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-white text-[9px] font-semibold leading-tight shadow-xs">
@@ -395,7 +465,10 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       type="button"
                       onClick={() => {
                         setSlotError(null);
-                        if (slot.id === 'front') setActiveDemoId(null);
+                        const hasOtherDemo = VIEW_SLOTS.some(
+                          (s) => s.id !== slot.id && views[s.id]?.isDemoExample
+                        );
+                        if (!hasOtherDemo) setActiveDemoId(null);
                         onRemoveView(slot.id);
                       }}
                       className="inline-flex items-center gap-0.5 text-[var(--rose-text)] font-medium hover:underline cursor-pointer"
@@ -486,14 +559,14 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         </div>
       )}
 
-      {/* Try a demo: strictly 3 selectable example images per upload section */}
+      {/* Try a demo: strictly 3 selectable 4-view example sets per upload section */}
       <div className="pt-2 border-t border-[var(--border-default)] space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
             Try a demo
           </span>
           <span className="text-[10px] text-[var(--text-secondary)]">
-            Demo example · runs real validation (uncalibrated)
+            Demo examples · auto-fills all 4 views (uncalibrated)
           </span>
         </div>
         <div
@@ -501,7 +574,9 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           aria-label={targetKind === 'box' ? 'Box demo photos' : 'Product demo photos'}
         >
           {demoExamples.map((demo) => {
-            const isSelected = activeDemoId === demo.id && Boolean(views.front?.isDemoExample);
+            const isSelected =
+              activeDemoId === demo.id &&
+              VIEW_SLOTS.some((s) => Boolean(views[s.id]?.isDemoExample));
             const isLoadingThis = loadingDemoId === demo.id;
             return (
               <button
@@ -518,16 +593,19 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
               >
                 <div className="relative overflow-hidden rounded border border-[var(--border-default)] bg-[var(--bg-surface)]">
                   <img
-                    src={demo.imagePath}
+                    src={demo.views.front.imagePath}
                     alt={`${demo.label} demo example`}
-                    className="w-full h-11 object-cover"
+                    className="w-full h-11 object-contain"
                   />
+                  <span className="absolute top-0.5 left-0.5 rounded px-1 py-0.2 bg-[var(--brand-primary)]/90 text-white text-[8px] font-semibold tracking-wide">
+                    4 views
+                  </span>
                   <span className="absolute top-0.5 right-0.5 rounded px-1 py-0.2 bg-black/65 text-white text-[8px] font-semibold uppercase tracking-wide">
                     Demo
                   </span>
                 </div>
                 <span className="text-[10px] font-medium text-[var(--text-primary)] leading-tight truncate">
-                  {isLoadingThis ? 'Checking…' : demo.label}
+                  {isLoadingThis ? 'Loading 4 views…' : demo.label}
                 </span>
               </button>
             );

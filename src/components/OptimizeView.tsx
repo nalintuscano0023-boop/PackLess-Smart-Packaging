@@ -331,6 +331,81 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
   };
 
+  const handleReplaceAllProductViews = (
+    nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>
+  ) => {
+    setJustSavedOpt(false);
+    setJustSavedProduct(false);
+    const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
+      targetKind: 'product',
+      targetId: selectedProductId || 'current-product',
+      previousViews: {},
+      nextViews,
+      refSpec: productRefSpec,
+      previousResult: null,
+      changedViewIds: ['front', 'side', 'top', 'angled'],
+    });
+    setProductViews(resolvedViews);
+    setProductReconstruction(reconstruction);
+
+    const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
+    if (viewList.length === 0) {
+      setProductPhotoUrl(null);
+      setProductPhotoValid(false);
+      setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      if (product.hasPhoto || product.photoAssetPath || product.measurementLineage) {
+        onChangeProduct({
+          ...product,
+          length: 0,
+          width: 0,
+          height: 0,
+          hasPhoto: false,
+          photoAssetPath: undefined,
+          measurementLineage: undefined,
+        });
+      }
+      return;
+    }
+
+    const rejected = viewList.some((v) => !v.valid);
+    setProductPhotoUrl(
+      resolvedViews.front?.previewDataUrl ??
+        resolvedViews.top?.previewDataUrl ??
+        resolvedViews.side?.previewDataUrl ??
+        null
+    );
+    if (reconstruction?.dimensionsCm && !rejected) {
+      const dims = reconstruction.dimensionsCm;
+      setProductPhotoValid(true);
+      setHasEstimatedDims(reconstruction.status !== 'verified');
+      setSubmitError(null);
+      onChangeProduct({
+        ...product,
+        length: dims.length,
+        width: dims.width,
+        height: dims.height,
+        dimensionUnit: 'cm',
+        hasPhoto: true,
+        photoAssetPath: undefined,
+        measurementLineage: reconstruction.lineage,
+      });
+    } else {
+      setProductPhotoValid(false);
+      setHasEstimatedDims(false);
+      setSubmittedRun(null);
+      onChangeProduct({
+        ...product,
+        length: 0,
+        width: 0,
+        height: 0,
+        hasPhoto: false,
+        photoAssetPath: undefined,
+        measurementLineage: reconstruction?.lineage,
+      });
+    }
+  };
+
   const handleUpdateProductView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
@@ -795,6 +870,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 onChangeRefSpec={handleChangeProductRefSpec}
                 views={productViews}
                 onUpdateView={handleUpdateProductView}
+                onReplaceAllViews={handleReplaceAllProductViews}
                 onRemoveView={handleRemoveProductView}
                 reconstruction={productReconstruction}
               />

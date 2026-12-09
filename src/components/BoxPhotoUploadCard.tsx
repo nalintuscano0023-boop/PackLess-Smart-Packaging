@@ -262,6 +262,86 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
   };
 
+  const handleReplaceAllBoxViews = (
+    nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>
+  ) => {
+    setErrorMsg(null);
+    const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
+      targetKind: 'box',
+      targetId: effectiveTargetBoxId ?? 'box-draft',
+      previousViews: {},
+      nextViews,
+      refSpec: boxRefSpec,
+      materialType,
+      establishedWallThicknessMm: wallStrengthExplicit
+        ? MATERIAL_PRESETS[materialType].defaultWallThicknessMm
+        : null,
+      previousResult: null,
+      changedViewIds: ['front', 'side', 'top', 'angled'],
+    });
+
+    setBoxViews(resolvedViews);
+    setBoxReconstruction(reconstruction);
+
+    const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
+    const hasDemo = viewList.some((v) => Boolean(v.isDemoExample));
+    if (viewList.length === 0) {
+      onPhotoPresentChange?.(Boolean(savedPhotoUrl));
+      const baseValid = Boolean(savedPhotoUrl && initialBox?.hasPhoto);
+      setLength(initialBox ? String(initialBox.length) : '');
+      setWidth(initialBox ? String(initialBox.width) : '');
+      setHeight(initialBox ? String(initialBox.height) : '');
+      onBoxValidationChange?.(baseValid, false);
+      onPipelineStateChange?.({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: false,
+        valid: baseValid,
+        rejected: false,
+        pendingConfirm: false,
+        isDemo: false,
+        reconstruction: null,
+      });
+      return;
+    }
+
+    const rejected = viewList.some((v) => !v.valid);
+    onPhotoPresentChange?.(true);
+    if (reconstruction?.dimensionsCm && !rejected) {
+      const dims = reconstruction.dimensionsCm;
+      setLength(String(dims.length));
+      setWidth(String(dims.width));
+      setHeight(String(dims.height));
+      setUnit('cm');
+      setDimensionBasis('internal');
+      const nextResVer = reconstruction.lineage?.measurementResultVersion ?? null;
+      const needsConfirm = nextResVer !== confirmedBoxResultVersion;
+      onBoxValidationChange?.(true, false);
+      onPipelineStateChange?.({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: true,
+        valid: true,
+        rejected: false,
+        pendingConfirm: Boolean(effectiveTargetBoxId && needsConfirm),
+        isDemo: hasDemo,
+        reconstruction,
+      });
+    } else {
+      setLength('');
+      setWidth('');
+      setHeight('');
+      onBoxValidationChange?.(false, rejected);
+      onPipelineStateChange?.({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: true,
+        valid: false,
+        rejected,
+        pendingConfirm: false,
+        isDemo: hasDemo,
+        reconstruction,
+      });
+    }
+  };
+
   const handleUpdateBoxView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setErrorMsg(null);
     runBoxPipeline(
@@ -443,6 +523,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         onChangeRefSpec={handleChangeBoxRefSpec}
         views={boxViews}
         onUpdateView={handleUpdateBoxView}
+        onReplaceAllViews={handleReplaceAllBoxViews}
         onRemoveView={handleRemoveBoxView}
         reconstruction={boxReconstruction}
       />

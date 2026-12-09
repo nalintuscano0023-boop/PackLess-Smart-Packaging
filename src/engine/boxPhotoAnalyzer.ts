@@ -1028,8 +1028,11 @@ export function analyzeRgbaVisualCues(
   const stepX = Math.max(1, Math.floor(w / sampleW));
   const stepY = Math.max(1, Math.floor(h / sampleH));
 
-  // Estimate dominant background color via quantized perimeter histogram
+  // Estimate dominant background color via quantized perimeter histogram,
+  // plus upper/lower neutral backdrop modes to tolerate studio wall-to-table lighting gradients
   const bgBuckets = new Map<string, { count: number; r: number; g: number; b: number }>();
+  const topBuckets = new Map<string, { count: number; r: number; g: number; b: number }>();
+  const bottomBuckets = new Map<string, { count: number; r: number; g: number; b: number }>();
   for (let y = 0; y < h; y += stepY) {
     for (let x = 0; x < w; x += stepX) {
       const isBorder = x < w * 0.06 || x > w * 0.94 || y < h * 0.06 || y > h * 0.94;
@@ -1045,20 +1048,56 @@ export function analyzeRgbaVisualCues(
       entry.g += g;
       entry.b += b;
       bgBuckets.set(key, entry);
+
+      if (y < h * 0.08) {
+        const te = topBuckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+        te.count++;
+        te.r += r;
+        te.g += g;
+        te.b += b;
+        topBuckets.set(key, te);
+      } else if (y > h * 0.92) {
+        const be = bottomBuckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+        be.count++;
+        be.r += r;
+        be.g += g;
+        be.b += b;
+        bottomBuckets.set(key, be);
+      }
     }
   }
-  let bgR = 240;
-  let bgG = 240;
-  let bgB = 240;
-  let bgCount = 0;
-  for (const bucket of bgBuckets.values()) {
-    if (bucket.count > bgCount) {
-      bgCount = bucket.count;
-      bgR = bucket.r / bucket.count;
-      bgG = bucket.g / bucket.count;
-      bgB = bucket.b / bucket.count;
+  const pickMode = (
+    buckets: Map<string, { count: number; r: number; g: number; b: number }>,
+    fallback: { r: number; g: number; b: number }
+  ) => {
+    let bestCount = 0;
+    let best = fallback;
+    for (const bucket of buckets.values()) {
+      if (bucket.count > bestCount) {
+        bestCount = bucket.count;
+        best = {
+          r: bucket.r / bucket.count,
+          g: bucket.g / bucket.count,
+          b: bucket.b / bucket.count,
+        };
+      }
     }
-  }
+    return best;
+  };
+  const globalMode = pickMode(bgBuckets, { r: 240, g: 240, b: 240 });
+  const bgR = globalMode.r;
+  const bgG = globalMode.g;
+  const bgB = globalMode.b;
+  const topMode = pickMode(topBuckets, globalMode);
+  const bottomMode = pickMode(bottomBuckets, globalMode);
+  const isNeutralBackdrop = (c: { r: number; g: number; b: number }) => {
+    const maxC = Math.max(c.r, c.g, c.b);
+    const minC = Math.min(c.r, c.g, c.b);
+    const lum = (c.r + c.g + c.b) / 3;
+    return maxC - minC <= 24 && !isWarmKraftPixel(c.r, c.g, c.b) && lum >= 75;
+  };
+  const hasNeutralTop = isNeutralBackdrop(topMode);
+  const hasNeutralBottom = isNeutralBackdrop(bottomMode);
 
   // Step 1: Detect calibration markers BEFORE subject segmentation
   const checkerRes = detectCheckerboardMarker(data, w, h);
@@ -1099,6 +1138,14 @@ export function analyzeRgbaVisualCues(
     let subjMaxX = 0;
     let subjMinY = h;
     let subjMaxY = 0;
+    let rimLeftTotal = 0;
+    let rimLeftFg = 0;
+    let rimRightTotal = 0;
+    let rimRightFg = 0;
+    let rimTopTotal = 0;
+    let rimTopFg = 0;
+    let rimBottomTotal = 0;
+    let rimBottomFg = 0;
 
     for (let y = 0; y < h; y += stepY) {
       for (let x = 0; x < w; x += stepX) {
@@ -1126,6 +1173,19 @@ export function analyzeRgbaVisualCues(
         if (kraft) cardboardPixels++;
 
         const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        const topDiff = hasNeutralTop
+          ? Math.abs(r - topMode.r) + Math.abs(g - topMode.g) + Math.abs(b - topMode.b)
+          : bgDiff;
+        const bottomDiff = hasNeutralBottom
+          ? Math.abs(r - bottomMode.r) + Math.abs(g - bottomMode.g) + Math.abs(b - bottomMode.b)
+          : bgDiff;
+        const effectiveBackdropDiff =
+          y < h * 0.45
+            ? Math.min(bgDiff, topDiff)
+            : y > h * 0.55
+              ? Math.min(bgDiff, bottomDiff)
+              : Math.min(bgDiff, topDiff, bottomDiff);
+
         const rx = Math.min(w - 1, x + stepX);
         const dy = Math.min(h - 1, y + stepY);
         const rightIdx = (y * w + rx) * 4;
@@ -1141,6 +1201,30 @@ export function analyzeRgbaVisualCues(
           if (x > subjMaxX) subjMaxX = x;
           if (y < subjMinY) subjMinY = y;
           if (y > subjMaxY) subjMaxY = y;
+        }
+
+        // Check outer rim foreground against local neutral backdrop to avoid
+        // false crop flags from gradual tabletop shadows/vignettes
+        const rimChroma = Math.max(r, g, b) - Math.min(r, g, b);
+        const isRimFg =
+          kraft || rimChroma > 24
+            ? effectiveBackdropDiff > 64
+            : effectiveBackdropDiff > 108;
+        if (x <= stepX) {
+          rimLeftTotal++;
+          if (isRimFg) rimLeftFg++;
+        }
+        if (x >= w - 1 - stepX) {
+          rimRightTotal++;
+          if (isRimFg) rimRightFg++;
+        }
+        if (y <= stepY) {
+          rimTopTotal++;
+          if (isRimFg) rimTopFg++;
+        }
+        if (y >= h - 1 - stepY) {
+          rimBottomTotal++;
+          if (isRimFg) rimBottomFg++;
         }
 
         if (bgDiff > 54 || (inInterior && kraft)) {
@@ -1159,6 +1243,12 @@ export function analyzeRgbaVisualCues(
         }
       }
     }
+    const edgeClippedOnRim =
+      (rimLeftTotal > 0 && rimLeftFg >= Math.max(4, Math.ceil(rimLeftTotal * 0.08))) ||
+      (rimRightTotal > 0 && rimRightFg >= Math.max(4, Math.ceil(rimRightTotal * 0.08))) ||
+      (rimTopTotal > 0 && rimTopFg >= Math.max(4, Math.ceil(rimTopTotal * 0.08))) ||
+      (rimBottomTotal > 0 && rimBottomFg >= Math.max(4, Math.ceil(rimBottomTotal * 0.08)));
+
     return {
       totalSamples,
       lumSum,
@@ -1173,6 +1263,7 @@ export function analyzeRgbaVisualCues(
       subjMaxX,
       subjMinY,
       subjMaxY,
+      edgeClippedOnRim,
     };
   };
 
@@ -1209,6 +1300,7 @@ export function analyzeRgbaVisualCues(
     subjMaxX,
     subjMinY,
     subjMaxY,
+    edgeClippedOnRim,
   } = seg;
 
   // Open interior dark cavity check inside the subject's segmented bounding box
@@ -1280,10 +1372,7 @@ export function analyzeRgbaVisualCues(
     ? { width: subjMaxX - subjMinX, height: subjMaxY - subjMinY }
     : null;
 
-  const edgeClipped = Boolean(
-    foregroundPx &&
-      (subjMinX <= stepX || subjMaxX >= w - 1 - stepX || subjMinY <= stepY || subjMaxY >= h - 1 - stepY)
-  );
+  const edgeClipped = Boolean(foregroundPx && edgeClippedOnRim);
 
   return {
     cardboardToneDetected,
