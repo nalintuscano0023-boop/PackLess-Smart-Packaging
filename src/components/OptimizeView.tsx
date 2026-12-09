@@ -22,7 +22,6 @@ import {
   Printer,
   Recycle,
   RefreshCw,
-  RotateCcw,
   RotateCw,
   Shield,
   SlidersHorizontal,
@@ -49,10 +48,11 @@ import {
 } from '../types/packaging';
 import {
   CATEGORY_DIMENSION_ESTIMATES,
-  SAMPLE_SCENARIOS,
-  SampleProductScenario,
 } from '../data/presets';
-import { analyzeProductPhoto } from '../engine/boxPhotoAnalyzer';
+import {
+  analyzeProductPhoto,
+  estimateOrthogonalFromReference,
+} from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
 import {
   generateBatchCsv,
@@ -78,11 +78,6 @@ export type OptimizeSubTab = 'single' | 'whatif' | 'batch' | 'library';
 interface OptimizeViewProps {
   subTab: OptimizeSubTab;
   onChangeSubTab: (tab: OptimizeSubTab) => void;
-  isDemoMode: boolean;
-  onLoadDemoScenario: (scenario: SampleProductScenario) => void;
-  onSelectDemoProduct?: (scenario: SampleProductScenario) => void;
-  onResetDemo: () => void;
-  onExitDemo: () => void;
   product: ProductSpec;
   onChangeProduct: (product: ProductSpec) => void;
   selectedProductId: string;
@@ -96,7 +91,6 @@ interface OptimizeViewProps {
   boxPhotos?: Record<string, string>;
   onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
   onDeleteBox: (id: string) => void;
-  onResetBoxes: () => void;
   settings: OptimizationSettings;
   onChangeSettings: (settings: OptimizationSettings) => void;
   userPreferences: UserPreferences;
@@ -146,11 +140,6 @@ const DECISION_MODES: Array<{
 export const OptimizeView: React.FC<OptimizeViewProps> = ({
   subTab,
   onChangeSubTab,
-  isDemoMode,
-  onLoadDemoScenario: _onLoadDemoScenario,
-  onSelectDemoProduct,
-  onResetDemo,
-  onExitDemo,
   product,
   onChangeProduct,
   selectedProductId,
@@ -164,7 +153,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   boxPhotos = {},
   onSaveBox,
   onDeleteBox,
-  onResetBoxes,
   settings,
   onChangeSettings,
   userPreferences,
@@ -178,22 +166,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 }) => {
   const [orderQty, setOrderQty] = useState<number>(1);
   const [selectedBoxIds, setSelectedBoxIds] = useState<Record<string, boolean>>({});
-  const [showQuickAddBox, setShowQuickAddBox] = useState(false);
+  const [showQuickAddBox, setShowQuickAddBox] = useState(true);
   const [editingQuickBox, setEditingQuickBox] = useState<BoxOption | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null);
+  const [lastProductFile, setLastProductFile] = useState<File | null>(null);
   const [productPhotoSuggestion, setProductPhotoSuggestion] =
     useState<ProductPhotoSuggestion | null>(null);
   const [productPhotoError, setProductPhotoError] = useState<string | null>(null);
   const [isAnalyzingProductPhoto, setIsAnalyzingProductPhoto] = useState(false);
   const [hasEstimatedDims, setHasEstimatedDims] = useState(false);
+  const [hasBoxPhotoAttached, setHasBoxPhotoAttached] = useState(false);
+  const [boxReanalyzeSignal, setBoxReanalyzeSignal] = useState(0);
+  const [refAxis, setRefAxis] = useState<'width' | 'height'>('height');
+  const [refKnownVal, setRefKnownVal] = useState('');
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const productCameraRef = useRef<HTMLInputElement | null>(null);
-
-  const activeDemoScenario = useMemo(
-    () => SAMPLE_SCENARIOS.find((s) => s.product.name === product.name) ?? null,
-    [product.name]
-  );
 
   const getBoxThumb = (box: BoxOption): string | undefined =>
     boxPhotos[box.id] ?? box.photoAssetPath;
@@ -241,29 +229,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     selectedProductId && savedProducts.some((p) => p.id === selectedProductId)
   );
 
-  const activeProductPhoto =
-    productPhotoUrl ?? product.photoAssetPath ?? activeDemoScenario?.imagePath ?? null;
-
-  const handleSelectDemoProduct = (sc: SampleProductScenario) => {
-    setJustSavedOpt(false);
-    setJustSavedProduct(false);
-    setSubmittedRun(null);
-    setSubmitError(null);
-    setHasEstimatedDims(false);
-    setProductPhotoUrl(null);
-    setProductPhotoSuggestion(null);
-    setProductPhotoError(null);
-    setOrderQty(1);
-    if (onSelectDemoProduct) {
-      onSelectDemoProduct(sc);
-    } else {
-      onNewBlankProduct();
-      onChangeProduct({ ...sc.product, hasPhoto: true, photoAssetPath: sc.imagePath });
-      if (isDemoMode && boxes.some((b) => b.id === sc.suggestedBaselineBoxId)) {
-        onChangeBaselineBoxId(sc.suggestedBaselineBoxId);
-      }
-    }
-  };
+  const activeProductPhoto = productPhotoUrl ?? product.photoAssetPath ?? null;
 
   const handleSelectedProductPhoto = async (file: File | undefined | null) => {
     if (!file) return;
@@ -271,6 +237,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setIsAnalyzingProductPhoto(true);
     try {
       const suggestion = await analyzeProductPhoto(file, savedProducts);
+      setLastProductFile(file);
       setProductPhotoUrl(suggestion.previewDataUrl);
       setProductPhotoSuggestion(suggestion);
       setJustSavedOpt(false);
@@ -281,13 +248,25 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           ? suggestion.suggestedName
           : product.name;
 
+      const estDims = suggestion.estimatedDimensions;
+      const shouldAutoFill = Boolean(estDims);
+      setHasEstimatedDims(suggestion.dimensionStatus === 'estimated' && shouldAutoFill);
+
       onChangeProduct({
         ...product,
         name: nextName,
         category: suggestion.category,
         hasPhoto: true,
         photoAssetPath: undefined,
-        ...(!product.name.trim()
+        ...(estDims
+          ? {
+              length: estDims.length,
+              width: estDims.width,
+              height: estDims.height,
+              dimensionUnit: estDims.unit,
+            }
+          : {}),
+        ...(!product.name.trim() || suggestion.matchedSavedProduct
           ? {
               fragile: suggestion.suggestedFragile,
               keepUpright: suggestion.suggestedKeepUpright,
@@ -303,10 +282,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     }
   };
 
+  const handleAnalyseBothPhotos = async () => {
+    if (!lastProductFile || !hasBoxPhotoAttached) return;
+    await handleSelectedProductPhoto(lastProductFile);
+    setBoxReanalyzeSignal((n) => n + 1);
+  };
+
   const handleClearProductPhoto = () => {
     setProductPhotoUrl(null);
+    setLastProductFile(null);
     setProductPhotoSuggestion(null);
     setProductPhotoError(null);
+    setHasEstimatedDims(false);
+    setRefKnownVal('');
     if (productFileRef.current) productFileRef.current.value = '';
     if (productCameraRef.current) productCameraRef.current.value = '';
     if (product.hasPhoto || product.photoAssetPath) {
@@ -328,7 +316,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   );
 
   const liveValidationErrors = useMemo(() => validateProduct(product), [product]);
-  const canOptimize = liveValidationErrors.length === 0 && activeBoxes.length > 0;
+  const canOptimize = liveValidationErrors.length === 0 && activeBoxes.length > 0 && !hasEstimatedDims;
 
   const currentInputSignature = useMemo(() => {
     const boxSig = activeBoxes
@@ -444,7 +432,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       productPhotoUrl && productPhotoUrl.startsWith('data:image/') ? productPhotoUrl : null;
     const presetAssetPath = uploadedDataUrl
       ? undefined
-      : (product.photoAssetPath ?? activeDemoScenario?.imagePath ?? undefined);
+      : (product.photoAssetPath ?? undefined);
     const hasAnyPhoto = Boolean(uploadedDataUrl || presetAssetPath);
 
     const savedPayload: SavedProduct = {
@@ -458,11 +446,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     };
 
     onSaveProduct(savedPayload, uploadedDataUrl ?? (presetAssetPath ? undefined : null));
+    setHasEstimatedDims(false);
     setJustSavedProduct(true);
   };
 
   const handleOneClickOptimize = () => {
     if (isCalculating) return;
+    if (hasEstimatedDims) {
+      setSubmitError('Confirm or adjust the estimated product dimensions before optimizing.');
+      return;
+    }
 
     const workflowCheck = evaluatePackagingWorkflow(
       product,
@@ -539,7 +532,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       emptySpaceReducedCm3: comp ? comp.emptySpaceReducedCm3 : 0,
       explanationSummary: result.explanation[0] ?? '',
       orderQty: Math.max(1, orderQty),
-      isDemo: isDemoMode,
     };
 
     onSaveOptimization(record);
@@ -583,49 +575,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   return (
     <div className="space-y-5 animate-fade-up">
-      {/* Interactive Demo Mode Banner */}
-      {isDemoMode && (
-        <div className="rounded-xl border border-[var(--border-sage)] bg-[var(--bg-sage)] px-4 py-3 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
-          <div className="space-y-0.5">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--brand-text)]">
-              <Sparkles className="w-3.5 h-3.5" />
-              Interactive Demo · Sample Data
-            </div>
-            <p className="text-xs text-[var(--text-primary)]">
-              Using the 3 sample products and 3 sample boxes. Switch anytime below or enter your own item.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setJustSavedOpt(false);
-                setSubmittedRun(null);
-                setSubmitError(null);
-                setOrderQty(1);
-                onResetDemo();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-sage)] hover:bg-[var(--bg-surface-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Demo
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setJustSavedOpt(false);
-                setSubmittedRun(null);
-                setSubmitError(null);
-                onExitDemo();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
-            >
-              Enter My Own Product
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Back bar when viewing optional tools (Batch, What-If, or Full Library) */}
       {subTab !== 'single' && (
         <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print">
@@ -635,7 +584,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to 4-Step Finder
+            Back to Optimizer
           </button>
           <span className="text-xs font-medium text-[var(--text-secondary)]">
             {subTab === 'batch'
@@ -654,7 +603,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           boxPhotos={boxPhotos}
           onSaveBox={onSaveBox}
           onDeleteBox={onDeleteBox}
-          onResetDefaults={onResetBoxes}
         />
       ) : subTab === 'whatif' ? (
         <WhatIfSimulatorPanel
@@ -681,16 +629,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* LEFT COLUMN: Steps 1, 2, 3 */}
           <div className="lg:col-span-5 space-y-4 no-print">
-            {/* STEP 1 — ADD YOUR PRODUCT */}
+            {/* SECTION 1 — UPLOAD PRODUCT PHOTO & PRODUCT DETAILS */}
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] shrink-0">
-                    Step 1
-                  </span>
+              <div className="flex items-start justify-between gap-2">
+                <div>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    What are you shipping?
+                    Upload Product Photo
                   </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Upload the item you want to pack.
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -704,13 +652,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     handleClearProductPhoto();
                     onNewBlankProduct();
                   }}
-                  className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer shrink-0"
                 >
-                  Clear fields
+                  Clear
                 </button>
               </div>
 
-              {/* Hidden Inputs for Smart Product Photo Upload */}
               <input
                 ref={productFileRef}
                 type="file"
@@ -729,29 +676,27 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 onChange={(e) => handleSelectedProductPhoto(e.target.files?.[0])}
               />
 
-              {/* Smart Product Photo Upload & Exclusive Demo Product Selector */}
-              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3 space-y-3">
+              <div className="rounded-xl border border-dashed border-[var(--border-sage)] bg-[var(--bg-sage)]/45 p-3.5 space-y-3">
                 {!activeProductPhoto ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-[var(--text-secondary)]">
-                      <span className="font-semibold text-[var(--text-primary)]">Upload product photo</span>{' '}
-                      <span className="text-[11px]">(JPG, PNG, WebP)</span>
+                      JPG, PNG, or WebP · Automatically analyzed on upload
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         disabled={isAnalyzingProductPhoto}
                         onClick={() => productFileRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                       >
                         <ImagePlus className="w-3.5 h-3.5" />
-                        {isAnalyzingProductPhoto ? 'Checking...' : 'Choose Photo'}
+                        {isAnalyzingProductPhoto ? 'Analysing...' : 'Choose Photo'}
                       </button>
                       <button
                         type="button"
                         disabled={isAnalyzingProductPhoto}
                         onClick={() => productCameraRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-sage)] text-xs font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
                       >
                         <Camera className="w-3.5 h-3.5 text-[var(--brand-text)]" />
                         Camera
@@ -759,37 +704,39 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] p-2.5">
+                  <div className="space-y-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-surface)] p-2.5">
                     <div className="flex items-start gap-2.5">
                       <img
                         src={activeProductPhoto}
-                        alt={product.name || activeDemoScenario?.label || 'Product preview'}
-                        className="w-14 h-12 rounded-md object-cover border border-[var(--border-sage)] shrink-0 bg-[#eef3ef]"
+                        alt={product.name || 'Product preview'}
+                        className="w-16 h-14 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface-subtle)]"
                       />
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-xs font-semibold text-[var(--text-primary)]">
-                            {activeDemoScenario ? activeDemoScenario.label : product.name || 'Uploaded product'}
+                            {product.name || 'Uploaded product'}
                           </span>
-                          {activeDemoScenario ? (
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] border border-[var(--border-sage)]">
-                              Demo Product
-                            </span>
-                          ) : productPhotoSuggestion ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--brand-text)] text-[10px] font-semibold border border-[var(--border-sage)]">
+                          {productPhotoSuggestion && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                productPhotoSuggestion.dimensionStatus === 'verified'
+                                  ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
+                                  : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
+                              }`}
+                            >
                               <Sparkles className="w-2.5 h-2.5" />
-                              {productPhotoSuggestion.categoryLabel}
+                              {productPhotoSuggestion.dimensionStatus === 'verified'
+                                ? 'Verified'
+                                : productPhotoSuggestion.dimensionStatus === 'estimated'
+                                  ? 'Estimated'
+                                  : 'Needs confirmation'}
                             </span>
-                          ) : (
-                            <span className="text-[10px] text-[var(--text-secondary)]">Photo attached</span>
                           )}
                         </div>
                         <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                          {activeDemoScenario
-                            ? 'Sample photo and dimensions populated into form below.'
-                            : productPhotoSuggestion
-                              ? productPhotoSuggestion.confidenceNote
-                              : 'Product photo ready.'}
+                          {productPhotoSuggestion
+                            ? productPhotoSuggestion.confidenceNote
+                            : 'Product photo attached.'}
                         </p>
                         <div className="flex flex-wrap items-center gap-3 pt-0.5">
                           <button
@@ -797,25 +744,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                             onClick={() => productFileRef.current?.click()}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
                           >
-                            <RefreshCw className="w-3 h-3" /> {activeDemoScenario ? 'Upload own photo' : 'Replace'}
+                            <RefreshCw className="w-3 h-3" /> Replace
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setProductPhotoUrl(null);
-                              setProductPhotoSuggestion(null);
-                              setProductPhotoError(null);
-                              if (productFileRef.current) productFileRef.current.value = '';
-                              if (productCameraRef.current) productCameraRef.current.value = '';
-                              onChangeProduct({
-                                ...product,
-                                ...(activeDemoScenario
-                                  ? { name: product.name.replace(/\s*\(Demo\)$/i, '') }
-                                  : {}),
-                                hasPhoto: false,
-                                photoAssetPath: undefined,
-                              });
-                            }}
+                            onClick={handleClearProductPhoto}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" /> Remove
@@ -825,11 +758,57 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     </div>
 
                     {productPhotoSuggestion && (
-                      <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-sage)] text-[11px]">
+                      <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-default)] text-[11px]">
                         <p className="text-[var(--text-secondary)] flex items-start gap-1">
                           <Info className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0 mt-0.5" />
                           <span>{productPhotoSuggestion.dimensionsWarning}</span>
                         </p>
+                        {productPhotoSuggestion.shapeAspectRatio && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[var(--text-secondary)]">
+                              Known {refAxis}:
+                            </span>
+                            <input
+                              type="number"
+                              min="0.1"
+                              step="any"
+                              value={refKnownVal}
+                              onChange={(e) => setRefKnownVal(e.target.value)}
+                              placeholder={`Value (${product.dimensionUnit})`}
+                              className="w-20 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px]"
+                            />
+                            <select
+                              aria-label="Reference axis"
+                              value={refAxis}
+                              onChange={(e) => setRefAxis(e.target.value as 'width' | 'height')}
+                              className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="height">Height</option>
+                              <option value="width">Width</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const known = parseFloat(refKnownVal);
+                                const other = estimateOrthogonalFromReference(
+                                  known,
+                                  productPhotoSuggestion.shapeAspectRatio!,
+                                  refAxis
+                                );
+                                if (!other) return;
+                                setHasEstimatedDims(true);
+                                onChangeProduct({
+                                  ...product,
+                                  width: refAxis === 'width' ? known : other,
+                                  height: refAxis === 'height' ? known : other,
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold border border-[var(--border-sage)] cursor-pointer"
+                            >
+                              Scale 2D Axis
+                            </button>
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-1.5">
                           {productPhotoSuggestion.matchedSavedProduct && (
                             <button
@@ -855,8 +834,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               className="px-2.5 py-1 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)] font-semibold cursor-pointer"
                             >
                               {productPhotoSuggestion.suggestedFragile
-                                ? 'Set Fragile Protection'
-                                : 'Set Standard Protection'}
+                                ? 'Set Fragile'
+                                : 'Set Standard'}
                             </button>
                           )}
                           {productPhotoSuggestion.printedDims?.length !== null &&
@@ -867,6 +846,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                                 type="button"
                                 onClick={() => {
                                   const pd = productPhotoSuggestion.printedDims!;
+                                  setHasEstimatedDims(false);
                                   onChangeProduct({
                                     ...product,
                                     length: pd.length ?? product.length,
@@ -891,71 +871,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     {productPhotoError}
                   </div>
                 )}
-
-                {/* 3 Product Demos exclusively in the Product Upload Section */}
-                <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      Don&apos;t have a product photo? Try a Demo Product
-                    </span>
-                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
-                      Sample Demo
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2">
-                    {SAMPLE_SCENARIOS.map((sc) => {
-                      const isSelected = activeDemoScenario?.id === sc.id;
-                      return (
-                        <div
-                          key={sc.id}
-                          className={`rounded-lg border p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 transition-colors ${
-                            isSelected
-                              ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
-                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-sage)]'
-                          }`}
-                        >
-                          <img
-                            src={sc.imagePath}
-                            alt={sc.label}
-                            className="w-14 h-11 rounded-md object-cover border border-[var(--border-default)] bg-[#eef3ef] shrink-0"
-                          />
-                          <div className="flex-1 min-w-[130px] space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                                {sc.label}
-                              </span>
-                              <span className="text-[11px] font-mono text-[var(--brand-text)] whitespace-nowrap">
-                                {sc.product.length}×{sc.product.width}×{sc.product.height} {sc.product.dimensionUnit}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                              {sc.description}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectDemoProduct(sc)}
-                            className={`px-3 py-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-[var(--brand-primary)] text-white'
-                                : 'bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] text-[var(--brand-text)]'
-                            }`}
-                          >
-                            {isSelected ? 'Selected' : 'Select Demo'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
               </div>
 
-              {sortedSavedProducts.length > 0 && !isDemoMode && (
+              {sortedSavedProducts.length === 0 ? (
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  No products added yet. Add your first product to get started.
+                </div>
+              ) : (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[var(--text-secondary)]">
-                      Recently used / saved
+                      Saved products
                     </span>
                     {selectedProductId && onDeleteSavedProduct && (
                       <button
@@ -968,7 +894,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                      {sortedSavedProducts.slice(0, 3).map((item) => {
+                    {sortedSavedProducts.slice(0, 3).map((item) => {
                       const activeSaved = selectedProductId === item.id;
                       const thumb = boxPhotos[item.id] ?? item.photoAssetPath;
                       return (
@@ -1005,7 +931,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     aria-label="Pick a saved product"
                     className="w-full rounded-lg border border-[var(--border-strong)] px-3 py-2 text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none"
                   >
-                    <option value="">All saved products ({sortedSavedProducts.length}) — or enter new below</option>
+                    <option value="">All saved products ({sortedSavedProducts.length})</option>
                     {sortedSavedProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.length}×{p.width}×{p.height} {p.dimensionUnit})
@@ -1024,13 +950,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   maxLength={SECURITY_LIMITS.MAX_NAME_LENGTH}
                   value={product.name}
                   onChange={(e) => updateField('name', e.target.value)}
-                  placeholder="e.g., Ceramic Mug Set"
+                  placeholder="Enter product name"
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm focus:border-[var(--brand-primary)] focus:outline-none"
                 />
-                {nameMatchSavedProduct && !activeDemoScenario && (
+                {nameMatchSavedProduct && (
                   <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--border-sage)] bg-[var(--bg-sage)] px-2.5 py-1 text-[11px]">
                     <span className="text-[var(--text-primary)] truncate">
-                      Found saved <strong>{nameMatchSavedProduct.name}</strong> ({nameMatchSavedProduct.length}×{nameMatchSavedProduct.width}×{nameMatchSavedProduct.height} {nameMatchSavedProduct.dimensionUnit})
+                      Saved: <strong>{nameMatchSavedProduct.name}</strong> ({nameMatchSavedProduct.length}×{nameMatchSavedProduct.width}×{nameMatchSavedProduct.height} {nameMatchSavedProduct.dimensionUnit})
                     </span>
                     <button
                       type="button"
@@ -1046,7 +972,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                    Product category &amp; size estimate (optional)
+                    Category (optional)
                   </label>
                 </div>
                 <select
@@ -1061,45 +987,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <option value="">General / Custom Dimensions</option>
                   {CATEGORY_DIMENSION_ESTIMATES.map((cat) => (
                     <option key={cat.id} value={cat.id}>
-                      {cat.label} — typical {cat.rangeLabelCm}
+                      {cat.label}
                     </option>
                   ))}
                 </select>
-                {(() => {
-                  const selectedEstimate = CATEGORY_DIMENSION_ESTIMATES.find(
-                    (c) => c.id === product.category
-                  );
-                  if (!selectedEstimate || activeDemoScenario) return null;
-                  return (
-                    <div className="mt-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[var(--text-secondary)]">
-                        <span className="font-semibold text-[var(--text-primary)]">
-                          Estimate range:
-                        </span>{' '}
-                        {selectedEstimate.rangeLabelCm} · Confirm exact product sizes before finalizing.
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setJustSavedOpt(false);
-                          setHasEstimatedDims(true);
-                          onChangeProduct({
-                            ...product,
-                            length: selectedEstimate.sampleCm.length,
-                            width: selectedEstimate.sampleCm.width,
-                            height: selectedEstimate.sampleCm.height,
-                            dimensionUnit: 'cm',
-                            fragile: selectedEstimate.suggestedFragile,
-                            keepUpright: selectedEstimate.suggestedKeepUpright,
-                          });
-                        }}
-                        className="px-2 py-0.5 rounded border border-[var(--border-sage)] bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold cursor-pointer shrink-0"
-                      >
-                        Fill Estimate to Edit
-                      </button>
-                    </div>
-                  );
-                })()}
               </div>
 
               <div>
@@ -1107,19 +998,25 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <label className="block text-xs font-medium text-[var(--text-secondary)]">
                     Product dimensions
                   </label>
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    Example: 20 × 15 × 13 cm
-                  </span>
+                  {productPhotoSuggestion && (
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      {hasEstimatedDims
+                        ? 'Estimated'
+                        : productPhotoSuggestion.dimensionStatus === 'verified'
+                          ? 'Verified'
+                          : 'Confirmed'}
+                    </span>
+                  )}
                 </div>
                 {hasEstimatedDims && (
                   <div className="mb-1.5 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] px-2.5 py-1.5 text-[11px] text-[var(--amber-text)] flex flex-wrap items-center justify-between gap-2">
-                    <span>Using category estimate — measure and confirm your actual sizes below.</span>
+                    <span>Estimated dimensions — edit or confirm before optimizing.</span>
                     <button
                       type="button"
                       onClick={() => setHasEstimatedDims(false)}
                       className="font-semibold underline cursor-pointer"
                     >
-                      Mark Confirmed
+                      Confirm Dimensions
                     </button>
                   </div>
                 )}
@@ -1224,16 +1121,16 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             </section>
 
-            {/* STEP 2 — SELECT YOUR AVAILABLE BOXES */}
+            {/* SECTION 2 — UPLOAD AVAILABLE BOX PHOTO & AVAILABLE BOXES */}
             <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-5 shadow-xs space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--bg-sage)] text-[var(--brand-text)] shrink-0">
-                    Step 2
-                  </span>
+              <div className="flex items-start justify-between gap-2">
+                <div>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    Which boxes are available?
+                    Upload Available Box Photo
                   </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Upload the cardboard box you want to use for shipping.
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1241,10 +1138,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     setEditingQuickBox(null);
                     setShowQuickAddBox((v) => !v);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-sage)] border border-[var(--border-sage)] text-xs font-semibold text-[var(--brand-text)] hover:bg-[var(--bg-sage-strong)] transition-colors cursor-pointer shrink-0"
+                  className="text-xs font-medium text-[var(--brand-text)] hover:underline cursor-pointer shrink-0"
                 >
-                  <Camera className="w-3.5 h-3.5" />
-                  {showQuickAddBox ? 'Close' : 'Photo / Demo Boxes'}
+                  {showQuickAddBox ? 'Hide upload' : 'Add box'}
                 </button>
               </div>
 
@@ -1255,25 +1151,40 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     initialBox={editingQuickBox}
                     initialPhotoUrl={editingQuickBox ? getBoxThumb(editingQuickBox) ?? null : null}
                     defaultUnit={product.dimensionUnit}
+                    reanalyzeSignal={boxReanalyzeSignal}
+                    onPhotoPresentChange={setHasBoxPhotoAttached}
                     onSaveBoxWithPhoto={(newBox, photoUrl) => {
                       onSaveBox(newBox, photoUrl);
                       setSelectedBoxIds((prev) => ({ ...prev, [newBox.id]: true }));
                       setEditingQuickBox(null);
-                      setShowQuickAddBox(false);
                     }}
-                    onCancel={() => {
-                      setEditingQuickBox(null);
-                      setShowQuickAddBox(false);
-                    }}
+                    onCancel={
+                      editingQuickBox
+                        ? () => {
+                            setEditingQuickBox(null);
+                          }
+                        : undefined
+                    }
                   />
                 </div>
+              )}
+
+              {(activeProductPhoto || hasBoxPhotoAttached) && (
+                <button
+                  type="button"
+                  onClick={handleAnalyseBothPhotos}
+                  disabled={!activeProductPhoto || !hasBoxPhotoAttached || isAnalyzingProductPhoto}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--brand-text)] py-2 px-3 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Analyse Both Photos
+                </button>
               )}
 
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                 {boxes.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4 text-center text-xs text-[var(--text-secondary)]">
-                    No available boxes. Add your own box or try a Demo Box using{' '}
-                    <strong className="text-[var(--text-primary)]">Photo / Demo Boxes</strong> above.
+                    No boxes added yet. Add your available shipping boxes to begin.
                   </div>
                 ) : (
                   boxes.map((box) => {
@@ -1305,35 +1216,28 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <span className="font-medium text-[var(--text-primary)] truncate">
                           {box.name}
                         </span>
-                        {box.isDemo && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-sage)] text-[var(--brand-text)] shrink-0">
-                            Demo
-                          </span>
-                        )}
                       </label>
                       <div className="flex items-center gap-1 shrink-0">
                         <span className="font-mono text-[11px] text-[var(--text-secondary)] mr-0.5">
                           {box.length}×{box.width}×{box.height} {box.dimensionUnit}
                         </span>
-                        {!isDemoMode && !box.isDemo && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingQuickBox(box);
-                              setShowQuickAddBox(true);
-                            }}
-                            aria-label={`Edit ${box.name}`}
-                            title="Edit saved box"
-                            className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--brand-text)] cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingQuickBox(box);
+                            setShowQuickAddBox(true);
+                          }}
+                          aria-label={`Edit ${box.name}`}
+                          title="Edit saved box"
+                          className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--brand-text)] cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteBox(box.id)}
                           aria-label={`Remove ${box.name}`}
-                          title={box.isDemo ? 'Remove demo box' : 'Delete saved box'}
+                          title="Delete saved box"
                           className="p-1 rounded hover:bg-[var(--rose-bg)] text-[var(--rose-text)] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1345,25 +1249,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 )}
               </div>
 
-              {boxes.some((b) => b.isDemo) && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      for (const b of boxes) {
-                        if (b.isDemo) onDeleteBox(b.id);
-                      }
-                    }}
-                    className="text-[11px] font-medium text-[var(--rose-text)] hover:underline cursor-pointer"
-                  >
-                    Remove all demo boxes
-                  </button>
-                </div>
-              )}
-
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Original box you currently use (to show savings)
+                  Original box (optional, for savings comparison)
                 </label>
                 <select
                   value={baselineBoxId}
@@ -1383,7 +1271,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               </div>
             </section>
 
-            {/* STEP 3 — FIND MY BEST BOX */}
+            {/* ACTION — FIND MY BEST BOX */}
             <div className="space-y-2">
               <button
                 type="button"
@@ -1412,29 +1300,35 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
                     {submitError ??
-                      (activeBoxes.length === 0
-                        ? 'Select or add at least one available box in Step 2.'
-                        : liveValidationErrors[0])}
+                      (hasEstimatedDims
+                        ? 'Confirm estimated product dimensions above before optimizing.'
+                        : activeBoxes.length === 0
+                          ? 'No boxes added yet. Add your available shipping boxes to begin.'
+                          : liveValidationErrors[0])}
                   </span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* RIGHT COLUMN: Step 4 — THE RECOMMENDATION */}
+          {/* RIGHT COLUMN: RECOMMENDATION & FIT */}
           <div ref={resultSectionRef} className="lg:col-span-7 space-y-5">
-            {activeBoxes.length === 0 && (
-              <div className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-5 text-sm text-[var(--amber-text)]">
-                Select or add at least one box in Step 2 to continue.
+            {activeBoxes.length === 0 && liveValidationErrors.length > 0 ? (
+              <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center text-sm text-[var(--text-secondary)]">
+                Add products and available boxes to find the best packaging solution.
               </div>
-            )}
+            ) : activeBoxes.length === 0 ? (
+              <div className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-5 text-sm text-[var(--amber-text)]">
+                Add or select at least one available box to continue.
+              </div>
+            ) : null}
 
             {/* Validation Errors */}
-            {liveValidationErrors.length > 0 && (
+            {liveValidationErrors.length > 0 && activeBoxes.length > 0 && (
               <div className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-4 space-y-1.5">
                 <div className="text-sm font-semibold text-[var(--rose-text)] flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4" />
-                  Enter your product name and dimensions to continue
+                  Enter product name and dimensions
                 </div>
                 <ul className="list-disc pl-5 text-xs text-[var(--rose-text)] space-y-0.5">
                   {liveValidationErrors.map((err, i) => (
@@ -1559,11 +1453,6 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         <span className="text-xs font-semibold text-[var(--brand-text)] uppercase tracking-wider">
                           Recommended Box
                         </span>
-                        {result.recommended.box.isDemo && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--amber-bg)] border border-[var(--amber-border)] text-[var(--amber-text)] text-[10px] font-semibold">
-                            Sample Demo Box
-                          </span>
-                        )}
                         {result.recommended.box.isReusable && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[11px] font-semibold">
                             <Recycle className="w-3 h-3" /> Reusable
@@ -1574,15 +1463,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         {result.recommended.box.name}
                       </h2>
                       <p className="text-xs text-[var(--text-secondary)]">
-                        Box inside size:{' '}
+                        Inside size:{' '}
                         <span className="font-mono font-semibold text-[var(--text-primary)]">
                           {formatDimsTriple(result.recommended.internalMm, product.dimensionUnit)}
                         </span>
-                        {(result.recommended.box.isDemo || result.baseline?.box.isDemo) && (
-                          <span className="ml-2 text-[11px] text-[var(--amber-text)]">
-                            · Sample demo data (simulated estimates only)
-                          </span>
-                        )}
                       </p>
                     </div>
                   </div>

@@ -4,37 +4,28 @@ import { AppTab } from '../types/packaging';
 
 interface AboutViewProps {
   onNavigate: (tab: AppTab) => void;
-  onStartDemo: () => void;
 }
 
-export const AboutView: React.FC<AboutViewProps> = ({ onNavigate, onStartDemo }) => {
+export const AboutView: React.FC<AboutViewProps> = ({ onNavigate }) => {
   return (
     <div className="space-y-6 max-w-4xl mx-auto animate-fade-up">
       <section className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-default)] p-6 sm:p-8 shadow-xs space-y-4">
         <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-sage)] border border-[var(--border-sage)] text-[var(--brand-text)] text-xs font-medium">
           <Leaf className="w-3.5 h-3.5" />
-          Green Shift Hacks 2026
+          Shift Hack
         </div>
         <h1 className="text-2xl font-bold text-[var(--text-primary)]">About PackLess</h1>
         <p className="text-sm sm:text-base text-[var(--text-secondary)] leading-relaxed">
-          PackLess helps businesses choose better-sized boxes—cutting unnecessary cardboard waste
-          while keeping every product safely protected.
+          PackLess selects right-sized packaging from your actual product and box measurements to reduce cardboard waste while keeping shipments protected.
         </p>
         <div className="flex flex-wrap gap-3 pt-1">
           <button
             type="button"
-            onClick={onStartDemo}
+            onClick={() => onNavigate('optimize')}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold cursor-pointer"
           >
-            Try Live Demo
-            <ArrowRight className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('optimize')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] text-sm font-medium cursor-pointer"
-          >
             Open Optimizer
+            <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </section>

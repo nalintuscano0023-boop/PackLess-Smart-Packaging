@@ -153,11 +153,10 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
         <div className="bg-[var(--bg-surface)] rounded-xl border border-dashed border-[var(--border-strong)] p-10 text-center space-y-3">
           <Calculator className="w-8 h-8 text-[var(--text-secondary)] mx-auto" />
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
-            No saved optimizations to simulate yet
+            Your analytics will appear once real optimization data is available.
           </h2>
           <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-            Go to Optimize, test a product against your box library, and click "Save Result" to
-            include it in multi-order simulations.
+            Run an optimization and save the result to track material usage and savings.
           </p>
           <button
             type="button"

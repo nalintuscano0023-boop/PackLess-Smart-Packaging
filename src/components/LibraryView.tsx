@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, Copy, Edit2, PackagePlus, Recycle, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Camera, Copy, Edit2, PackagePlus, Recycle, ShieldAlert, Trash2 } from 'lucide-react';
 import { BoxPhotoUploadCard } from './BoxPhotoUploadCard';
 import {
   BoxOption,
@@ -27,7 +27,6 @@ interface LibraryViewProps {
   boxPhotos?: Record<string, string>;
   onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
   onDeleteBox: (id: string) => void;
-  onResetDefaults: () => void;
 }
 
 interface BoxFormState {
@@ -50,9 +49,9 @@ interface BoxFormState {
 const EMPTY_FORM: BoxFormState = {
   id: null,
   name: '',
-  length: '28',
-  width: '20',
-  height: '14',
+  length: '',
+  width: '',
+  height: '',
   dimensionUnit: 'cm',
   dimensionBasis: 'internal',
   materialType: 'single-wall',
@@ -69,7 +68,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   boxPhotos = {},
   onSaveBox,
   onDeleteBox,
-  onResetDefaults,
 }) => {
   const [entryMode, setEntryMode] = useState<'photo' | 'manual'>('photo');
   const [editingBox, setEditingBox] = useState<BoxOption | null>(null);
@@ -197,7 +195,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         notes: cleanNotes || undefined,
         hasPhoto: editingBox?.hasPhoto,
         dimensionsConfirmed: true,
-        ...(editingBox?.isDemo ? { isDemo: true } : {}),
         ...(editingBox?.photoAssetPath ? { photoAssetPath: editingBox.photoAssetPath } : {}),
       },
       undefined
@@ -546,24 +543,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               Available Boxes ({boxes.length})
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Saved in your browser and tested automatically during optimization.
+              Saved locally in your browser.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onResetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-surface-subtle)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer self-start"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restore Starter Boxes
-          </button>
         </div>
 
         {boxes.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-10 text-center space-y-2">
-            <div className="text-sm font-medium text-[var(--text-primary)]">Your packaging library is empty</div>
+          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-10 text-center space-y-1.5">
+            <div className="text-sm font-medium text-[var(--text-primary)]">No boxes added yet.</div>
             <p className="text-xs text-[var(--text-secondary)]">
-              Add a box on the left or restore starter boxes to start optimizing.
+              Add your available shipping boxes to begin.
             </p>
           </div>
         ) : (
@@ -594,11 +583,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <h3 className="text-sm font-semibold text-[var(--text-primary)]">{box.name}</h3>
-                            {box.isDemo && (
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--amber-bg)] border border-[var(--amber-border)] text-[var(--amber-text)]">
-                                Demo
-                              </span>
-                            )}
                           {box.isReusable && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
                               <Recycle className="w-2.5 h-2.5" /> Reusable

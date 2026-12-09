@@ -69,6 +69,11 @@ export type PhotoAnalysisStatus =
   | 'printed-partial'
   | 'needs-confirmation';
 
+export type DimensionSourceStatus =
+  | 'verified'
+  | 'estimated'
+  | 'needs-confirmation';
+
 export interface ParsedBoxStamp {
   length: number | null;
   width: number | null;
@@ -100,6 +105,16 @@ export interface ProductPhotoSuggestion {
   suggestedName: string;
   suggestedFragile: boolean;
   suggestedKeepUpright: boolean;
+  dimensionStatus: DimensionSourceStatus;
+  estimatedDimensions: {
+    length: number;
+    width: number;
+    height: number;
+    unit: DimensionUnit;
+  } | null;
+  shapeAspectRatio: number | null;
+  imageQualityOk: boolean;
+  qualityIssue: string | null;
   confidenceNote: string;
   dimensionsWarning: string;
   previewDataUrl: string;
@@ -111,6 +126,11 @@ export interface ProductPhotoSuggestion {
 
 export interface BoxPhotoAnalysisResult {
   status: PhotoAnalysisStatus;
+  dimensionStatus: DimensionSourceStatus;
+  structureState: 'open' | 'closed' | 'unknown';
+  shapeAspectRatio: number | null;
+  imageQualityOk: boolean;
+  qualityIssue: string | null;
   previewDataUrl: string;
   imageWidthPx: number;
   imageHeightPx: number;

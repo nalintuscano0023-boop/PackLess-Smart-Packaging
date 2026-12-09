@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ImagePlus,
@@ -14,12 +13,10 @@ import {
 import {
   BoxOption,
   BoxPhotoAnalysisResult,
-  DemoBoxPreset,
   DimensionUnit,
   MaterialType,
   PackagingCondition,
 } from '../types/packaging';
-import { DEMO_BOX_PRESETS } from '../data/presets';
 import { MATERIAL_PRESETS, toMm } from '../engine/units';
 import { analyzeBoxPhoto, buildAnalysisMessages, parsePrintedBoxText } from '../engine/boxPhotoAnalyzer';
 import { SECURITY_LIMITS, sanitizeText } from '../security/sanitize';
@@ -29,6 +26,8 @@ interface BoxPhotoUploadCardProps {
   initialPhotoUrl?: string | null;
   defaultUnit?: DimensionUnit;
   compact?: boolean;
+  reanalyzeSignal?: number;
+  onPhotoPresentChange?: (present: boolean) => void;
   onSaveBoxWithPhoto: (box: BoxOption, photoDataUrl: string | null) => void;
   onCancel?: () => void;
 }
@@ -38,6 +37,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   initialPhotoUrl = null,
   defaultUnit = 'cm',
   compact = false,
+  reanalyzeSignal = 0,
+  onPhotoPresentChange,
   onSaveBoxWithPhoto,
   onCancel,
 }) => {
@@ -69,11 +70,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(
     initialPhotoUrl ?? initialBox?.photoAssetPath ?? null
   );
-  const [selectedDemoPreset, setSelectedDemoPreset] = useState<DemoBoxPreset | null>(() =>
-    initialBox?.isDemo
-      ? DEMO_BOX_PRESETS.find((d) => d.id === initialBox.id || d.imagePath === initialBox.photoAssetPath) ?? null
-      : null
-  );
+  const [lastFile, setLastFile] = useState<File | null>(null);
   const [analysis, setAnalysis] = useState<BoxPhotoAnalysisResult | null>(null);
   const [stampInput, setStampInput] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -96,12 +93,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     );
     setIsReusable(Boolean(initialBox?.isReusable));
     setCondition(initialBox?.condition ?? 'good');
-    setPhotoDataUrl(initialPhotoUrl ?? initialBox?.photoAssetPath ?? null);
-    setSelectedDemoPreset(
-      initialBox?.isDemo
-        ? DEMO_BOX_PRESETS.find((d) => d.id === initialBox.id || d.imagePath === initialBox.photoAssetPath) ?? null
-        : null
-    );
+    const nextPhoto = initialPhotoUrl ?? initialBox?.photoAssetPath ?? null;
+    setPhotoDataUrl(nextPhoto);
+    onPhotoPresentChange?.(Boolean(nextPhoto));
+    setLastFile(null);
     setAnalysis(null);
     setStampInput('');
     setErrorMsg(null);
@@ -137,8 +132,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     setIsAnalyzing(true);
     try {
       const result = await analyzeBoxPhoto(file);
-      setSelectedDemoPreset(null);
+      setLastFile(file);
       setPhotoDataUrl(result.previewDataUrl);
+      onPhotoPresentChange?.(true);
       setAnalysis(result);
       if (result.ocrRawText) {
         setStampInput(result.ocrRawText);
@@ -152,6 +148,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       setIsAnalyzing(false);
     }
   };
+
+  useEffect(() => {
+    if (reanalyzeSignal > 0 && lastFile) {
+      void handleSelectedFile(lastFile);
+    }
+  }, [reanalyzeSignal]);
 
   const handleApplyManualStamp = () => {
     const parsed = parsePrintedBoxText(stampInput);
@@ -183,29 +185,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     );
   };
 
-  const handleSelectDemoBox = (preset: DemoBoxPreset) => {
-    setErrorMsg(null);
-    setSelectedDemoPreset(preset);
-    setPhotoDataUrl(preset.imagePath);
-    setAnalysis(null);
-    setStampInput('');
-    setName(preset.box.name);
-    setLength(String(preset.box.length));
-    setWidth(String(preset.box.width));
-    setHeight(String(preset.box.height));
-    setUnit(preset.box.dimensionUnit);
-    setDimensionBasis(preset.box.dimensionBasis);
-    setMaterialType(preset.box.materialType);
-    setAvailableQty(
-      preset.box.availableQty === null ? '' : String(preset.box.availableQty)
-    );
-    setIsReusable(Boolean(preset.box.isReusable));
-    setCondition(preset.box.condition ?? 'good');
-  };
-
   const handleRemovePhoto = () => {
     setPhotoDataUrl(null);
-    setSelectedDemoPreset(null);
+    setLastFile(null);
+    onPhotoPresentChange?.(false);
     setAnalysis(null);
     setStampInput('');
     setErrorMsg(null);
@@ -242,12 +225,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       sanitizeText(name, SECURITY_LIMITS.MAX_NAME_LENGTH) ||
       `Box ${l}×${w}×${h} ${unit}`;
 
-    const isDemoBox = Boolean(selectedDemoPreset || (initialBox?.isDemo && photoDataUrl === initialBox.photoAssetPath));
-    const boxId =
-      initialBox?.id ??
-      (selectedDemoPreset
-        ? `${selectedDemoPreset.id}-${Date.now()}`
-        : `box-${Date.now()}`);
+    const boxId = initialBox?.id ?? `box-${Date.now()}`;
 
     const box: BoxOption = {
       id: boxId,
@@ -266,12 +244,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       notes: initialBox?.notes,
       hasPhoto: Boolean(photoDataUrl),
       dimensionsConfirmed: true,
-      ...(isDemoBox ? { isDemo: true } : {}),
-      ...(selectedDemoPreset?.imagePath
-        ? { photoAssetPath: selectedDemoPreset.imagePath }
-        : isDemoBox && initialBox?.photoAssetPath
-          ? { photoAssetPath: initialBox.photoAssetPath }
-          : {}),
+      ...(initialBox?.photoAssetPath ? { photoAssetPath: initialBox.photoAssetPath } : {}),
     };
 
     setErrorMsg(null);
@@ -283,9 +256,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const missingHeight = !height || parseFloat(height) <= 0;
   const detectedBadge = (val: number | null) =>
     analysis && val !== null ? (
-      <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Detected</span>
+      <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>
     ) : analysis ? (
-      <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Missing</span>
+      <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs confirmation</span>
     ) : null;
 
   return (
@@ -331,10 +304,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           </div>
           <div className="space-y-1">
             <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Upload a photo of your cardboard box
+              Upload Available Box Photo
             </div>
             <p className="text-xs text-[var(--text-secondary)]">
-              JPG, PNG, or WebP · PackLess checks for printed box measurements
+              Upload the cardboard box you want to use for shipping.
             </p>
           </div>
 
@@ -371,16 +344,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             />
             <div className="flex-1 min-w-0 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-[var(--text-primary)]">
-                    Box Photo Preview
-                  </span>
-                  {selectedDemoPreset && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[10px] font-bold uppercase tracking-wider">
-                      Demo Box
-                    </span>
-                  )}
-                </div>
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  Box Photo Preview
+                </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -402,36 +368,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 </div>
               </div>
 
-              {selectedDemoPreset ? (
-                <div className="space-y-2 text-xs">
-                  <div className="space-y-1">
-                    <p className="font-medium text-[var(--text-primary)]">
-                      Loaded <span className="text-[var(--brand-text)]">{selectedDemoPreset.label}</span> ({selectedDemoPreset.box.length} × {selectedDemoPreset.box.width} × {selectedDemoPreset.box.height} {selectedDemoPreset.box.dimensionUnit}).
-                    </p>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      Sample demo packaging—edit sizes below if needed or add it right now.
-                    </p>
-                  </div>
-                  {!initialBox && (
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-[11px] font-semibold shadow-xs cursor-pointer"
-                    >
-                      Add to Available Boxes
-                    </button>
-                  )}
-                </div>
-              ) : analysis ? (
+              {analysis ? (
                 <div className="space-y-1.5 text-xs">
                   <div className="flex flex-wrap gap-1.5">
-                    {analysis.cardboardToneDetected && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)] text-[11px] font-medium">
-                        <CheckCircle2 className="w-3 h-3" /> Cardboard box
-                      </span>
-                    )}
-                    {analysis.boxShapeDetected && (
+                    {analysis.structureState !== 'unknown' && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-secondary)] text-[11px]">
-                        Box edges detected
+                        {analysis.structureState === 'open' ? 'Open box view' : 'Closed box view'}
                       </span>
                     )}
                     {analysis.parsed.matchedText && (
@@ -441,16 +383,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                     )}
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                        analysis.parsed.confidence === 'high'
+                        analysis.dimensionStatus === 'verified'
                           ? 'bg-[var(--bg-sage)] text-[var(--brand-text)]'
                           : 'bg-[var(--amber-bg)] text-[var(--amber-text)] border border-[var(--amber-border)]'
                       }`}
                     >
-                      {analysis.parsed.confidence === 'high'
-                        ? 'Auto-filled from label'
-                        : analysis.parsed.confidence === 'partial'
-                          ? 'Confirm missing sizes below'
-                          : 'Confirm sizes manually'}
+                      {analysis.dimensionStatus === 'verified'
+                        ? 'Verified label sizes'
+                        : analysis.dimensionStatus === 'estimated'
+                          ? 'Estimated · Confirm below'
+                          : 'Needs confirmation'}
                     </span>
                   </div>
                   <p className="text-[var(--text-primary)] font-medium leading-snug">
@@ -463,98 +405,35 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Saved box photo ready. Update dimensions below if needed.
+                  Saved box photo ready. Confirm dimensions below.
                 </p>
               )}
             </div>
           </div>
 
-          {/* Optional Printed Stamp Helper (hidden when a Demo Box preset is loaded) */}
-          {!selectedDemoPreset && (
-            <div className="pt-2 border-t border-[var(--border-default)] flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">
-              <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
-                <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-                <span>Box stamp text (optional):</span>
-              </div>
-              <div className="flex flex-1 gap-1.5">
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={stampInput}
-                  onChange={(e) => setStampInput(e.target.value)}
-                  placeholder='e.g., "30 x 20 x 15 cm" or "12 x 8 x 6 in"'
-                  className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleApplyManualStamp}
-                  disabled={!stampInput.trim()}
-                  className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
-                >
-                  Extract
-                </button>
-              </div>
+          <div className="pt-2 border-t border-[var(--border-default)] flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center">
+            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
+              <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+              <span>Box stamp text (optional):</span>
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Demo Boxes Section for Judges & First-Time Visitors */}
-      {!initialBox && (
-        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[var(--text-primary)]">
-              Don&apos;t have a box photo? Try a Demo Box
-            </span>
-            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--bg-sage)] text-[var(--brand-text)]">
-              Sample Demo
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2">
-            {DEMO_BOX_PRESETS.map((preset) => {
-              const isSelected = selectedDemoPreset?.id === preset.id;
-              return (
-                <div
-                  key={preset.id}
-                  className={`rounded-lg border p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 transition-colors ${
-                    isSelected
-                      ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-sage)]'
-                  }`}
-                >
-                  <img
-                    src={preset.imagePath}
-                    alt={preset.label}
-                    className="w-14 h-11 rounded-md object-cover border border-[var(--border-default)] bg-[#f5f3ee] shrink-0"
-                  />
-                  <div className="flex-1 min-w-[130px] space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="text-xs font-semibold text-[var(--text-primary)]">
-                        {preset.label}
-                      </span>
-                      <span className="text-[11px] font-mono text-[var(--brand-text)] whitespace-nowrap">
-                        {preset.box.length}×{preset.box.width}×{preset.box.height} {preset.box.dimensionUnit}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                      {preset.subtitle}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectDemoBox(preset)}
-                    className={`px-3 py-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[var(--brand-primary)] text-white'
-                        : 'bg-[var(--bg-sage)] hover:bg-[var(--bg-sage-strong)] text-[var(--brand-text)]'
-                    }`}
-                  >
-                    {isSelected ? 'Selected' : 'Select Demo'}
-                  </button>
-                </div>
-              );
-            })}
+            <div className="flex flex-1 gap-1.5">
+              <input
+                type="text"
+                maxLength={120}
+                value={stampInput}
+                onChange={(e) => setStampInput(e.target.value)}
+                placeholder='e.g., "30 x 20 x 15 cm"'
+                className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleApplyManualStamp}
+                disabled={!stampInput.trim()}
+                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
+              >
+                Extract
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -742,11 +621,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           disabled={isAnalyzing}
           className="flex-1 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
-          {initialBox
-            ? 'Save Box Changes'
-            : selectedDemoPreset
-              ? 'Confirm & Add Demo Box'
-              : 'Confirm & Save Box'}
+          {initialBox ? 'Save Box Changes' : 'Confirm & Save Box'}
         </button>
         {onCancel && (
           <button

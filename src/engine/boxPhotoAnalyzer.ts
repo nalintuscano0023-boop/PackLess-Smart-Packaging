@@ -1,5 +1,6 @@
 import {
   BoxPhotoAnalysisResult,
+  DimensionSourceStatus,
   DimensionUnit,
   MaterialType,
   ParsedBoxStamp,
@@ -8,6 +9,7 @@ import {
   ProductPhotoSuggestion,
   SavedProduct,
 } from '../types/packaging';
+import { CATEGORY_DIMENSION_ESTIMATES } from '../data/presets';
 import { SECURITY_LIMITS, sanitizePhotoDataUrl, sanitizeText } from '../security/sanitize';
 import { toMm } from './units';
 
@@ -262,15 +264,21 @@ export function parsePrintedBoxText(rawText: string): ParsedBoxStamp {
   };
 }
 
+interface VisualCueSummary {
+  cardboardToneDetected: boolean;
+  boxShapeDetected: boolean;
+  structureState: 'open' | 'closed' | 'unknown';
+  shapeAspectRatio: number | null;
+  aspectHint: string | null;
+  imageQualityOk: boolean;
+  qualityIssue: string | null;
+}
+
 function analyzeCanvasVisualCues(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number
-): {
-  cardboardToneDetected: boolean;
-  boxShapeDetected: boolean;
-  aspectHint: string | null;
-} {
+): VisualCueSummary {
   const sampleW = Math.min(160, w);
   const sampleH = Math.min(160, h);
   const imgData = ctx.getImageData(0, 0, w, h);
@@ -279,13 +287,40 @@ function analyzeCanvasVisualCues(
   const stepX = Math.max(1, Math.floor(w / sampleW));
   const stepY = Math.max(1, Math.floor(h / sampleH));
 
+  // Estimate background tone from outer border pixels
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let bgCount = 0;
+  for (let y = 0; y < h; y += stepY) {
+    for (let x = 0; x < w; x += stepX) {
+      const isBorder = x < w * 0.08 || x > w * 0.92 || y < h * 0.08 || y > h * 0.92;
+      if (!isBorder) continue;
+      const idx = (y * w + x) * 4;
+      bgR += data[idx];
+      bgG += data[idx + 1];
+      bgB += data[idx + 2];
+      bgCount++;
+    }
+  }
+  if (bgCount > 0) {
+    bgR /= bgCount;
+    bgG /= bgCount;
+    bgB /= bgCount;
+  }
+
   let totalSamples = 0;
+  let lumSum = 0;
+  let minLum = 255;
+  let maxLum = 0;
   let cardboardPixels = 0;
   let edgePixels = 0;
-  let minEdgeX = w;
-  let maxEdgeX = 0;
-  let minEdgeY = h;
-  let maxEdgeY = 0;
+  let upperCenterPixels = 0;
+  let upperCenterDarkPixels = 0;
+  let fgMinX = w;
+  let fgMaxX = 0;
+  let fgMinY = h;
+  let fgMaxY = 0;
 
   for (let y = 1; y < h - 1; y += stepY) {
     for (let x = 1; x < w - 1; x += stepX) {
@@ -293,7 +328,11 @@ function analyzeCanvasVisualCues(
       const r = data[idx];
       const g = data[idx + 1];
       const b = data[idx + 2];
+      const lum = (r + g + b) / 3;
       totalSamples++;
+      lumSum += lum;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
 
       // Warm brown/kraft/cardboard tone heuristic
       const isWarmKraft =
@@ -309,42 +348,84 @@ function analyzeCanvasVisualCues(
 
       if (isWarmKraft) cardboardPixels++;
 
-      // Simple local gradient edge check
+      // Recessed dark cavity cue in upper-center zone (common for open box interiors)
+      if (x > w * 0.28 && x < w * 0.72 && y > h * 0.18 && y < h * 0.56) {
+        upperCenterPixels++;
+        if (lum < 78) upperCenterDarkPixels++;
+      }
+
+      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
       const rightIdx = (y * w + (x + 1)) * 4;
       const downIdx = ((y + 1) * w + x) * 4;
-      const lum = (r + g + b) / 3;
       const lumR = (data[rightIdx] + data[rightIdx + 1] + data[rightIdx + 2]) / 3;
       const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
-      if (Math.abs(lum - lumR) + Math.abs(lum - lumD) > 36) {
-        edgePixels++;
-        if (x < minEdgeX) minEdgeX = x;
-        if (x > maxEdgeX) maxEdgeX = x;
-        if (y < minEdgeY) minEdgeY = y;
-        if (y > maxEdgeY) maxEdgeY = y;
+      const hasEdge = Math.abs(lum - lumR) + Math.abs(lum - lumD) > 32;
+
+      if (hasEdge) edgePixels++;
+      if (hasEdge || bgDiff > 72) {
+        if (x < fgMinX) fgMinX = x;
+        if (x > fgMaxX) fgMaxX = x;
+        if (y < fgMinY) fgMinY = y;
+        if (y > fgMaxY) fgMaxY = y;
       }
     }
   }
 
+  const meanLum = totalSamples > 0 ? lumSum / totalSamples : 128;
+  const lumSpan = maxLum - minLum;
   const cardboardRatio = totalSamples > 0 ? cardboardPixels / totalSamples : 0;
   const edgeRatio = totalSamples > 0 ? edgePixels / totalSamples : 0;
-  const cardboardToneDetected = cardboardRatio >= 0.14;
-  const boxShapeDetected = edgeRatio >= 0.03 && maxEdgeX > minEdgeX && maxEdgeY > minEdgeY;
+  const darkCavityRatio =
+    upperCenterPixels > 0 ? upperCenterDarkPixels / upperCenterPixels : 0;
 
+  let qualityIssue: string | null = null;
+  if (w < 64 || h < 64) {
+    qualityIssue = 'Photo resolution is too low to inspect object details clearly.';
+  } else if (meanLum < 26) {
+    qualityIssue = 'Photo is too dark—retake in brighter lighting for better inspection.';
+  } else if (meanLum > 246 && edgeRatio < 0.015) {
+    qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
+  } else if (lumSpan < 20 || edgeRatio < 0.008) {
+    qualityIssue = 'Subject contrast is too blurry or uniform to detect clear edges.';
+  }
+  const imageQualityOk = qualityIssue === null;
+
+  const cardboardToneDetected = cardboardRatio >= 0.14;
+  const hasForegroundBounds = imageQualityOk && fgMaxX > fgMinX && fgMaxY > fgMinY;
+  const boxShapeDetected = edgeRatio >= 0.025 && hasForegroundBounds;
+
+  let shapeAspectRatio: number | null = null;
   let aspectHint: string | null = null;
-  if (boxShapeDetected) {
-    const bw = maxEdgeX - minEdgeX;
-    const bh = maxEdgeY - minEdgeY;
-    const ratio = bw / Math.max(1, bh);
-    if (ratio > 1.45) {
-      aspectHint = 'Wide / flat profile on screen (perspective only)';
-    } else if (ratio < 0.72) {
-      aspectHint = 'Tall profile on screen (perspective only)';
-    } else {
-      aspectHint = 'Compact / cube-like profile on screen (perspective only)';
+  if (hasForegroundBounds) {
+    const bw = fgMaxX - fgMinX;
+    const bh = fgMaxY - fgMinY;
+    const ratio = Number((bw / Math.max(1, bh)).toFixed(2));
+    if (bw > w * 0.08 && bh > h * 0.08 && ratio >= 0.15 && ratio <= 6) {
+      shapeAspectRatio = ratio;
+      if (ratio > 1.4) {
+        aspectHint = `Wide horizontal silhouette (${ratio}:1 on image plane)`;
+      } else if (ratio < 0.72) {
+        aspectHint = `Tall vertical silhouette (${ratio}:1 on image plane)`;
+      } else {
+        aspectHint = `Balanced silhouette (${ratio}:1 on image plane)`;
+      }
     }
   }
 
-  return { cardboardToneDetected, boxShapeDetected, aspectHint };
+  let structureState: 'open' | 'closed' | 'unknown' = 'unknown';
+  if (cardboardToneDetected || boxShapeDetected) {
+    structureState = darkCavityRatio >= 0.22 ? 'open' : 'closed';
+  }
+
+  return {
+    cardboardToneDetected,
+    boxShapeDetected,
+    structureState,
+    shapeAspectRatio,
+    aspectHint,
+    imageQualityOk,
+    qualityIssue,
+  };
 }
 
 function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
@@ -480,11 +561,7 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const { cardboardToneDetected, boxShapeDetected, aspectHint } = analyzeCanvasVisualCues(
-    ctx,
-    targetW,
-    targetH
-  );
+  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
 
   // Attempt on-device OCR via Chrome/Edge TextDetector when available (100% local)
   let ocrRawText = '';
@@ -507,24 +584,36 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   const parsed = parsePrintedBoxText(ocrRawText);
   const { status, summaryMessage, cautionMessage } = buildAnalysisMessages(
     parsed,
-    cardboardToneDetected,
-    boxShapeDetected,
+    cues.cardboardToneDetected,
+    cues.boxShapeDetected,
     ocrSupported
   );
 
+  const dimensionStatus: DimensionSourceStatus =
+    status === 'printed-complete'
+      ? 'verified'
+      : status === 'printed-partial'
+        ? 'estimated'
+        : 'needs-confirmation';
+
   return {
     status,
+    dimensionStatus,
+    structureState: cues.structureState,
+    shapeAspectRatio: cues.shapeAspectRatio,
+    imageQualityOk: cues.imageQualityOk,
+    qualityIssue: cues.qualityIssue ?? null,
     previewDataUrl,
     imageWidthPx: targetW,
     imageHeightPx: targetH,
     compressedBytes: previewDataUrl.length,
-    boxShapeDetected,
-    cardboardToneDetected,
-    aspectHint,
+    boxShapeDetected: cues.boxShapeDetected,
+    cardboardToneDetected: cues.cardboardToneDetected,
+    aspectHint: cues.aspectHint,
     ocrSupported,
     ocrRawText,
     parsed,
-    summaryMessage,
+    summaryMessage: cues.qualityIssue ?? summaryMessage,
     cautionMessage,
   };
 }
@@ -601,15 +690,49 @@ function cleanFilenameToName(fileName: string): string {
 }
 
 /**
+ * Computes the orthogonal 2D visible dimension from a user-provided single physical reference
+ * and the detected foreground silhouette aspect ratio (widthPx / heightPx).
+ * Never fabricates the hidden 3rd depth axis.
+ */
+export function estimateOrthogonalFromReference(
+  knownValue: number,
+  shapeAspectRatio: number,
+  knownAxis: 'width' | 'height'
+): number | null {
+  if (
+    !Number.isFinite(knownValue) ||
+    knownValue <= 0 ||
+    !Number.isFinite(shapeAspectRatio) ||
+    shapeAspectRatio <= 0.1 ||
+    shapeAspectRatio > 10
+  ) {
+    return null;
+  }
+  const computed =
+    knownAxis === 'width' ? knownValue / shapeAspectRatio : knownValue * shapeAspectRatio;
+  return Number(computed.toFixed(1));
+}
+
+/**
  * Pure deterministic product-suggestion helper from local OCR text, filename tokens,
- * and existing saved products. Never invents exact physical dimensions from an ordinary photo.
+ * visible foreground aspect ratio, and existing saved products.
+ * Never claims an ordinary uncalibrated 2D photo yields exact real-world measurements.
  */
 export function inferProductSuggestions(
   rawText: string,
   fileName: string,
   savedProducts: SavedProduct[],
-  aspectHint: string | null = null
+  aspectHint: string | null = null,
+  options: {
+    shapeAspectRatio?: number | null;
+    imageQualityOk?: boolean;
+    qualityIssue?: string | null;
+  } = {}
 ): Omit<ProductPhotoSuggestion, 'previewDataUrl' | 'ocrRawText'> {
+  const imageQualityOk = options.imageQualityOk ?? true;
+  const qualityIssue = options.qualityIssue ?? null;
+  const shapeAspectRatio = options.shapeAspectRatio ?? null;
+
   const normalizedFileName = fileName.replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[_-]+/g, ' ');
   const combinedText = sanitizeText(`${normalizedFileName} ${rawText}`, 600);
   const cleanedNameFromFile = cleanFilenameToName(fileName);
@@ -647,7 +770,7 @@ export function inferProductSuggestions(
   }
   const matchedSavedProduct = bestScore >= 2 ? bestSavedMatch : null;
 
-  // 3. Check if an actual printed packaging label has dimensions on it
+  // 3. Check if an actual printed packaging label has complete dimensions
   const parsed = parsePrintedBoxText(rawText);
   const hasPrintedDims =
     parsed.length !== null && parsed.width !== null && parsed.height !== null;
@@ -663,15 +786,72 @@ export function inferProductSuggestions(
   const suggestedKeepUpright =
     matchedSavedProduct?.keepUpright ?? (matchedRule?.keepUpright ?? false);
 
-  const confidenceNote = matchedSavedProduct
-    ? `Matched your saved "${matchedSavedProduct.name}" (${matchedSavedProduct.length}×${matchedSavedProduct.width}×${matchedSavedProduct.height} ${matchedSavedProduct.dimensionUnit}) — reuse in 1 click without re-entering.`
-    : matchedRule
-      ? `Suggested category "${categoryLabel}" from photo/label cues (${suggestedFragile ? 'fragile protection recommended' : 'standard handling'}). Confirm or adjust below.`
-      : 'Photo ready. Confirm product name and category details below.';
+  let dimensionStatus: DimensionSourceStatus = 'needs-confirmation';
+  let estimatedDimensions: ProductPhotoSuggestion['estimatedDimensions'] = null;
 
-  const dimensionsWarning = hasPrintedDims
-    ? `Printed dimensions (${parsed.length} × ${parsed.width} × ${parsed.height}${parsed.unit ? ` ${parsed.unit}` : ''}) detected on packaging label — please verify before optimizing.`
-    : 'Exact physical dimensions cannot be measured from an ordinary photo. Enter L × W × H below or reuse a matching saved product.';
+  if (matchedSavedProduct) {
+    dimensionStatus = 'verified';
+    estimatedDimensions = {
+      length: matchedSavedProduct.length,
+      width: matchedSavedProduct.width,
+      height: matchedSavedProduct.height,
+      unit: matchedSavedProduct.dimensionUnit,
+    };
+  } else if (hasPrintedDims && parsed.length && parsed.width && parsed.height) {
+    dimensionStatus = 'verified';
+    estimatedDimensions = {
+      length: parsed.length,
+      width: parsed.width,
+      height: parsed.height,
+      unit: parsed.unit ?? 'cm',
+    };
+  } else if (imageQualityOk && matchedRule) {
+    const catRef = CATEGORY_DIMENSION_ESTIMATES.find((c) => c.id === matchedRule.id);
+    if (catRef) {
+      dimensionStatus = 'estimated';
+      // Gently align primary/secondary face with observed 2D silhouette aspect ratio when reliable
+      let estL = catRef.sampleCm.length;
+      let estW = catRef.sampleCm.width;
+      const estH = catRef.sampleCm.height;
+      if (shapeAspectRatio && shapeAspectRatio > 0.3 && shapeAspectRatio < 3) {
+        if (shapeAspectRatio < 0.72) {
+          // Tall portrait silhouette (e.g., standing bottle / phone)
+          estL = catRef.sampleCm.length;
+          estW = Number(Math.max(4, Math.min(estL * 0.85, estL * shapeAspectRatio)).toFixed(1));
+        } else if (shapeAspectRatio > 1.35) {
+          // Wide landscape silhouette
+          estL = catRef.sampleCm.length;
+          estW = Number(Math.max(4, Math.min(estL * 0.9, estL / shapeAspectRatio)).toFixed(1));
+        }
+      }
+      estimatedDimensions = {
+        length: estL,
+        width: estW,
+        height: estH,
+        unit: 'cm',
+      };
+    }
+  }
+
+  const confidenceNote = matchedSavedProduct
+    ? `Verified match: "${matchedSavedProduct.name}" (${matchedSavedProduct.length}×${matchedSavedProduct.width}×${matchedSavedProduct.height} ${matchedSavedProduct.dimensionUnit}) — reuse in 1 click without re-entering.`
+    : hasPrintedDims
+      ? `Verified printed specification read from packaging label.`
+      : !imageQualityOk && qualityIssue
+        ? qualityIssue
+        : matchedRule
+          ? `Estimated ${categoryLabel} range from photo/label cues (${suggestedFragile ? 'fragile handling suggested' : 'standard handling'}).`
+          : 'Unrecognized item from a single photo. Enter dimensions below.';
+
+  const dimensionsWarning = matchedSavedProduct
+    ? 'Loaded verified dimensions from your saved library.'
+    : hasPrintedDims
+      ? `Printed dimensions (${parsed.length} × ${parsed.width} × ${parsed.height}${parsed.unit ? ` ${parsed.unit}` : ''}) read from label — please confirm before optimizing.`
+      : !imageQualityOk && qualityIssue
+        ? `${qualityIssue} Exact physical dimensions cannot be measured — enter dimensions manually.`
+        : matchedRule
+          ? 'Estimated category dimensions — exact physical dimensions cannot be measured from an ordinary single photo. Review and confirm before optimizing.'
+          : 'Exact physical dimensions cannot be measured from an ordinary uncalibrated photo. Enter L × W × H below or provide a clearer label photo.';
 
   return {
     category,
@@ -679,6 +859,11 @@ export function inferProductSuggestions(
     suggestedName,
     suggestedFragile,
     suggestedKeepUpright,
+    dimensionStatus,
+    estimatedDimensions,
+    shapeAspectRatio,
+    imageQualityOk,
+    qualityIssue,
     confidenceNote,
     dimensionsWarning,
     printedDims: hasPrintedDims || parsed.matchedText ? parsed : null,
@@ -688,8 +873,8 @@ export function inferProductSuggestions(
 }
 
 /**
- * Validates, compresses, scans for printed labels / category cues locally, and
- * suggests matching saved product details for an uploaded product photo.
+ * Validates, compresses, scans foreground silhouette / quality / printed labels locally, and
+ * populates verified or clearly-labeled estimated product dimensions without inventing fake scale.
  */
 export async function analyzeProductPhoto(
   file: File,
@@ -727,7 +912,7 @@ export async function analyzeProductPhoto(
 
   ctx.drawImage(img, 0, 0, targetW, targetH);
   const previewDataUrl = encodeCompressedPhoto(canvas);
-  const { aspectHint } = analyzeCanvasVisualCues(ctx, targetW, targetH);
+  const cues = analyzeCanvasVisualCues(ctx, targetW, targetH);
 
   let ocrRawText = '';
   const TextDetectorCtor = getTextDetectorConstructor();
@@ -744,7 +929,11 @@ export async function analyzeProductPhoto(
     }
   }
 
-  const suggestions = inferProductSuggestions(ocrRawText, file.name || '', savedProducts, aspectHint);
+  const suggestions = inferProductSuggestions(ocrRawText, file.name || '', savedProducts, cues.aspectHint, {
+    shapeAspectRatio: cues.shapeAspectRatio,
+    imageQualityOk: cues.imageQualityOk,
+    qualityIssue: cues.qualityIssue,
+  });
   return {
     ...suggestions,
     previewDataUrl,

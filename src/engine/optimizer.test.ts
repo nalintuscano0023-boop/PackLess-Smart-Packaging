@@ -11,10 +11,12 @@ import { calculateImpactTrends, calculateMultiOrderImpact } from './impact';
 import {
   CATEGORY_DIMENSION_ESTIMATES,
   DEFAULT_SETTINGS,
+} from '../data/presets';
+import {
   DEMO_BOX_PRESETS,
   SAMPLE_SCENARIOS,
   STARTER_BOXES,
-} from '../data/presets';
+} from '../test/fixtures';
 import { BoxOption, ProductSpec, SavedOptimization } from '../types/packaging';
 
 describe('PackLess Optimization Engine', () => {

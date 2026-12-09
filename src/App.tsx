@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart3, Home, Leaf, Sliders } from 'lucide-react';
+import { BarChart3, Home, Info, Leaf, Sliders, X } from 'lucide-react';
 import {
   AllocationRecord,
   AppTab,
@@ -10,13 +10,6 @@ import {
   SavedProduct,
   UserPreferences,
 } from './types/packaging';
-import {
-  DEFAULT_SETTINGS,
-  DEMO_BOX_PRESETS,
-  SAMPLE_SCENARIOS,
-  STARTER_BOXES,
-  SampleProductScenario,
-} from './data/presets';
 import {
   loadAllocations,
   loadBoxes,
@@ -33,7 +26,6 @@ import {
   saveSimulationCounts,
   saveUserPreferences,
 } from './storage/localStore';
-import { sanitizeDemoPhotoPath } from './security/sanitize';
 import { applyAllocationDeductions, restoreAllocationDeductions } from './engine/optimizer';
 import { OverviewView } from './components/OverviewView';
 import { OptimizeSubTab, OptimizeView } from './components/OptimizeView';
@@ -53,14 +45,16 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
   { id: 'impact', label: 'Impact', icon: BarChart3 },
 ];
 
+const MOBILE_NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  ...NAV_ITEMS,
+  { id: 'about', label: 'About', icon: Info },
+];
+
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('overview');
   const [optimizeSubTab, setOptimizeSubTab] = useState<OptimizeSubTab>('single');
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [boxes, setBoxes] = useState<BoxOption[]>(() => loadBoxes());
-  const [demoBoxes, setDemoBoxes] = useState<BoxOption[]>(() =>
-    DEMO_BOX_PRESETS.map((p) => ({ ...p.box }))
-  );
   const [userPreferences, setUserPreferences] = useState<UserPreferences>(() =>
     loadUserPreferences()
   );
@@ -121,8 +115,24 @@ export function App() {
     if (preferred && boxes.some((b) => b.id === preferred)) {
       return preferred;
     }
-    return boxes.find((b) => b.id === 'box-oversized-lg')?.id ?? boxes[0]?.id ?? '';
+    return boxes[0]?.id ?? '';
   });
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
+
+  const handleNavigate = (tab: AppTab) => {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
 
   useEffect(() => {
     saveBoxes(boxes);
@@ -176,24 +186,6 @@ export function App() {
       return;
     }
 
-    const demoIdSet = new Set(demoBoxes.map((b) => b.id));
-    const regularIdSet = new Set(boxes.map((b) => b.id));
-    const targetsDemoPool =
-      isDemoMode ||
-      record.deductions.some((d) => demoIdSet.has(d.boxId) && !regularIdSet.has(d.boxId));
-
-    if (targetsDemoPool) {
-      const result = applyAllocationDeductions(demoBoxes, record.deductions);
-      if (result.appliedDeductions.length === 0) return;
-      appliedAllocIdsRef.current.add(record.id);
-      setDemoBoxes(result.updatedBoxes);
-      setAllocations((prev) => [
-        { ...record, deductions: result.appliedDeductions, sourceInventory: 'demo' },
-        ...prev,
-      ]);
-      return;
-    }
-
     const result = applyAllocationDeductions(boxes, record.deductions);
     if (result.appliedDeductions.length === 0) return;
     appliedAllocIdsRef.current.add(record.id);
@@ -210,16 +202,7 @@ export function App() {
     if (!target) return;
     undoneAllocIdsRef.current.add(allocationId);
 
-    const demoIdSet = new Set(demoBoxes.map((b) => b.id));
-    const wasDemoAllocation =
-      target.sourceInventory === 'demo' ||
-      (!target.sourceInventory && target.deductions.some((d) => demoIdSet.has(d.boxId)));
-
-    if (wasDemoAllocation) {
-      setDemoBoxes((prev) => restoreAllocationDeductions(prev, target.deductions));
-    } else {
-      setBoxes((prev) => restoreAllocationDeductions(prev, target.deductions));
-    }
+    setBoxes((prev) => restoreAllocationDeductions(prev, target.deductions));
     setAllocations((prev) => prev.filter((a) => a.id !== allocationId));
   };
 
@@ -231,9 +214,7 @@ export function App() {
     if (photoDataUrl !== undefined) {
       if (photoDataUrl) {
         setBoxPhotos((prev) => ({ ...prev, [box.id]: photoDataUrl }));
-        if (!sanitizeDemoPhotoPath(photoDataUrl)) {
-          void saveBoxPhoto(box.id, photoDataUrl);
-        }
+        void saveBoxPhoto(box.id, photoDataUrl);
       } else {
         setBoxPhotos((prev) => {
           const next = { ...prev };
@@ -258,22 +239,6 @@ export function App() {
     }
   };
 
-  const handleResetBoxes = () => {
-    const boxIds = new Set(boxes.map((b) => b.id));
-    setBoxes(STARTER_BOXES);
-    setBoxPhotos((prev) => {
-      const next = { ...prev };
-      for (const id of boxIds) {
-        delete next[id];
-      }
-      return next;
-    });
-    for (const id of boxIds) {
-      void deleteBoxPhoto(id);
-    }
-    setBaselineBoxId('box-oversized-lg');
-  };
-
   const handleSaveOptimization = (record: SavedOptimization) => {
     setSavedOptimizations((prev) => [record, ...prev]);
     setSimulationCounts((prev) => ({
@@ -286,53 +251,7 @@ export function App() {
     setSavedOptimizations((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handleLoadScenario = (scenario: SampleProductScenario) => {
-    setIsDemoMode(true);
-    setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
-    setSelectedProductId('');
-    setProduct({ ...scenario.product });
-    setBaselineBoxId(scenario.suggestedBaselineBoxId);
-    setOptimizeSubTab('single');
-    setActiveTab('optimize');
-  };
-
-  const handleStartDemo = () => {
-    // Load Water Bottle demo scenario (rejects Small Box, selects Medium Box) alongside the 3 Demo Boxes
-    const defaultScenario = SAMPLE_SCENARIOS[1] ?? SAMPLE_SCENARIOS[0];
-    setIsDemoMode(true);
-    setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
-    setSelectedProductId('');
-    setProduct({ ...defaultScenario.product });
-    setSettings({ ...DEFAULT_SETTINGS });
-    setBaselineBoxId(defaultScenario.suggestedBaselineBoxId);
-    setOptimizeSubTab('single');
-    setActiveTab('optimize');
-  };
-
-  const handleExitDemo = () => {
-    setIsDemoMode(false);
-    setSelectedProductId('');
-    setProduct({
-      name: '',
-      length: 0,
-      width: 0,
-      height: 0,
-      dimensionUnit: userPreferences.defaultDimensionUnit,
-      weight: 1,
-      weightUnit: userPreferences.defaultWeightUnit,
-      fragile: false,
-      allowRotation: true,
-      keepUpright: false,
-    });
-    setBaselineBoxId(
-      boxes.find((b) => b.id === 'box-oversized-lg')?.id ?? boxes[boxes.length - 1]?.id ?? ''
-    );
-    setOptimizeSubTab('single');
-    setActiveTab('optimize');
-  };
-
   const handleLoadSaved = (item: SavedOptimization) => {
-    setIsDemoMode(false);
     setSelectedProductId('');
     setProduct({ ...item.product });
     setSettings((prev) => ({ ...prev, ...item.settings }));
@@ -438,7 +357,7 @@ export function App() {
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <button
               type="button"
-              onClick={() => setActiveTab('overview')}
+              onClick={() => handleNavigate('overview')}
               className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
             >
               <div className="w-8 h-8 rounded-lg bg-[var(--brand-primary)] text-white flex items-center justify-center shadow-xs">
@@ -455,15 +374,16 @@ export function App() {
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary navigation">
+              {/* Desktop navigation (unchanged) */}
+              <nav className="hidden md:flex items-center gap-1" aria-label="Primary navigation">
                 {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
                   const active = activeTab === id;
                   return (
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setActiveTab(id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                      onClick={() => handleNavigate(id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
                         active
                           ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] font-semibold'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] border border-transparent'
@@ -482,8 +402,83 @@ export function App() {
               </nav>
 
               <ThemeToggle />
+
+              {/* Mobile two-line hamburger toggle */}
+              <button
+                type="button"
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-nav-menu"
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] transition-colors cursor-pointer shrink-0"
+              >
+                {mobileMenuOpen ? (
+                  <X className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <svg
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    className="w-4 h-4"
+                    aria-hidden="true"
+                  >
+                    <line
+                      x1="3"
+                      y1="7"
+                      x2="17"
+                      y2="7"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1="3"
+                      y1="13"
+                      x2="17"
+                      y2="13"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+              </button>
             </div>
           </div>
+
+          {/* Mobile dropdown navigation */}
+          {mobileMenuOpen && (
+            <nav
+              id="mobile-nav-menu"
+              aria-label="Mobile navigation"
+              className="md:hidden border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 space-y-1 animate-fade-up"
+            >
+              {MOBILE_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+                const active = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleNavigate(id)}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] border border-transparent'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
+                    </span>
+                    {id === 'impact' && savedOptimizations.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--brand-primary)] text-white text-[10px] font-mono">
+                        {savedOptimizations.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
         </header>
 
       {/* Main Content */}
@@ -492,13 +487,11 @@ export function App() {
           <OverviewView
             boxes={boxes}
             savedOptimizations={savedOptimizations}
-            onNavigate={setActiveTab}
-            onStartDemo={handleStartDemo}
+            onNavigate={handleNavigate}
             onOpenLibrary={() => {
               setOptimizeSubTab('library');
-              setActiveTab('optimize');
+              handleNavigate('optimize');
             }}
-            onLoadScenario={handleLoadScenario}
           />
         )}
 
@@ -506,71 +499,19 @@ export function App() {
           <OptimizeView
             subTab={optimizeSubTab}
             onChangeSubTab={setOptimizeSubTab}
-            isDemoMode={isDemoMode}
-            onLoadDemoScenario={handleLoadScenario}
-            onSelectDemoProduct={(scenario) => {
-              setSelectedProductId('');
-              setProduct({ ...scenario.product });
-              if (isDemoMode && demoBoxes.some((b) => b.id === scenario.suggestedBaselineBoxId)) {
-                setBaselineBoxId(scenario.suggestedBaselineBoxId);
-              }
-            }}
-            onResetDemo={handleStartDemo}
-            onExitDemo={handleExitDemo}
             product={product}
-            onChangeProduct={(next) => {
-              setProduct(next);
-            }}
+            onChangeProduct={setProduct}
             selectedProductId={selectedProductId}
-            onSelectSavedProduct={(item) => {
-              setIsDemoMode(false);
-              handleSelectSavedProduct(item);
-            }}
+            onSelectSavedProduct={handleSelectSavedProduct}
             savedProducts={savedProducts}
             onSaveProduct={handleSaveProduct}
             onDeleteSavedProduct={handleDeleteSavedProduct}
             onDuplicateProduct={handleDuplicateProduct}
-            onNewBlankProduct={() => {
-              setIsDemoMode(false);
-              handleNewBlankProduct();
-            }}
-            boxes={isDemoMode ? demoBoxes : boxes}
+            onNewBlankProduct={handleNewBlankProduct}
+            boxes={boxes}
             boxPhotos={boxPhotos}
-            onSaveBox={(b, photoUrl) => {
-              if (isDemoMode) {
-                setDemoBoxes((prev) => {
-                  const exists = prev.some((x) => x.id === b.id);
-                  return exists ? prev.map((x) => (x.id === b.id ? b : x)) : [b, ...prev];
-                });
-                if (photoUrl) {
-                  setBoxPhotos((prev) => ({ ...prev, [b.id]: photoUrl }));
-                } else if (photoUrl === null) {
-                  setBoxPhotos((prev) => {
-                    const next = { ...prev };
-                    delete next[b.id];
-                    return next;
-                  });
-                }
-              } else {
-                handleSaveBox(b, photoUrl);
-              }
-            }}
-            onDeleteBox={(id) => {
-              if (isDemoMode) {
-                setDemoBoxes((prev) => prev.filter((x) => x.id !== id));
-                if (baselineBoxId === id) setBaselineBoxId('');
-              } else {
-                handleDeleteBox(id);
-              }
-            }}
-            onResetBoxes={() => {
-              if (isDemoMode) {
-                setDemoBoxes(DEMO_BOX_PRESETS.map((p) => ({ ...p.box })));
-                setBaselineBoxId('demo-box-large');
-              } else {
-                handleResetBoxes();
-              }
-            }}
+            onSaveBox={handleSaveBox}
+            onDeleteBox={handleDeleteBox}
             settings={settings}
             onChangeSettings={setSettings}
             userPreferences={userPreferences}
@@ -591,15 +532,13 @@ export function App() {
             onChangeSimulationCounts={setSimulationCounts}
             onDeleteSaved={handleDeleteSaved}
             onLoadSaved={handleLoadSaved}
-            onNavigate={setActiveTab}
+            onNavigate={handleNavigate}
             allocations={allocations}
             onUndoAllocation={handleUndoAllocation}
           />
         )}
 
-        {activeTab === 'about' && (
-          <AboutView onNavigate={setActiveTab} onStartDemo={handleStartDemo} />
-        )}
+        {activeTab === 'about' && <AboutView onNavigate={handleNavigate} />}
       </main>
 
       {/* Footer */}

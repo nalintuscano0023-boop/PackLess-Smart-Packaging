@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAnalysisMessages,
+  estimateOrthogonalFromReference,
   hasValidImageMagicBytes,
   inferProductSuggestions,
   parsePrintedBoxText,
   validatePhotoFile,
 } from './boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, optimizePackaging } from './optimizer';
+import { DEFAULT_SETTINGS } from '../data/presets';
 import {
-  DEFAULT_SETTINGS,
   DEMO_BOX_PRESETS,
   SAMPLE_SCENARIOS,
   STARTER_SAVED_PRODUCTS,
-} from '../data/presets';
+} from '../test/fixtures';
 import {
   deleteBoxPhoto,
   loadAllBoxPhotos,
@@ -290,7 +291,59 @@ describe('PackLess Box Photo Analysis & Storage', () => {
 
     const retailBoxHint = inferProductSuggestions('16 x 8 x 3 cm Smartphone', 'IMG_1022.jpg', []);
     expect(retailBoxHint.category).toBe('electronics');
+    expect(retailBoxHint.dimensionStatus).toBe('verified');
     expect(retailBoxHint.printedDims?.length).toBe(16);
     expect(retailBoxHint.printedDims?.unit).toBe('cm');
+  });
+
+  it('distinguishes verified specs, category estimates, poor-quality rejections, and unrecognised items honestly', () => {
+    // Bottle, Shoe, and Smartphone photo cues -> category estimates marked estimated with honest warnings
+    const bottleHint = inferProductSuggestions('', 'stainless_water_bottle.jpg', [], null, {
+      shapeAspectRatio: 0.35,
+      imageQualityOk: true,
+    });
+    expect(bottleHint.category).toBe('drinkware');
+    expect(bottleHint.dimensionStatus).toBe('estimated');
+    expect(bottleHint.estimatedDimensions).not.toBeNull();
+    expect(bottleHint.dimensionsWarning).toContain('cannot be measured');
+
+    const shoeHint2 = inferProductSuggestions('', 'running_sneakers_front.png', [], null, {
+      shapeAspectRatio: 1.6,
+      imageQualityOk: true,
+    });
+    expect(shoeHint2.category).toBe('footwear');
+    expect(shoeHint2.dimensionStatus).toBe('estimated');
+    expect(shoeHint2.estimatedDimensions).not.toBeNull();
+
+    const phoneHint = inferProductSuggestions('', 'smartphone_front.jpg', [], null, {
+      shapeAspectRatio: 0.52,
+      imageQualityOk: true,
+    });
+    expect(phoneHint.category).toBe('electronics');
+    expect(phoneHint.dimensionStatus).toBe('estimated');
+    expect(phoneHint.estimatedDimensions).not.toBeNull();
+
+    // Poor quality / dark photo -> blocks fabricated estimates even with category keyword
+    const darkHint = inferProductSuggestions('', 'water_bottle.jpg', [], null, {
+      shapeAspectRatio: 0.4,
+      imageQualityOk: false,
+      qualityIssue: 'Photo is too dark—retake in brighter lighting for better inspection.',
+    });
+    expect(darkHint.dimensionStatus).toBe('needs-confirmation');
+    expect(darkHint.estimatedDimensions).toBeNull();
+
+    // Unrecognised arbitrary photo -> never invents dimensions
+    const unknownHint = inferProductSuggestions('', 'IMG_4021.jpg', [], null, {
+      shapeAspectRatio: 1.1,
+      imageQualityOk: true,
+    });
+    expect(unknownHint.category).toBe('general');
+    expect(unknownHint.dimensionStatus).toBe('needs-confirmation');
+    expect(unknownHint.estimatedDimensions).toBeNull();
+
+    // Single-reference 2D aspect scaling calculates only the visible orthogonal axis cleanly
+    expect(estimateOrthogonalFromReference(20, 0.5, 'height')).toBe(10);
+    expect(estimateOrthogonalFromReference(12, 1.5, 'width')).toBe(8);
+    expect(estimateOrthogonalFromReference(-5, 1.0, 'width')).toBeNull();
   });
 });

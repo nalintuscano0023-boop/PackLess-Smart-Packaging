@@ -200,7 +200,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
 
         {savedProducts.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-8 text-center text-xs text-[var(--text-secondary)]">
-            No saved products yet. Save a product in Quick Optimize mode first to run batch optimization.
+            No products added yet. Add your first product to get started.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

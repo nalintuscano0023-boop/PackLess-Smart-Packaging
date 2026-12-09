@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { optimizePackaging } from '../engine/optimizer';
 import { generateBatchCsv, runBatchOptimization } from '../engine/batchOptimizer';
 import { calculateMultiOrderImpact, generateImpactCsv } from '../engine/impact';
-import { DEFAULT_SETTINGS, STARTER_BOXES, STARTER_SAVED_PRODUCTS } from '../data/presets';
+import { DEFAULT_SETTINGS } from '../data/presets';
+import { STARTER_BOXES } from '../test/fixtures';
 import {
   SECURITY_LIMITS,
   sanitizeAllocationRecord,
@@ -273,7 +274,7 @@ describe('PackLess Security & Input Hardening', () => {
       store.set('packless_simulation_counts_v1', '[1,2,3]');
       store.set('packless_allocations_v1', '{corrupted json');
 
-      expect(loadBoxes().length).toBe(STARTER_BOXES.length);
+      expect(loadBoxes()).toEqual([]);
       expect(loadSavedOptimizations()).toEqual([]);
       expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
       expect(loadSimulationCounts()).toEqual({});
@@ -297,18 +298,18 @@ describe('PackLess Security & Input Hardening', () => {
       expect(loadAllocations()).toHaveLength(1);
     });
 
-    it('initializes starter items when storage is missing, respects intentionally empty arrays, and recovers safely from malformed data', () => {
-      // 1. First-time initialization with no stored values -> starter defaults
-      expect(loadBoxes()).toEqual(STARTER_BOXES);
-      expect(loadSavedProducts()).toEqual(STARTER_SAVED_PRODUCTS);
+    it('starts with empty collections when storage is missing, respects intentionally empty arrays, and recovers safely from malformed data', () => {
+      // 1. First-time initialization with no stored values -> clean empty state (no preloaded demo/starter items)
+      expect(loadBoxes()).toEqual([]);
+      expect(loadSavedProducts()).toEqual([]);
 
-      // 2 & 3. Loading intentionally empty arrays -> stays empty (no starter restore)
+      // 2 & 3. Loading intentionally empty arrays -> stays empty
       store.set('packless_boxes_v1', '[]');
       store.set('packless_saved_products_v1', '[]');
       expect(loadBoxes()).toEqual([]);
       expect(loadSavedProducts()).toEqual([]);
 
-      // 4, 5 & 9. Loading existing saved records preserves custom IDs and data
+      // 4 & 5. Loading existing saved records preserves custom IDs and data
       const customBox: BoxOption = {
         id: 'custom-box-42',
         name: 'Custom Parcel Box',
@@ -352,18 +353,18 @@ describe('PackLess Security & Input Hardening', () => {
         }),
       ]);
 
-      // 6, 7 & 10. Deleting every record -> persists empty across simulated browser reload
+      // 6 & 7. Deleting every record -> persists empty across simulated browser reload
       saveBoxes([]);
       saveSavedProducts([]);
       expect(loadBoxes()).toEqual([]);
       expect(loadSavedProducts()).toEqual([]);
 
       // 8. Malformed JSON, wrong top-level structures, or all-corrupted arrays recover safely
-      // without silently overwriting stored keys
+      // to empty [] without silently overwriting stored keys
       store.set('packless_boxes_v1', '{invalid json');
       store.set('packless_saved_products_v1', '[{"corrupt": true}]');
-      expect(loadBoxes()).toEqual(STARTER_BOXES);
-      expect(loadSavedProducts()).toEqual(STARTER_SAVED_PRODUCTS);
+      expect(loadBoxes()).toEqual([]);
+      expect(loadSavedProducts()).toEqual([]);
       expect(store.get('packless_boxes_v1')).toBe('{invalid json');
       expect(store.get('packless_saved_products_v1')).toBe('[{"corrupt": true}]');
 
