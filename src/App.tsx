@@ -512,6 +512,7 @@ export function App() {
             onDeleteSavedProduct={handleDeleteSavedProduct}
             onDuplicateProduct={handleDuplicateProduct}
             onNewBlankProduct={handleNewBlankProduct}
+            onDetachSavedSelection={() => setSelectedProductId('')}
             boxes={boxes}
             boxPhotos={boxPhotos}
             onSaveBox={handleSaveBox}

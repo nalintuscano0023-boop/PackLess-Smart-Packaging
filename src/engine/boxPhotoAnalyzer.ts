@@ -26,9 +26,13 @@ import { fromMm, toMm } from './units';
 export const ACCEPTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
   'image/jpg',
+  'image/pjpeg',
   'image/png',
+  'image/x-png',
   'image/webp',
 ]);
+
+const ACCEPTED_IMAGE_EXTENSIONS_RE = /\.(jpe?g|png|webp)$/i;
 
 interface BrowserTextDetector {
   detect(image: ImageBitmapSource): Promise<Array<{ rawValue?: string }>>;
@@ -47,11 +51,13 @@ export function validatePhotoFile(file: {
   type: string;
   size: number;
 }): { valid: boolean; error?: string } {
-  const mime = (file.type || '').toLowerCase();
-  if (!ACCEPTED_IMAGE_MIME_TYPES.has(mime)) {
+  const mime = (file.type || '').toLowerCase().trim();
+  const hasAcceptedMime = ACCEPTED_IMAGE_MIME_TYPES.has(mime);
+  const hasAcceptedExt = Boolean(file.name && ACCEPTED_IMAGE_EXTENSIONS_RE.test(file.name.trim()));
+  if (!hasAcceptedMime && !(mime === '' && hasAcceptedExt)) {
     return {
       valid: false,
-      error: 'Please choose a JPG, PNG, or WebP photo.',
+      error: 'Unsupported image format. Please choose a JPG, PNG, or WebP photo.',
     };
   }
   if (!Number.isFinite(file.size) || file.size <= 0) {
@@ -449,7 +455,7 @@ function detectCheckerboardMarker(
     // Extract alternating bright <-> dark plateaus in the same checkerboard patch
     let chain: typeof segs = [];
     const flushChain = () => {
-      if (chain.length >= 3) {
+      if (chain.length >= 4) {
         const lens = chain.map((s) => s.len);
         const avg = lens.reduce((a, b) => a + b, 0) / lens.length;
         const uniform = lens.every((l) => Math.abs(l - avg) <= Math.max(2, avg * 0.4));
@@ -663,18 +669,68 @@ function detectCheckerboardMarker(
       minY: Math.max(0, Math.min(...diagRuns.map((d) => d.dY)) - Math.round(medPitch * 1.5)),
       maxY: Math.min(h - 1, Math.max(...diagRuns.map((d) => d.dY)) + Math.round(medPitch * 1.5)),
     };
-    const markerClipped =
-      rect.minX <= 3 || rect.maxX >= w - 4 || rect.minY <= 3 || rect.maxY >= h - 4;
-    return {
-      info: {
-        squarePx: Number(medPitch.toFixed(2)),
-        squarePy: Number(medPitch.toFixed(2)),
-        skewPct: 0,
-        markerClipped,
-        rect,
-      },
-      diagnostic: null,
+    // Verify 2D grid alternation along BOTH horizontal and vertical axes inside rect
+    // (rejects 1D parallel stripes such as shoe laces, louvers, or ribbed textures)
+    let horizAltRows = 0;
+    let vertAltCols = 0;
+    const countAxisAlternations = (getLum: (p: number) => number, from: number, to: number) => {
+      let prevMean = getLum(from);
+      let curSum = prevMean;
+      let curCnt = 1;
+      let prevSign = 0;
+      let alts = 0;
+      let lastSegMean: number | null = null;
+      for (let p = from + 1; p <= to; p++) {
+        const l = getLum(p);
+        const m = curSum / curCnt;
+        if (Math.abs(l - m) > 28) {
+          if (curCnt >= 3) {
+            if (lastSegMean !== null && Math.abs(m - lastSegMean) >= 34) {
+              const sgn = m > lastSegMean ? 1 : -1;
+              if (prevSign !== 0 && sgn !== prevSign) alts++;
+              prevSign = sgn;
+            }
+            lastSegMean = m;
+          }
+          curSum = l;
+          curCnt = 1;
+        } else {
+          curSum += l;
+          curCnt++;
+        }
+      }
+      if (curCnt >= 3 && lastSegMean !== null) {
+        const m = curSum / curCnt;
+        if (Math.abs(m - lastSegMean) >= 34) {
+          const sgn = m > lastSegMean ? 1 : -1;
+          if (prevSign !== 0 && sgn !== prevSign) alts++;
+        }
+      }
+      return alts;
     };
+    const yStep = Math.max(2, Math.floor((rect.maxY - rect.minY) / 10));
+    for (let y = rect.minY + 2; y <= rect.maxY - 2; y += yStep) {
+      if (countAxisAlternations((x) => lumAt(x, y), rect.minX, rect.maxX) >= 2) horizAltRows++;
+    }
+    const xStep = Math.max(2, Math.floor((rect.maxX - rect.minX) / 10));
+    for (let x = rect.minX + 2; x <= rect.maxX - 2; x += xStep) {
+      if (countAxisAlternations((y) => lumAt(x, y), rect.minY, rect.maxY) >= 2) vertAltCols++;
+    }
+
+    if (horizAltRows >= 2 && vertAltCols >= 2) {
+      const markerClipped =
+        rect.minX <= 3 || rect.maxX >= w - 4 || rect.minY <= 3 || rect.maxY >= h - 4;
+      return {
+        info: {
+          squarePx: Number(medPitch.toFixed(2)),
+          squarePy: Number(medPitch.toFixed(2)),
+          skewPct: 0,
+          markerClipped,
+          rect,
+        },
+        diagnostic: null,
+      };
+    }
   }
 
   if (sawTooSmallRuns) {
@@ -1101,10 +1157,20 @@ export function analyzeRgbaVisualCues(
 
   // Step 1: Detect calibration markers BEFORE subject segmentation
   const checkerRes = detectCheckerboardMarker(data, w, h);
+  const rectRes = detectRectangularMarkerCandidate(data, w, h, bgR, bgG, bgB, expectedRefSpec);
   let calibrationDetected: VisualCueSummary['calibrationDetected'] = null;
   let calibrationDiagnostic: CalibrationDiagnostic | null = null;
 
-  if (checkerRes.info) {
+  const prefersExpectedRectMarker = Boolean(
+    expectedRefSpec &&
+      expectedRefSpec.type !== 'checkerboard' &&
+      expectedRefSpec.type !== 'ruler' &&
+      rectRes.detected &&
+      !rectRes.detected.markerClipped &&
+      rectRes.detected.kind === expectedRefSpec.type
+  );
+
+  if (checkerRes.info && !prefersExpectedRectMarker) {
     calibrationDetected = {
       label: `Calibration Checkerboard (${checkerRes.info.squarePx}×${checkerRes.info.squarePy} px/sq)`,
       pixelsPerCm: Number(
@@ -1118,7 +1184,6 @@ export function analyzeRgbaVisualCues(
       rect: checkerRes.info.rect,
     };
   } else {
-    const rectRes = detectRectangularMarkerCandidate(data, w, h, bgR, bgG, bgB, expectedRefSpec);
     calibrationDetected = rectRes.detected;
     calibrationDiagnostic = rectRes.diagnostic ?? checkerRes.diagnostic;
   }
@@ -1270,10 +1335,11 @@ export function analyzeRgbaVisualCues(
   let seg = segmentPass(calibrationDetected?.rect);
 
   // Safeguard: never mistake a solitary white rectangular product/box for a calibration marker
+  // (allow thin/slim product profiles >= 0.4% foreground area when clearly separate from the card)
   if (
     calibrationDetected &&
     calibrationDetected.kind !== 'checkerboard' &&
-    seg.fgPixels < Math.max(12, seg.totalSamples * 0.015)
+    seg.fgPixels < Math.max(24, seg.totalSamples * 0.004)
   ) {
     calibrationDetected = null;
     calibrationDiagnostic = {
@@ -1333,7 +1399,7 @@ export function analyzeRgbaVisualCues(
     qualityIssue = 'Photo is too dark—retake in brighter lighting for better inspection.';
   } else if (meanLum > 246 && edgeRatio < 0.004) {
     qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 20 || (edgeRatio < 0.003 && fgPixels < totalSamples * 0.04)) {
+  } else if (lumSpan < 20 || (edgeRatio < 0.0014 && fgPixels < totalSamples * 0.012)) {
     qualityIssue = 'Subject contrast is too blurry or uniform to detect clear edges.';
   }
   const imageQualityOk = qualityIssue === null;
@@ -1413,7 +1479,7 @@ export function classifyProductImageContent(
     | 'hasForegroundBounds'
     | 'edgeRatio'
     | 'foregroundOccupancy'
-  >,
+  > & { foregroundPx?: VisualCueSummary['foregroundPx'] },
   ocrRawText = ''
 ): ImageContentValidation {
   if (!cues.imageQualityOk) {
@@ -1445,7 +1511,17 @@ export function classifyProductImageContent(
     };
   }
 
-  if (!cues.hasForegroundBounds || cues.edgeRatio < 0.0025 || cues.foregroundOccupancy < 0.04) {
+  const isSlimProfileValid = Boolean(
+    cues.foregroundPx &&
+      Math.max(cues.foregroundPx.width, cues.foregroundPx.height) >= 48 &&
+      Math.min(cues.foregroundPx.width, cues.foregroundPx.height) >= 6 &&
+      cues.edgeRatio >= 0.0018
+  );
+  if (
+    !cues.hasForegroundBounds ||
+    cues.edgeRatio < 0.0018 ||
+    (cues.foregroundOccupancy < 0.04 && !isSlimProfileValid)
+  ) {
     return {
       valid: false,
       reason: 'unrelated',
@@ -1595,7 +1671,10 @@ async function decodeImageFile(file: File): Promise<HTMLImageElement> {
     return await new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('This image could not be decoded. Try another photo.'));
+      img.onerror = () =>
+        reject(
+          new Error('Image decoding failed. The file may be corrupted or use an unsupported image codec.')
+        );
       img.src = objectUrl;
     });
   } finally {
@@ -2172,7 +2251,7 @@ const PRODUCT_CATEGORY_RULES: CategoryRule[] = [
 function cleanFilenameToName(fileName: string): string {
   const base = fileName.replace(/\.[a-z0-9]{1,6}$/i, '');
   const spaced = sanitizeText(base.replace(/[_-]+/g, ' '), 80)
-    .replace(/\b(?:img|dsc|pxl|photo|image|screenshot|wa)\b/gi, '')
+    .replace(/\b(?:img|dsc|pxl|photo|image|screenshot|wa|front|side|top|angled|demo)\b/gi, '')
     .replace(/\b\d{4,}\b/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -2855,14 +2934,18 @@ export async function analyzeCaptureView(
   }
   const headerBuf = await file.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
-    throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
+    throw new Error(
+      'Unsupported image format. The file does not contain valid JPG, PNG, or WebP image data.'
+    );
   }
   const decoded = await decodeOrientedImageSource(file);
   const srcW = decoded.width;
   const srcH = decoded.height;
-  if (srcW < 10 || srcH < 10) {
+  if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW < 10 || srcH < 10) {
     decoded.cleanup();
-    throw new Error('Photo resolution is too small for calibration.');
+    throw new Error(
+      'Image dimensions are too small or invalid (minimum 10×10 px) for measurement calibration.'
+    );
   }
 
   const maxEdge = 960;
@@ -3381,6 +3464,23 @@ export function solveMultiViewReconstruction(
   const hSide = side.foregroundPx.height / side.calibrationDetected.pixelsPerCm;
   const wTop = top.foregroundPx.width / top.calibrationDetected.pixelsPerCm;
   const dTop = top.foregroundPx.height / top.calibrationDetected.pixelsPerCm;
+
+  if (![wFront, hFront, dSide, hSide, wTop, dTop].every((v) => Number.isFinite(v) && v > 0)) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    return {
+      status: 'insufficient-data',
+      dimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
+      missingViews: [],
+      summaryMessage: 'Dimension calculation returned invalid values.',
+      cautionMessage:
+        'Scale could not be established reliably from the uploaded views. Retake photos with the calibration reference clear and flat.',
+      lineage,
+    };
+  }
 
   const errH = Math.abs(hFront - hSide) / Math.max(0.1, hFront, hSide);
   const errW = Math.abs(wFront - wTop) / Math.max(0.1, wFront, wTop);

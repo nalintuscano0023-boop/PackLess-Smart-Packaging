@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -145,10 +145,21 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
 
   const demoExamples = targetKind === 'box' ? BOX_DEMO_EXAMPLES : PRODUCT_DEMO_EXAMPLES;
 
+  useEffect(() => {
+    const presentViews = Object.values(views).filter(Boolean);
+    if (presentViews.length === 0 && activeDemoId !== null) {
+      setActiveDemoId(null);
+      setSlotError(null);
+    }
+  }, [views, activeDemoId]);
+
   const handleFile = async (viewId: CaptureViewId, file: File | undefined | null) => {
     if (!file) return;
     setSlotError(null);
-    if (viewId === 'front') {
+    const hasOtherDemo = VIEW_SLOTS.some(
+      (s) => s.id !== viewId && Boolean(views[s.id]?.isDemoExample)
+    );
+    if (!hasOtherDemo) {
       setActiveDemoId(null);
     }
     setLoadingSlot(viewId);
@@ -160,10 +171,12 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       }
     } catch (err) {
       setSlotError(
-        err instanceof Error ? err.message : `Could not inspect ${viewId} image.`
+        `${viewId.toUpperCase()}: ${
+          err instanceof Error ? err.message : `Image decoding failed for ${viewId} view.`
+        }`
       );
     } finally {
-      setLoadingSlot(null);
+      setLoadingSlot((prev) => (prev === viewId ? null : prev));
       const inp = inputRefs.current[viewId];
       if (inp) inp.value = '';
     }
@@ -205,11 +218,25 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       const entries = await Promise.all(
         viewIds.map(async (viewId) => {
           const asset = demo.views[viewId];
-          const res = await fetch(asset.imagePath);
+          let res: Response;
+          try {
+            res = await fetch(asset.imagePath);
+          } catch {
+            throw new Error(`Image asset could not be loaded for ${demo.label} (${viewId} view).`);
+          }
           if (!res.ok) {
-            throw new Error(`Could not load ${demo.label} (${viewId}) demo image.`);
+            throw new Error(
+              `Image asset could not be loaded for ${demo.label} (${viewId} view · HTTP ${res.status}).`
+            );
+          }
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (contentType && contentType.includes('text/html')) {
+            throw new Error(`Image asset could not be loaded for ${demo.label} (${viewId} view).`);
           }
           const blob = await res.blob();
+          if (blob.size <= 0) {
+            throw new Error(`Image asset is empty for ${demo.label} (${viewId} view).`);
+          }
           const file = new File([blob], asset.filename, {
             type: blob.type || 'image/png',
           });
@@ -566,7 +593,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             Try a demo
           </span>
           <span className="text-[10px] text-[var(--text-secondary)]">
-            Demo examples · auto-fills all 4 views (uncalibrated)
+            Demo examples · auto-fills all 4 views through calibration pipeline
           </span>
         </div>
         <div

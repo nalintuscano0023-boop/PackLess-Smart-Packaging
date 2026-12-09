@@ -1102,4 +1102,72 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const solRes = analyzeRgbaVisualCues(solitaryWhiteObj, 360, 280, DEFAULT_CALIBRATION_REFERENCES['a4-sheet']);
     expect(solRes.calibrationDetected).toBeNull();
   });
+
+  it('handles empty-MIME valid image filenames, slim product silhouettes, and invalid reconstruction values cleanly', () => {
+    // 1. OS drag-drop often provides empty MIME string '' while filename has valid extension
+    expect(validatePhotoFile({ name: 'phone-side.png', type: '', size: 42_000 }).valid).toBe(true);
+    expect(validatePhotoFile({ name: 'box-front.jpg', type: '', size: 120_000 }).valid).toBe(true);
+    expect(validatePhotoFile({ name: 'malicious.svg', type: '', size: 1024 }).valid).toBe(false);
+    expect(validatePhotoFile({ type: '', size: 1024 }).valid).toBe(false);
+
+    // 2. Slim product profile (e.g. Smartphone side/top edge ~ 130x18 px in 480x480 => 1.0% occupancy)
+    const slimOk = classifyProductImageContent({
+      imageQualityOk: true,
+      qualityIssue: null,
+      cardboardFgRatio: 0,
+      nonKraftColorRatio: 0.9,
+      boxShapeDetected: true,
+      hasForegroundBounds: true,
+      edgeRatio: 0.004,
+      foregroundOccupancy: 0.01,
+      foregroundPx: { width: 130, height: 18 },
+    });
+    expect(slimOk.valid).toBe(true);
+
+    // Tiny noise speck (< 48px or < 6px) must still be rejected
+    const tinyRejected = classifyProductImageContent({
+      imageQualityOk: true,
+      qualityIssue: null,
+      cardboardFgRatio: 0,
+      nonKraftColorRatio: 0.8,
+      boxShapeDetected: false,
+      hasForegroundBounds: true,
+      edgeRatio: 0.004,
+      foregroundOccupancy: 0.005,
+      foregroundPx: { width: 12, height: 10 },
+    });
+    expect(tinyRejected.valid).toBe(false);
+
+    // 3. Invalid NaN / zero scale in reconstruction must return insufficient-data, never fake numbers
+    const makeBadView = (viewId: CaptureViewId): CapturedViewAnalysis => ({
+      viewId,
+      valid: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      foregroundPx: { width: 100, height: 100 },
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: {
+        label: 'CR80',
+        pixelsPerCm: NaN,
+        kind: 'credit-card',
+      },
+      checkerboardDetected: false,
+      structureState: 'unknown',
+      ocrRawText: '',
+      parsedStamp: parsePrintedBoxText(''),
+    });
+    const invalidRec = solveMultiViewReconstruction(
+      {
+        front: makeBadView('front'),
+        side: makeBadView('side'),
+        top: makeBadView('top'),
+      },
+      { targetKind: 'product' }
+    );
+    expect(invalidRec.status).toBe('insufficient-data');
+    expect(invalidRec.dimensionsCm).toBeNull();
+    expect(invalidRec.summaryMessage).toContain('invalid values');
+  });
 });

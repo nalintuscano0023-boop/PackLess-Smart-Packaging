@@ -87,6 +87,7 @@ interface OptimizeViewProps {
   onDeleteSavedProduct?: (id: string) => void;
   onDuplicateProduct: (item: SavedProduct) => void;
   onNewBlankProduct: () => void;
+  onDetachSavedSelection?: () => void;
   boxes: BoxOption[];
   boxPhotos?: Record<string, string>;
   onSaveBox: (box: BoxOption, photoDataUrl?: string | null) => void;
@@ -149,6 +150,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   onDeleteSavedProduct,
   onDuplicateProduct,
   onNewBlankProduct,
+  onDetachSavedSelection,
   boxes,
   boxPhotos = {},
   onSaveBox,
@@ -209,13 +211,24 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
   const boxUploadSectionRef = useRef<HTMLElement | null>(null);
 
+  const productViewsRef = useRef(productViews);
+  productViewsRef.current = productViews;
+  const productRefSpecRef = useRef(productRefSpec);
+  productRefSpecRef.current = productRefSpec;
+  const productReconstructionRef = useRef(productReconstruction);
+  productReconstructionRef.current = productReconstruction;
+  const productRef = useRef(product);
+  productRef.current = product;
+
   useEffect(() => {
-    if (selectedProductId) {
-      const savedPhoto = boxPhotos[selectedProductId] ?? null;
+    // Only sync stored product thumbnail when no active 4-view captures exist
+    if (selectedProductId && Object.keys(productViewsRef.current).length === 0) {
+      const savedEntry = savedProducts.find((p) => p.id === selectedProductId);
+      const savedPhoto = boxPhotos[selectedProductId] ?? savedEntry?.photoAssetPath ?? null;
       setProductPhotoUrl(savedPhoto);
-      setProductPhotoValid(Boolean(savedPhoto));
+      setProductPhotoValid(Boolean(savedPhoto && savedEntry?.hasPhoto !== false));
     }
-  }, [selectedProductId, boxPhotos]);
+  }, [selectedProductId, boxPhotos, savedProducts]);
 
   const sortedSavedProducts = useMemo(
     () =>
@@ -244,18 +257,29 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const runProductPipeline = (
     nextRawViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
     nextRefSpec: CalibrationReferenceSpec,
-    changedIds?: CaptureViewId[]
+    changedIds?: CaptureViewId[],
+    options?: { replaceAll?: boolean }
   ) => {
+    const previousViews = options?.replaceAll ? {} : productViewsRef.current;
+    const previousResult = options?.replaceAll ? null : productReconstructionRef.current;
+    const currentProduct = productRef.current;
+    const nextIsDemo = Object.values(nextRawViews).some((v) => Boolean(v?.isDemoExample));
+    if (nextIsDemo && selectedProductId) {
+      onDetachSavedSelection?.();
+    }
+
     const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
       targetKind: 'product',
-      targetId: selectedProductId || 'current-product',
-      previousViews: productViews,
+      targetId: nextIsDemo ? 'demo-product' : selectedProductId || 'current-product',
+      previousViews,
       nextViews: nextRawViews,
       refSpec: nextRefSpec,
-      previousResult: productReconstruction,
+      previousResult,
       changedViewIds: changedIds,
     });
 
+    productViewsRef.current = resolvedViews;
+    productReconstructionRef.current = reconstruction;
     setProductViews(resolvedViews);
     setProductReconstruction(reconstruction);
 
@@ -265,9 +289,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       setProductPhotoValid(false);
       setHasEstimatedDims(false);
       setSubmittedRun(null);
-      if (product.hasPhoto || product.photoAssetPath || product.measurementLineage) {
+      if (currentProduct.hasPhoto || currentProduct.photoAssetPath || currentProduct.measurementLineage) {
         onChangeProduct({
-          ...product,
+          ...currentProduct,
           length: 0,
           width: 0,
           height: 0,
@@ -287,19 +311,23 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       null;
     setProductPhotoUrl(frontPreview);
 
+    const metaView =
+      resolvedViews.front ?? resolvedViews.side ?? resolvedViews.top ?? resolvedViews.angled;
+
     if (reconstruction?.dimensionsCm && !rejected) {
       const dims = reconstruction.dimensionsCm;
-      const metaView = resolvedViews.front ?? resolvedViews.side ?? resolvedViews.top;
       setProductPhotoValid(true);
       setHasEstimatedDims(reconstruction.status !== 'verified');
       setSubmitError(null);
+      const nextName = nextIsDemo
+        ? metaView?.suggestedName || currentProduct.name || 'Measured Product'
+        : !currentProduct.name.trim() && metaView?.suggestedName
+          ? metaView.suggestedName
+          : currentProduct.name || 'Measured Product';
       onChangeProduct({
-        ...product,
-        name:
-          !product.name.trim() && metaView?.suggestedName
-            ? metaView.suggestedName
-            : product.name || 'Measured Product',
-        category: metaView?.categoryHint ?? product.category ?? 'general',
+        ...currentProduct,
+        name: nextName,
+        category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
         length: dims.length,
         width: dims.width,
         height: dims.height,
@@ -307,7 +335,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         hasPhoto: true,
         photoAssetPath: undefined,
         measurementLineage: reconstruction.lineage,
-        ...(metaView && !product.name.trim()
+        ...(metaView && (nextIsDemo || !currentProduct.name.trim())
           ? {
               fragile: Boolean(metaView.suggestedFragile),
               keepUpright: Boolean(metaView.suggestedKeepUpright),
@@ -320,7 +348,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       setHasEstimatedDims(false);
       setSubmittedRun(null);
       onChangeProduct({
-        ...product,
+        ...currentProduct,
+        ...(nextIsDemo && metaView?.suggestedName ? { name: metaView.suggestedName } : {}),
+        ...(nextIsDemo && metaView?.categoryHint ? { category: metaView.categoryHint } : {}),
         length: 0,
         width: 0,
         height: 0,
@@ -336,98 +366,40 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   ) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
-    const { views: resolvedViews, reconstruction } = reprocessMeasurementViews({
-      targetKind: 'product',
-      targetId: selectedProductId || 'current-product',
-      previousViews: {},
-      nextViews,
-      refSpec: productRefSpec,
-      previousResult: null,
-      changedViewIds: ['front', 'side', 'top', 'angled'],
+    runProductPipeline(nextViews, productRefSpecRef.current, ['front', 'side', 'top', 'angled'], {
+      replaceAll: true,
     });
-    setProductViews(resolvedViews);
-    setProductReconstruction(reconstruction);
-
-    const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
-    if (viewList.length === 0) {
-      setProductPhotoUrl(null);
-      setProductPhotoValid(false);
-      setHasEstimatedDims(false);
-      setSubmittedRun(null);
-      if (product.hasPhoto || product.photoAssetPath || product.measurementLineage) {
-        onChangeProduct({
-          ...product,
-          length: 0,
-          width: 0,
-          height: 0,
-          hasPhoto: false,
-          photoAssetPath: undefined,
-          measurementLineage: undefined,
-        });
-      }
-      return;
-    }
-
-    const rejected = viewList.some((v) => !v.valid);
-    setProductPhotoUrl(
-      resolvedViews.front?.previewDataUrl ??
-        resolvedViews.top?.previewDataUrl ??
-        resolvedViews.side?.previewDataUrl ??
-        null
-    );
-    if (reconstruction?.dimensionsCm && !rejected) {
-      const dims = reconstruction.dimensionsCm;
-      setProductPhotoValid(true);
-      setHasEstimatedDims(reconstruction.status !== 'verified');
-      setSubmitError(null);
-      onChangeProduct({
-        ...product,
-        length: dims.length,
-        width: dims.width,
-        height: dims.height,
-        dimensionUnit: 'cm',
-        hasPhoto: true,
-        photoAssetPath: undefined,
-        measurementLineage: reconstruction.lineage,
-      });
-    } else {
-      setProductPhotoValid(false);
-      setHasEstimatedDims(false);
-      setSubmittedRun(null);
-      onChangeProduct({
-        ...product,
-        length: 0,
-        width: 0,
-        height: 0,
-        hasPhoto: false,
-        photoAssetPath: undefined,
-        measurementLineage: reconstruction?.lineage,
-      });
-    }
   };
 
   const handleUpdateProductView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
-    runProductPipeline({ ...productViews, [viewId]: result }, productRefSpec, [viewId]);
+    runProductPipeline(
+      { ...productViewsRef.current, [viewId]: result },
+      productRefSpecRef.current,
+      [viewId]
+    );
   };
 
   const handleRemoveProductView = (viewId: CaptureViewId) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
-    const next = { ...productViews };
+    const next = { ...productViewsRef.current };
     delete next[viewId];
-    runProductPipeline(next, productRefSpec, [viewId]);
+    runProductPipeline(next, productRefSpecRef.current, [viewId]);
   };
 
   const handleChangeProductRefSpec = (nextSpec: CalibrationReferenceSpec) => {
+    productRefSpecRef.current = nextSpec;
     setProductRefSpec(nextSpec);
-    if (Object.keys(productViews).length > 0) {
-      runProductPipeline(productViews, nextSpec);
+    if (Object.keys(productViewsRef.current).length > 0) {
+      runProductPipeline(productViewsRef.current, nextSpec);
     }
   };
 
   const handleClearProductPhoto = () => {
+    productViewsRef.current = {};
+    productReconstructionRef.current = null;
     setProductPhotoUrl(null);
     setProductViews({});
     setProductReconstruction(null);
@@ -596,6 +568,8 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setJustSavedProduct(false);
     setHasEstimatedDims(false);
     const savedPhoto = boxPhotos[found.id] ?? null;
+    productViewsRef.current = {};
+    productReconstructionRef.current = null;
     setProductViews({});
     setProductReconstruction(null);
     setProductPhotoUrl(savedPhoto);
