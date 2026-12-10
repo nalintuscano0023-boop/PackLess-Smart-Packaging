@@ -439,6 +439,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       null;
     setProductPhotoUrl(frontPreview);
 
+    const applyProductUpdate = (nextProd: ProductSpec) => {
+      productRef.current = nextProd;
+      onChangeProduct(nextProd);
+    };
+
     const metaView =
       resolvedViews.front ?? resolvedViews.side ?? resolvedViews.top ?? resolvedViews.angled;
 
@@ -452,7 +457,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         : !currentProduct.name.trim() && metaView?.suggestedName
           ? metaView.suggestedName
           : currentProduct.name || 'Measured Product';
-      onChangeProduct({
+      applyProductUpdate({
         ...currentProduct,
         name: nextName,
         category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
@@ -483,13 +488,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         : !currentProduct.name.trim() && metaView?.suggestedName
           ? metaView.suggestedName
           : currentProduct.name || 'Measured Product';
-      onChangeProduct({
+      applyProductUpdate({
         ...currentProduct,
         name: nextName,
         category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
         length: partial.axis1Cm,
         width: partial.axis2Cm,
-        height: previousResult?.dimensionsCm ? 0 : currentProduct.height,
+        height:
+          previousResult?.dimensionsCm ||
+          currentProduct.measurementStatus === 'verified' ||
+          currentProduct.measurementStatus === 'estimated'
+            ? 0
+            : currentProduct.height,
         dimensionUnit: 'cm',
         hasPhoto: true,
         photoAssetPath: undefined,
@@ -521,7 +531,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         !currentProduct.name.trim() && metaView?.suggestedName
           ? metaView.suggestedName
           : currentProduct.name;
-      onChangeProduct({
+      applyProductUpdate({
         ...currentProduct,
         name: nextName,
         category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
@@ -545,7 +555,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       setProductPhotoValid(false);
       setHasEstimatedDims(false);
       setSubmittedRun(null);
-      onChangeProduct({
+      applyProductUpdate({
         ...currentProduct,
         ...(nextIsDemo && metaView?.suggestedName ? { name: metaView.suggestedName } : {}),
         ...(nextIsDemo && metaView?.categoryHint ? { category: metaView.categoryHint } : {}),

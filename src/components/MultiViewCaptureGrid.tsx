@@ -947,11 +947,13 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
               <span aria-hidden="true">·</span>
               <span className="font-semibold">
                 Measurement status:{' '}
-                {reconstruction.status === 'verified'
-                  ? 'Verified'
-                  : reconstruction.status === 'estimated'
-                    ? 'Estimated'
-                    : 'Needs More Information'}
+                {isProcessing
+                  ? 'Processing…'
+                  : reconstruction.status === 'verified'
+                    ? 'Verified'
+                    : reconstruction.status === 'estimated'
+                      ? 'Estimated'
+                      : 'Needs More Information'}
               </span>
             </div>
             {reconstruction.dimensionsCm ? (

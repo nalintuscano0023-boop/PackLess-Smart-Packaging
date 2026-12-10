@@ -2118,5 +2118,26 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const closeupBoxCues = analyzeRgbaVisualCues(closeupBox, 400, 300);
     expect(closeupBoxCues.imageQualityOk).toBe(true);
     expect(classifyBoxImageContent(closeupBoxCues, '').valid).toBe(true);
+
+    // 7. Printed CR80 ID/credit card containing dark EMV chip + magnetic/text markings inside intact perimeter calibrates cleanly
+    const printedCardScene = mkRgba(440, 320, (x, y) => {
+      if (x >= 40 && x <= 140 && y >= 50 && y <= 230) return [30, 118, 200]; // product item
+      if (x >= 260 && x <= 346 && y >= 180 && y <= 234) {
+        // Dark stripe/EMV chip graphics inside card (all 4 outer borders stay bright white!)
+        if (y >= 190 && y <= 200 && x >= 266 && x <= 340) return [32, 34, 38];
+        if (x >= 274 && x <= 302 && y >= 206 && y <= 224) return [42, 46, 52];
+        return [242, 242, 240];
+      }
+      return [70, 74, 80];
+    });
+    const printedCardRes = analyzeRgbaVisualCues(
+      printedCardScene,
+      440,
+      320,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(printedCardRes.calibrationDetected?.kind).toBe('credit-card');
+    expect(printedCardRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(9.2);
+    expect(printedCardRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.0);
   });
 });

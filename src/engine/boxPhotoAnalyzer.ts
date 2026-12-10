@@ -1371,7 +1371,33 @@ function detectRectangularMarkerCandidate(
     const longPx = Math.max(spanU, spanV);
     const shortPx = Math.min(spanU, spanV);
     const areaPx = n * stepX * stepY;
-    const solidity = Number(Math.min(1, areaPx / Math.max(1, longPx * shortPx)).toFixed(2));
+    const rawSolidity = Number(Math.min(1, areaPx / Math.max(1, longPx * shortPx)).toFixed(2));
+    // Measure 4-edge perimeter coverage so real printed cards/A4 sheets with interior logos, text, or EMV chips
+    // are distinguished cleanly from genuinely notched/occluded reference edges.
+    const bandTol = Math.max(2, Math.max(stepX, stepY) * 2.5);
+    const binCount = 10;
+    const leftBins = new Uint8Array(binCount);
+    const rightBins = new Uint8Array(binCount);
+    const topBins = new Uint8Array(binCount);
+    const bottomBins = new Uint8Array(binCount);
+    for (const [px, py] of c.pts) {
+      const dx = px - mx;
+      const dy = py - my;
+      const u = dx * cosT + dy * sinT;
+      const v = -dx * sinT + dy * cosT;
+      const vBin = Math.min(binCount - 1, Math.max(0, Math.floor(((v - minV) / Math.max(1, spanV)) * binCount)));
+      const uBin = Math.min(binCount - 1, Math.max(0, Math.floor(((u - minU) / Math.max(1, spanU)) * binCount)));
+      if (u - minU <= bandTol) leftBins[vBin] = 1;
+      if (maxU - u <= bandTol) rightBins[vBin] = 1;
+      if (v - minV <= bandTol) topBins[uBin] = 1;
+      if (maxV - v <= bandTol) bottomBins[uBin] = 1;
+    }
+    const cov = (arr: Uint8Array) => arr.reduce((a, b) => a + b, 0) / binCount;
+    const minEdgeCoverage = Math.min(cov(leftBins), cov(rightBins), cov(topBins), cov(bottomBins));
+    const solidity =
+      rawSolidity < 0.78 && rawSolidity >= 0.5 && minEdgeCoverage >= 0.75
+        ? Math.max(rawSolidity, Number(Math.min(0.92, minEdgeCoverage).toFixed(2)))
+        : rawSolidity;
     const frameFrac = areaPx / Math.max(1, w * h);
     const ratio = Number((longPx / Math.max(1, shortPx)).toFixed(3));
     const edgeRatio = c.edgeTotal > 0 ? c.edgeHits / c.edgeTotal : 0;
