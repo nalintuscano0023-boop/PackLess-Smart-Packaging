@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { optimizePackaging } from '../engine/optimizer';
+import { parseStrictPositiveNumber } from '../engine/units';
 import { generateBatchCsv, runBatchOptimization } from '../engine/batchOptimizer';
 import { calculateMultiOrderImpact, generateImpactCsv } from '../engine/impact';
 import { DEFAULT_SETTINGS } from '../data/presets';
@@ -463,5 +464,74 @@ describe('PackLess Security & Input Hardening', () => {
       sourceInventory: 'demo',
     });
     expect(demoAlloc?.sourceInventory).toBe('demo');
+  });
+
+  it('preserves manual vs photo measurementStatus across sanitization and rejects non-positive numeric inputs', () => {
+    const manualProd = sanitizeSavedProduct({
+      id: 'prod-manual-1',
+      name: 'Manual Book',
+      length: 22,
+      width: 15,
+      height: 4,
+      dimensionUnit: 'cm',
+      weight: 0.6,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+      hasPhoto: false,
+      measurementStatus: 'manual',
+      measurementVariancePct: null,
+    });
+    expect(manualProd?.measurementStatus).toBe('manual');
+    expect(manualProd?.hasPhoto).toBeUndefined();
+
+    const estProd = sanitizeSavedProduct({
+      id: 'prod-photo-1',
+      name: 'Estimated Mug',
+      length: 11,
+      width: 9,
+      height: 10,
+      dimensionUnit: 'cm',
+      weight: 0.4,
+      weightUnit: 'kg',
+      fragile: true,
+      allowRotation: true,
+      keepUpright: false,
+      hasPhoto: true,
+      measurementStatus: 'estimated',
+      measurementVariancePct: 4.5,
+    });
+    expect(estProd?.measurementStatus).toBe('estimated');
+    expect(estProd?.measurementVariancePct).toBe(4.5);
+
+    const manualBox = sanitizeBoxOption({
+      id: 'box-manual-1',
+      name: 'Manual Internal Box',
+      length: 30,
+      width: 20,
+      height: 15,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 450,
+      availableQty: 12,
+      isReusable: false,
+      condition: 'good',
+      hasPhoto: false,
+      measurementStatus: 'manual',
+    });
+    expect(manualBox?.measurementStatus).toBe('manual');
+    expect(manualBox?.hasPhoto).toBeUndefined();
+
+    expect(parseStrictPositiveNumber('18.5')).toBe(18.5);
+    expect(parseStrictPositiveNumber('0')).toBeNull();
+    expect(parseStrictPositiveNumber('-3')).toBeNull();
+    expect(parseStrictPositiveNumber('')).toBeNull();
+    expect(parseStrictPositiveNumber('   ')).toBeNull();
+    expect(parseStrictPositiveNumber('NaN')).toBeNull();
+    expect(parseStrictPositiveNumber('Infinity')).toBeNull();
+    expect(parseStrictPositiveNumber('12cm')).toBeNull();
   });
 });

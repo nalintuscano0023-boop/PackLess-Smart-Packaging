@@ -104,6 +104,10 @@ export function App() {
           ...(first.hasPhoto ? { hasPhoto: first.hasPhoto } : {}),
           ...(first.photoAssetPath ? { photoAssetPath: first.photoAssetPath } : {}),
           ...(first.measurementLineage ? { measurementLineage: first.measurementLineage } : {}),
+          ...(first.measurementStatus ? { measurementStatus: first.measurementStatus } : {}),
+          ...(first.measurementVariancePct !== undefined
+            ? { measurementVariancePct: first.measurementVariancePct }
+            : {}),
         }
       : {
           name: '',
@@ -342,6 +346,10 @@ export function App() {
       ...(item.hasPhoto ? { hasPhoto: item.hasPhoto } : {}),
       ...(item.photoAssetPath ? { photoAssetPath: item.photoAssetPath } : {}),
       ...(item.measurementLineage ? { measurementLineage: item.measurementLineage } : {}),
+      ...(item.measurementStatus ? { measurementStatus: item.measurementStatus } : {}),
+      ...(item.measurementVariancePct !== undefined
+        ? { measurementVariancePct: item.measurementVariancePct }
+        : {}),
     });
     setBaselineBoxId(
       boxes.some((b) => b.id === item.preferredBaselineBoxId)

@@ -51,6 +51,18 @@ export function toMm(value: number, unit: DimensionUnit): number {
   return value * MM_PER_UNIT[unit];
 }
 
+/**
+ * Parses a strictly finite positive numeric string; rejects blank, 0, negative,
+ * NaN, Infinity, or trailing non-numeric text.
+ */
+export function parseStrictPositiveNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
 export function fromMm(mm: number, unit: DimensionUnit): number {
   return mm / MM_PER_UNIT[unit];
 }

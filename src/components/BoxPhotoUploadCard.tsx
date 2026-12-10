@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Pencil,
   Plus,
   ScanText,
   Trash2,
@@ -18,7 +20,7 @@ import {
   PackagingCondition,
   PersistedBoxCaptureSet,
 } from '../types/packaging';
-import { MATERIAL_PRESETS, toMm } from '../engine/units';
+import { MATERIAL_PRESETS, parseStrictPositiveNumber, toMm } from '../engine/units';
 import {
   DEFAULT_CALIBRATION_REFERENCES,
   parsePrintedBoxText,
@@ -35,6 +37,7 @@ export interface BoxPipelineStatus {
   pendingConfirm: boolean;
   isDemo: boolean;
   isAnalyzing?: boolean;
+  inputMode?: 'photo' | 'manual';
   reconstruction: MultiViewReconstructionResult | null;
 }
 
@@ -72,6 +75,20 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   onSaveBoxWithPhoto,
   onCancel,
 }) => {
+  const resolveInitialBoxMode = (
+    box?: BoxOption | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ): 'photo' | 'manual' =>
+    box &&
+    box.measurementStatus === 'manual' &&
+    !box.hasPhoto &&
+    Object.keys(captureSet?.views ?? {}).length === 0
+      ? 'manual'
+      : 'photo';
+
+  const [boxInputMode, setBoxInputMode] = useState<'photo' | 'manual'>(() =>
+    resolveInitialBoxMode(initialBox, initialCaptureSet)
+  );
   const [name, setName] = useState(initialBox?.name ?? '');
   const [length, setLength] = useState(initialBox ? String(initialBox.length) : '');
   const [width, setWidth] = useState(initialBox ? String(initialBox.width) : '');
@@ -112,6 +129,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBoxAnalyzing, setIsBoxAnalyzing] = useState(false);
 
+  const boxInputModeRef = useRef<'photo' | 'manual'>(boxInputMode);
+  boxInputModeRef.current = boxInputMode;
+  const manualEditEpochRef = useRef(0);
+  const analysisStartManualEpochRef = useRef(0);
   const boxViewsRef = useRef(boxViews);
   boxViewsRef.current = boxViews;
   const boxRefSpecRef = useRef(boxRefSpec);
@@ -131,31 +152,42 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const savedJustNowBoxIdRef = useRef<string | null>(null);
   const getBoxPropSignature = (b: BoxOption | null): string =>
     b
-      ? `${b.id}|${b.name}|${b.length}x${b.width}x${b.height}|${b.dimensionUnit}|${b.dimensionBasis}|${b.materialType}|${b.availableQty ?? 'any'}|${Boolean(b.isReusable)}|${b.condition ?? 'good'}|${b.hasPhoto ? 1 : 0}`
+      ? `${b.id}|${b.name}|${b.length}x${b.width}x${b.height}|${b.dimensionUnit}|${b.dimensionBasis}|${b.materialType}|${b.availableQty ?? 'any'}|${Boolean(b.isReusable)}|${b.condition ?? 'good'}|${b.hasPhoto ? 1 : 0}|${b.measurementStatus ?? ''}`
       : '';
   const lastSyncedBoxSigRef = useRef<string>(getBoxPropSignature(initialBox));
   const latestPipelineRef = useRef<BoxPipelineStatus>({
     targetBoxId: initialBox?.id ?? activeTargetBoxId ?? null,
     hasActiveViews: false,
-    valid: false,
+    valid: boxInputMode === 'manual',
     rejected: false,
     pendingConfirm: false,
     isDemo: false,
     isAnalyzing: false,
+    inputMode: boxInputMode,
     reconstruction: null,
   });
 
   const emitPipelineState = (next: BoxPipelineStatus) => {
-    const merged: BoxPipelineStatus = { ...next, isAnalyzing: isBoxAnalyzing };
+    const mode = next.inputMode ?? boxInputModeRef.current;
+    const merged: BoxPipelineStatus = {
+      ...next,
+      inputMode: mode,
+      isAnalyzing: mode === 'photo' ? isBoxAnalyzing : false,
+    };
     latestPipelineRef.current = merged;
     onPipelineStateChange?.(merged);
   };
 
   useEffect(() => {
-    const next = { ...latestPipelineRef.current, isAnalyzing: isBoxAnalyzing };
+    const mode = boxInputModeRef.current;
+    const next = {
+      ...latestPipelineRef.current,
+      inputMode: mode,
+      isAnalyzing: mode === 'photo' ? isBoxAnalyzing : false,
+    };
     latestPipelineRef.current = next;
     onPipelineStateChange?.(next);
-  }, [isBoxAnalyzing]);
+  }, [isBoxAnalyzing, boxInputMode]);
 
   const effectiveTargetBoxId = initialBox?.id ?? activeTargetBoxId ?? null;
 
@@ -175,6 +207,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     boxViews.angled?.previewDataUrl ??
     Object.values(boxViews).find((v) => Boolean(v?.previewDataUrl))?.previewDataUrl ??
     savedPhotoUrl;
+
+  const handleBoxProcessingChange = (processing: boolean) => {
+    if (processing) {
+      analysisStartManualEpochRef.current = manualEditEpochRef.current;
+    }
+    setIsBoxAnalyzing(processing);
+  };
 
   const runBoxPipeline = (
     nextRawViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>,
@@ -206,6 +245,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     setBoxViews(resolvedViews);
     setBoxReconstruction(reconstruction);
 
+    // Prevent late async photo results or mode switches from overwriting newer manual dimensions
+    const blockedByManualPriority =
+      boxInputModeRef.current === 'manual' ||
+      manualEditEpochRef.current > analysisStartManualEpochRef.current;
+
     const viewList = Object.values(resolvedViews).filter((v): v is CapturedViewAnalysis => Boolean(v));
     const hasDemo = viewList.some((v) => Boolean(v.isDemoExample));
     const hadPreviousViews = Object.keys(previousViews).length > 0;
@@ -216,20 +260,40 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       const nextSavedThumb = hadPreviousViews ? null : savedPhotoUrl;
       onPhotoPresentChange?.(Boolean(nextSavedThumb));
       const baseValid = Boolean(nextSavedThumb && initialBox?.hasPhoto);
-      if (initialBox && !hadPreviousViews) {
-        setLength(String(initialBox.length));
-        setWidth(String(initialBox.width));
-        setHeight(String(initialBox.height));
-      } else if (!initialBox || previousResult?.dimensionsCm) {
-        setLength('');
-        setWidth('');
-        setHeight('');
-        if (nameRef.current.startsWith('Calibrated Box (')) {
-          nameRef.current = '';
-          setName('');
+      if (!blockedByManualPriority) {
+        if (initialBox && !hadPreviousViews) {
+          setLength(String(initialBox.length));
+          setWidth(String(initialBox.width));
+          setHeight(String(initialBox.height));
+        } else if (!initialBox || previousResult?.dimensionsCm) {
+          setLength('');
+          setWidth('');
+          setHeight('');
+          if (nameRef.current.startsWith('Calibrated Box (')) {
+            nameRef.current = '';
+            setName('');
+          }
         }
       }
       confirmedBoxResultVersionRef.current = null;
+      if (boxInputModeRef.current === 'manual') {
+        const manValid =
+          parseStrictPositiveNumber(length) !== null &&
+          parseStrictPositiveNumber(width) !== null &&
+          parseStrictPositiveNumber(height) !== null;
+        onBoxValidationChange?.(manValid, false);
+        emitPipelineState({
+          targetBoxId: effectiveTargetBoxId,
+          hasActiveViews: false,
+          valid: manValid,
+          rejected: false,
+          pendingConfirm: false,
+          isDemo: false,
+          inputMode: 'manual',
+          reconstruction: null,
+        });
+        return;
+      }
       onBoxValidationChange?.(baseValid, false);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
@@ -238,8 +302,30 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         rejected: false,
         pendingConfirm: Boolean(hadPreviousViews && effectiveTargetBoxId && previousResult?.dimensionsCm),
         isDemo: false,
+        inputMode: 'photo',
         reconstruction: null,
       });
+      return;
+    }
+
+    if (blockedByManualPriority) {
+      const manValid =
+        parseStrictPositiveNumber(length) !== null &&
+        parseStrictPositiveNumber(width) !== null &&
+        parseStrictPositiveNumber(height) !== null;
+      if (boxInputModeRef.current === 'manual') {
+        onBoxValidationChange?.(manValid, false);
+        emitPipelineState({
+          targetBoxId: effectiveTargetBoxId,
+          hasActiveViews: false,
+          valid: manValid,
+          rejected: false,
+          pendingConfirm: false,
+          isDemo: false,
+          inputMode: 'manual',
+          reconstruction: null,
+        });
+      }
       return;
     }
 
@@ -274,6 +360,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         rejected: false,
         pendingConfirm: Boolean(effectiveTargetBoxId && needsConfirm),
         isDemo: hasDemo,
+        inputMode: 'photo',
         reconstruction,
       });
     } else if (reconstruction?.partialDimensionsCm && !hasHardRejected) {
@@ -300,6 +387,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         rejected: false,
         pendingConfirm: Boolean(effectiveTargetBoxId && hadMultiViewDims),
         isDemo: hasDemo,
+        inputMode: 'photo',
         reconstruction,
       });
     } else if (hasMissingRefOnly) {
@@ -318,6 +406,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         rejected: false,
         pendingConfirm: Boolean(effectiveTargetBoxId && hadAutoDims),
         isDemo: hasDemo,
+        inputMode: 'photo',
         reconstruction,
       });
     } else {
@@ -333,6 +422,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         rejected: hasHardRejected,
         pendingConfirm: false,
         isDemo: hasDemo,
+        inputMode: 'photo',
         reconstruction,
       });
     }
@@ -390,6 +480,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       return;
     }
 
+    const nextMode = resolveInitialBoxMode(initialBox, initialCaptureSet);
+    boxInputModeRef.current = nextMode;
+    setBoxInputMode(nextMode);
+    analysisStartManualEpochRef.current = manualEditEpochRef.current;
     prevInitialBoxIdRef.current = incomingId;
     lastSyncedBoxSigRef.current = incomingSig;
     setJustSavedBox(false);
@@ -438,20 +532,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     confirmedBoxResultVersionRef.current = ver;
 
     const hasRestoredViews = Object.keys(restoredViews).length > 0;
-    const hasInvalidRestored = Object.values(restoredViews).some((v) => v && !v.valid);
-    const hasInitialValid = Boolean(
-      !hasInvalidRestored && ((restoredThumb && initialBox?.hasPhoto) || hasRestoredViews)
-    );
-    onPhotoPresentChange?.(Boolean(restoredThumb || hasRestoredViews));
+    const hasInvalidRestored =
+      nextMode === 'photo' && Object.values(restoredViews).some((v) => v && !v.valid);
+    const hasInitialValid =
+      nextMode === 'manual'
+        ? Boolean(initialBox && initialBox.length > 0 && initialBox.width > 0 && initialBox.height > 0)
+        : Boolean(!hasInvalidRestored && ((restoredThumb && initialBox?.hasPhoto) || hasRestoredViews));
+    onPhotoPresentChange?.(nextMode === 'photo' ? Boolean(restoredThumb || hasRestoredViews) : false);
     onBoxValidationChange?.(hasInitialValid, hasInvalidRestored);
     emitPipelineState({
       targetBoxId: incomingId,
-      hasActiveViews: hasRestoredViews,
+      hasActiveViews: nextMode === 'photo' ? hasRestoredViews : false,
       valid: hasInitialValid,
       rejected: hasInvalidRestored,
       pendingConfirm: false,
       isDemo: false,
-      reconstruction: restoredRec,
+      inputMode: nextMode,
+      reconstruction: nextMode === 'photo' ? restoredRec : null,
     });
     setStampInput('');
     setErrorMsg(null);
@@ -492,6 +589,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>
   ) => {
     setErrorMsg(null);
+    analysisStartManualEpochRef.current = manualEditEpochRef.current;
     runBoxPipeline(
       nextViews,
       boxRefSpecRef.current,
@@ -504,6 +602,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const handleUpdateBoxView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setErrorMsg(null);
+    const blockedByManual =
+      boxInputModeRef.current === 'manual' ||
+      manualEditEpochRef.current > analysisStartManualEpochRef.current;
     runBoxPipeline(
       { ...boxViewsRef.current, [viewId]: result },
       boxRefSpecRef.current,
@@ -512,6 +613,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       [viewId]
     );
     if (
+      !blockedByManual &&
       (!result.rejectedReason || result.rejectedReason === 'missing-reference') &&
       result.ocrRawText
     ) {
@@ -522,6 +624,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const handleRemoveBoxView = (viewId: CaptureViewId) => {
     setErrorMsg(null);
+    analysisStartManualEpochRef.current = manualEditEpochRef.current;
     const next = { ...boxViewsRef.current };
     delete next[viewId];
     runBoxPipeline(
@@ -537,6 +640,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     boxRefSpecRef.current = nextSpec;
     setBoxRefSpec(nextSpec);
     if (Object.keys(boxViewsRef.current).length > 0) {
+      analysisStartManualEpochRef.current = manualEditEpochRef.current;
       runBoxPipeline(
         boxViewsRef.current,
         nextSpec,
@@ -562,33 +666,101 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     applyParsedStamp(parsed, false);
   };
 
+  const parsedLength = parseStrictPositiveNumber(length);
+  const parsedWidth = parseStrictPositiveNumber(width);
+  const parsedHeight = parseStrictPositiveNumber(height);
+  const missingLength = parsedLength === null;
+  const missingWidth = parsedWidth === null;
+  const missingHeight = parsedHeight === null;
+  const invalidLengthText = length.trim() !== '' && parsedLength === null;
+  const invalidWidthText = width.trim() !== '' && parsedWidth === null;
+  const invalidHeightText = height.trim() !== '' && parsedHeight === null;
+
+  const isManualBoxMode = boxInputMode === 'manual';
+
+  const handleSwitchBoxMode = (nextMode: 'photo' | 'manual') => {
+    if (nextMode === boxInputModeRef.current) return;
+    boxInputModeRef.current = nextMode;
+    setBoxInputMode(nextMode);
+    setErrorMsg(null);
+    setJustSavedBox(false);
+    if (nextMode === 'manual') {
+      manualEditEpochRef.current += 1;
+      onBoxValidationChange?.(
+        parsedLength !== null && parsedWidth !== null && parsedHeight !== null,
+        false
+      );
+      emitPipelineState({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: false,
+        valid: parsedLength !== null && parsedWidth !== null && parsedHeight !== null,
+        rejected: false,
+        pendingConfirm: false,
+        isDemo: false,
+        isAnalyzing: false,
+        inputMode: 'manual',
+        reconstruction: null,
+      });
+    } else {
+      const views = boxViewsRef.current;
+      const rec = boxReconstructionRef.current;
+      const hasViews = Object.keys(views).length > 0;
+      const viewList = Object.values(views).filter((v): v is CapturedViewAnalysis => Boolean(v));
+      const rejected = viewList.some((v) => !v.valid && v.rejectedReason !== 'missing-reference');
+      const hasResValid = Boolean(
+        !rejected && ((rec?.dimensionsCm || rec?.partialDimensionsCm) || (savedPhotoUrl && initialBox?.hasPhoto))
+      );
+      onBoxValidationChange?.(hasResValid, rejected);
+      emitPipelineState({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: hasViews,
+        valid: hasResValid,
+        rejected,
+        pendingConfirm: Boolean(
+          hasViews &&
+            effectiveTargetBoxId &&
+            rec?.lineage?.measurementResultVersion &&
+            rec.lineage.measurementResultVersion !== confirmedBoxResultVersionRef.current
+        ),
+        isDemo: viewList.some((v) => Boolean(v.isDemoExample)),
+        inputMode: 'photo',
+        reconstruction: rec,
+      });
+    }
+  };
+
   const handleConfirmSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isBoxAnalyzing) {
-      setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
-      return;
+    if (!isManualBoxMode) {
+      if (isBoxAnalyzing) {
+        setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
+        return;
+      }
+      if (hasRejectedBoxView) {
+        setErrorMsg('Replace or remove the rejected box view photo before saving.');
+        return;
+      }
+      if (
+        boxReconstruction &&
+        boxReconstruction.status === 'insufficient-data' &&
+        !boxReconstruction.partialDimensionsCm &&
+        !onlyMissingBoxRef
+      ) {
+        setErrorMsg(boxReconstruction.cautionMessage);
+        return;
+      }
     }
-    if (hasRejectedBoxView) {
-      setErrorMsg('Replace or remove the rejected box view photo before saving.');
-      return;
-    }
-    if (
-      boxReconstruction &&
-      boxReconstruction.status === 'insufficient-data' &&
-      !boxReconstruction.partialDimensionsCm &&
-      !onlyMissingBoxRef
-    ) {
-      setErrorMsg(boxReconstruction.cautionMessage);
-      return;
-    }
-    const l = parseFloat(length);
-    const w = parseFloat(width);
-    const h = parseFloat(height);
-    const qtyTrim = availableQty.trim();
-    const qty = qtyTrim === '' ? null : parseInt(qtyTrim, 10);
 
-    if (![l, w, h].every((v) => Number.isFinite(v) && v > 0)) {
-      setErrorMsg('Please confirm length, width, and height (all greater than 0).');
+    const l = parsedLength;
+    const w = parsedWidth;
+    const h = parsedHeight;
+    const qtyTrim = availableQty.trim();
+    const qtyNum = qtyTrim === '' ? null : Number(qtyTrim);
+
+    if (l === null || w === null || h === null) {
+      setErrorMsg(
+        'Enter valid numeric internal Length, Width, and Height (all greater than 0).'
+      );
       return;
     }
     if ([l, w, h].some((v) => toMm(v, unit) > SECURITY_LIMITS.MAX_DIM_MM)) {
@@ -596,12 +768,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       return;
     }
     if (
-      qty !== null &&
-      (!Number.isFinite(qty) || qty < 0 || qty > SECURITY_LIMITS.MAX_QUANTITY)
+      qtyNum !== null &&
+      (!Number.isFinite(qtyNum) || !Number.isInteger(qtyNum) || qtyNum < 0 || qtyNum > SECURITY_LIMITS.MAX_QUANTITY)
     ) {
-      setErrorMsg(`Stock quantity must be between 0 and ${SECURITY_LIMITS.MAX_QUANTITY.toLocaleString()}.`);
+      setErrorMsg(`Stock quantity must be a whole number between 0 and ${SECURITY_LIMITS.MAX_QUANTITY.toLocaleString()}.`);
       return;
     }
+    const qty = qtyNum;
 
     const preset = MATERIAL_PRESETS[materialType];
     const cleanName =
@@ -609,7 +782,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       `Box ${l}×${w}×${h} ${unit}`;
 
     const boxId = initialBox?.id ?? activeTargetBoxId ?? `box-${Date.now()}`;
-    const hasActivePhotos = Object.keys(boxViews).length > 0;
+    const hasActivePhotos = !isManualBoxMode && Object.keys(boxViews).length > 0;
     const resolvedLineage =
       hasActivePhotos && boxReconstruction?.lineage && !hasRejectedBoxView
         ? {
@@ -620,7 +793,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         : undefined;
 
     const dimsMatchReconstruction = Boolean(
-      boxReconstruction?.dimensionsCm &&
+      !isManualBoxMode &&
+        boxReconstruction?.dimensionsCm &&
         !hasRejectedBoxView &&
         unit === 'cm' &&
         Math.abs(l - boxReconstruction.dimensionsCm.length) < 0.05 &&
@@ -632,6 +806,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         ? 'verified'
         : 'estimated'
       : 'manual';
+
+    const effectivePhotoUrl = isManualBoxMode ? null : activeThumbUrl;
 
     const box: BoxOption = {
       id: boxId,
@@ -648,14 +824,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       isReusable,
       condition,
       notes: initialBox?.notes,
-      hasPhoto: Boolean(activeThumbUrl) && !hasRejectedBoxView,
+      hasPhoto: Boolean(effectivePhotoUrl) && !hasRejectedBoxView,
       dimensionsConfirmed: true,
       measurementStatus: boxMeasurementStatus,
       measurementVariancePct:
         boxMeasurementStatus === 'estimated'
           ? boxReconstruction?.crossViewDiscrepancyPct ?? null
           : null,
-      ...(initialBox?.photoAssetPath ? { photoAssetPath: initialBox.photoAssetPath } : {}),
+      ...(!isManualBoxMode && initialBox?.photoAssetPath
+        ? { photoAssetPath: initialBox.photoAssetPath }
+        : {}),
       ...(resolvedLineage ? { measurementLineage: resolvedLineage } : {}),
     };
 
@@ -674,12 +852,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     prevInitialBoxIdRef.current = boxId;
     lastSyncedBoxSigRef.current = getBoxPropSignature(box);
     confirmedBoxResultVersionRef.current = nextVer;
-    if (activeThumbUrl) {
-      setSavedPhotoUrl(activeThumbUrl);
+    if (effectivePhotoUrl) {
+      setSavedPhotoUrl(effectivePhotoUrl);
+    } else if (isManualBoxMode) {
+      setSavedPhotoUrl(null);
     }
     setErrorMsg(null);
     setJustSavedBox(true);
-    onBoxValidationChange?.(Boolean(activeThumbUrl), false);
+    onBoxValidationChange?.(isManualBoxMode ? true : Boolean(effectivePhotoUrl), false);
     emitPipelineState({
       targetBoxId: boxId,
       hasActiveViews: hasActivePhotos,
@@ -687,109 +867,205 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       rejected: false,
       pendingConfirm: false,
       isDemo: false,
-      reconstruction: boxReconstruction,
+      isAnalyzing: false,
+      inputMode: boxInputMode,
+      reconstruction: isManualBoxMode ? null : boxReconstruction,
     });
-    onSaveBoxWithPhoto(box, activeThumbUrl, nextCaptureSet);
+    onSaveBoxWithPhoto(box, effectivePhotoUrl, nextCaptureSet);
   };
 
-  const missingLength = !length || parseFloat(length) <= 0;
-  const missingWidth = !width || parseFloat(width) <= 0;
-  const missingHeight = !height || parseFloat(height) <= 0;
   const detectedBadge = (fieldValue: string) => {
-    if (!boxReconstruction) return null;
-    if (boxReconstruction.status === 'verified' && fieldValue && parseFloat(fieldValue) > 0) {
+    const parsedVal = parseStrictPositiveNumber(fieldValue);
+    if (isManualBoxMode || !boxReconstruction) {
+      return parsedVal !== null ? (
+        <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">Manual</span>
+      ) : null;
+    }
+    const matchesRec =
+      boxReconstruction.dimensionsCm &&
+      parsedVal !== null &&
+      unit === 'cm' &&
+      (Math.abs(parsedVal - boxReconstruction.dimensionsCm.length) < 0.05 ||
+        Math.abs(parsedVal - boxReconstruction.dimensionsCm.width) < 0.05 ||
+        Math.abs(parsedVal - boxReconstruction.dimensionsCm.height) < 0.05);
+    if (boxReconstruction.status === 'verified' && parsedVal !== null && matchesRec) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--brand-text)]">Verified</span>;
     }
     if (
       (boxReconstruction.status === 'estimated' || boxReconstruction.partialDimensionsCm) &&
-      fieldValue &&
-      parseFloat(fieldValue) > 0
+      parsedVal !== null
     ) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
     }
-    if (onlyMissingBoxRef && (!fieldValue || parseFloat(fieldValue) <= 0)) {
+    if (onlyMissingBoxRef && parsedVal === null) {
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Manual</span>;
     }
-    return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs More Information</span>;
+    return parsedVal !== null ? (
+      <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">Manual</span>
+    ) : (
+      <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs More Information</span>
+    );
   };
 
   const isBrokenMultiView =
+    !isManualBoxMode &&
     boxReconstruction !== null &&
     boxReconstruction.status === 'insufficient-data' &&
     !boxReconstruction.partialDimensionsCm &&
     !onlyMissingBoxRef;
+  const dimsMatchCurrentPhoto = Boolean(
+    !isManualBoxMode &&
+      boxReconstruction?.dimensionsCm &&
+      parsedLength !== null &&
+      parsedWidth !== null &&
+      parsedHeight !== null &&
+      unit === 'cm' &&
+      Math.abs(parsedLength - boxReconstruction.dimensionsCm.length) < 0.05 &&
+      Math.abs(parsedWidth - boxReconstruction.dimensionsCm.width) < 0.05 &&
+      Math.abs(parsedHeight - boxReconstruction.dimensionsCm.height) < 0.05
+  );
+  const boxSourceLabel = dimsMatchCurrentPhoto
+    ? boxReconstruction?.status === 'verified'
+      ? 'Source: Photo (Verified)'
+      : 'Source: Photo (Estimated)'
+    : !isManualBoxMode && Object.keys(boxViews).length > 0 && (parsedLength !== null || parsedWidth !== null || parsedHeight !== null)
+      ? 'Source: Photo + Manual'
+      : 'Source: Manual (User-entered)';
   const submitBlocked =
-    isBoxAnalyzing ||
-    hasRejectedBoxView ||
-    isBrokenMultiView ||
+    (!isManualBoxMode && (isBoxAnalyzing || hasRejectedBoxView || isBrokenMultiView)) ||
     missingLength ||
     missingWidth ||
     missingHeight;
 
   return (
     <form onSubmit={handleConfirmSave} className="space-y-4">
-      <div className="flex items-center justify-between text-[11px] font-medium text-[var(--brand-text)]">
-        <span>Box Photos → Calibration → Internal Box Dimensions</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Cardboard box input method"
+          className="inline-flex w-full sm:w-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={boxInputMode === 'photo'}
+            onClick={() => handleSwitchBoxMode('photo')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              boxInputMode === 'photo'
+                ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0" />
+            <span>Upload Cardboard Box Photo</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={boxInputMode === 'manual'}
+            onClick={() => handleSwitchBoxMode('manual')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              boxInputMode === 'manual'
+                ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] font-semibold shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            <span>Manual Dimensions</span>
+          </button>
+        </div>
+        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+          {boxSourceLabel}
+        </span>
       </div>
 
-      {savedPhotoUrl && Object.keys(boxViews).length === 0 && (
-        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <img
-              src={savedPhotoUrl}
-              alt="Saved packaging box preview"
-              className="w-12 h-10 object-cover rounded border border-[var(--border-default)] shrink-0"
-            />
-            <span className="text-xs text-[var(--text-secondary)] truncate">
-              Saved box image ready · Capture views below to re-measure.
-            </span>
+      {boxInputMode === 'manual' ? (
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Enter usable <strong className="text-[var(--text-primary)]">internal</strong> box dimensions (inside packing space). No box photo required.
+          </span>
+          {Object.keys(boxViews).length > 0 && boxReconstruction?.dimensionsCm && (
+            <button
+              type="button"
+              onClick={() => {
+                const d = boxReconstruction.dimensionsCm!;
+                setLength(String(d.length));
+                setWidth(String(d.width));
+                setHeight(String(d.height));
+                setUnit('cm');
+                setDimensionBasis('internal');
+                setJustSavedBox(false);
+              }}
+              className="text-[11px] font-semibold text-[var(--brand-text)] hover:underline cursor-pointer"
+            >
+              Use photo size ({boxReconstruction.dimensionsCm.length}×{boxReconstruction.dimensionsCm.width}×{boxReconstruction.dimensionsCm.height} cm)
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--brand-text)]">
+            <span>Box Photos → Calibration → Internal Box Dimensions</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setSavedPhotoUrl(null)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--rose-border)] bg-[var(--rose-bg)] text-[11px] font-medium text-[var(--rose-text)] cursor-pointer shrink-0"
-          >
-            <Trash2 className="w-3 h-3" /> Remove
-          </button>
-        </div>
-      )}
 
-      <MultiViewCaptureGrid
-        targetKind="box"
-        refSpec={boxRefSpec}
-        onChangeRefSpec={handleChangeBoxRefSpec}
-        views={boxViews}
-        onUpdateView={handleUpdateBoxView}
-        onReplaceAllViews={handleReplaceAllBoxViews}
-        onRemoveView={handleRemoveBoxView}
-        reconstruction={boxReconstruction}
-        onProcessingChange={setIsBoxAnalyzing}
-      />
+          {savedPhotoUrl && Object.keys(boxViews).length === 0 && (
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <img
+                  src={savedPhotoUrl}
+                  alt="Saved packaging box preview"
+                  className="w-12 h-10 object-cover rounded border border-[var(--border-default)] shrink-0"
+                />
+                <span className="text-xs text-[var(--text-secondary)] truncate">
+                  Saved box image ready · Capture views below to re-measure.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSavedPhotoUrl(null)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--rose-border)] bg-[var(--rose-bg)] text-[11px] font-medium text-[var(--rose-text)] cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3 h-3" /> Remove
+              </button>
+            </div>
+          )}
 
-      <div className="flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center pt-1">
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
-          <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-          <span>Box stamp text (optional):</span>
-        </div>
-        <div className="flex flex-1 gap-1.5">
-          <input
-            type="text"
-            maxLength={120}
-            value={stampInput}
-            onChange={(e) => setStampInput(e.target.value)}
-            placeholder='e.g., "30 x 20 x 15 cm"'
-            className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+          <MultiViewCaptureGrid
+            targetKind="box"
+            refSpec={boxRefSpec}
+            onChangeRefSpec={handleChangeBoxRefSpec}
+            views={boxViews}
+            onUpdateView={handleUpdateBoxView}
+            onReplaceAllViews={handleReplaceAllBoxViews}
+            onRemoveView={handleRemoveBoxView}
+            reconstruction={boxReconstruction}
+            onProcessingChange={handleBoxProcessingChange}
           />
-          <button
-            type="button"
-            onClick={handleApplyManualStamp}
-            disabled={!stampInput.trim()}
-            className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
-          >
-            Extract
-          </button>
-        </div>
-      </div>
+
+          <div className="flex flex-col sm:flex-row gap-1.5 items-stretch sm:items-center pt-1">
+            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0">
+              <ScanText className="w-3.5 h-3.5 text-[var(--brand-text)]" />
+              <span>Box stamp text (optional):</span>
+            </div>
+            <div className="flex flex-1 gap-1.5">
+              <input
+                type="text"
+                maxLength={120}
+                value={stampInput}
+                onChange={(e) => setStampInput(e.target.value)}
+                placeholder='e.g., "30 x 20 x 15 cm"'
+                className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleApplyManualStamp}
+                disabled={!stampInput.trim()}
+                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
+              >
+                Extract
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Simple Dimension Confirmation Fields */}
       <div className="space-y-3">
@@ -815,7 +1091,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         <div>
           <div className="flex items-center justify-between mb-1">
             <span className="text-xs font-medium text-[var(--text-secondary)]">
-              Confirm Box Dimensions
+              {dimensionBasis === 'internal'
+                ? isManualBoxMode
+                  ? 'Internal Box Dimensions (cm / mm / in)'
+                  : 'Confirm Internal Box Dimensions'
+                : 'External Box Dimensions (auto-converts wall thickness)'}
             </span>
             <span className="text-[11px] text-[var(--text-secondary)]">
               {missingLength || missingWidth || missingHeight
@@ -826,7 +1106,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Length {detectedBadge(length)}
+                {dimensionBasis === 'internal' ? 'Internal Length' : 'External Length'} {detectedBadge(length)}
               </label>
               <input
                 type="number"
@@ -836,19 +1116,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 aria-label="Box length"
                 value={length}
                 onChange={(e) => {
+                  manualEditEpochRef.current += 1;
                   setLength(e.target.value);
                   setJustSavedBox(false);
+                  setErrorMsg(null);
                 }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
-                  boxReconstruction && missingLength
-                    ? 'border-[var(--amber-border)]'
-                    : 'border-[var(--border-strong)]'
+                  invalidLengthText
+                    ? 'border-[var(--rose-border)]'
+                    : boxReconstruction && !isManualBoxMode && missingLength
+                      ? 'border-[var(--amber-border)]'
+                      : 'border-[var(--border-strong)]'
                 }`}
               />
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Width {detectedBadge(width)}
+                {dimensionBasis === 'internal' ? 'Internal Width' : 'External Width'} {detectedBadge(width)}
               </label>
               <input
                 type="number"
@@ -858,19 +1142,23 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 aria-label="Box width"
                 value={width}
                 onChange={(e) => {
+                  manualEditEpochRef.current += 1;
                   setWidth(e.target.value);
                   setJustSavedBox(false);
+                  setErrorMsg(null);
                 }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
-                  boxReconstruction && missingWidth
-                    ? 'border-[var(--amber-border)]'
-                    : 'border-[var(--border-strong)]'
+                  invalidWidthText
+                    ? 'border-[var(--rose-border)]'
+                    : boxReconstruction && !isManualBoxMode && missingWidth
+                      ? 'border-[var(--amber-border)]'
+                      : 'border-[var(--border-strong)]'
                 }`}
               />
             </div>
             <div>
               <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                Box Height {detectedBadge(height)}
+                {dimensionBasis === 'internal' ? 'Internal Height' : 'External Height'} {detectedBadge(height)}
               </label>
               <input
                 type="number"
@@ -880,13 +1168,17 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 aria-label="Box height"
                 value={height}
                 onChange={(e) => {
+                  manualEditEpochRef.current += 1;
                   setHeight(e.target.value);
                   setJustSavedBox(false);
+                  setErrorMsg(null);
                 }}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
-                  boxReconstruction && missingHeight
-                    ? 'border-[var(--amber-border)]'
-                    : 'border-[var(--border-strong)]'
+                  invalidHeightText
+                    ? 'border-[var(--rose-border)]'
+                    : boxReconstruction && !isManualBoxMode && missingHeight
+                      ? 'border-[var(--amber-border)]'
+                      : 'border-[var(--border-strong)]'
                 }`}
               />
             </div>
@@ -895,8 +1187,13 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 Unit
               </label>
               <select
+                aria-label="Box dimension unit"
                 value={unit}
-                onChange={(e) => setUnit(e.target.value as DimensionUnit)}
+                onChange={(e) => {
+                  manualEditEpochRef.current += 1;
+                  setUnit(e.target.value as DimensionUnit);
+                  setJustSavedBox(false);
+                }}
                 className="w-full rounded-lg border border-[var(--border-strong)] px-2 py-2 text-sm bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none"
               >
                 <option value="cm">cm</option>
@@ -905,6 +1202,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               </select>
             </div>
           </div>
+          {(invalidLengthText || invalidWidthText || invalidHeightText) && (
+            <p role="alert" className="mt-1 text-[11px] text-[var(--rose-text)] font-medium">
+              All box dimensions must be numeric and greater than zero.
+            </p>
+          )}
         </div>
 
         {/* Optional Extra Packaging Fields */}
@@ -1003,7 +1305,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       {justSavedBox && effectiveTargetBoxId && !errorMsg && (
         <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)]/55 px-3 py-1.5 text-xs text-[var(--brand-text)] flex items-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>Box photo and dimensions saved cleanly to Available Boxes.</span>
+          <span>
+            {isManualBoxMode || !activeThumbUrl
+              ? 'Manual box dimensions saved cleanly to Available Boxes.'
+              : 'Box photo and dimensions saved cleanly to Available Boxes.'}
+          </span>
         </div>
       )}
 
@@ -1013,7 +1319,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           disabled={submitBlocked}
           className="flex-1 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
-          {isBoxAnalyzing
+          {!isManualBoxMode && isBoxAnalyzing
             ? 'Analyzing Photo…'
             : effectiveTargetBoxId
               ? 'Save Box Changes'

@@ -213,6 +213,20 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
 
   const sanitizedAssetPath = sanitizeDemoPhotoPath(raw.photoAssetPath);
   const measurementLineage = sanitizeMeasurementLineage(raw.measurementLineage);
+  const measurementStatus =
+    raw.measurementStatus === 'verified' ||
+    raw.measurementStatus === 'estimated' ||
+    raw.measurementStatus === 'manual'
+      ? raw.measurementStatus
+      : undefined;
+  const measurementVariancePct =
+    typeof raw.measurementVariancePct === 'number' &&
+    Number.isFinite(raw.measurementVariancePct) &&
+    raw.measurementVariancePct >= 0
+      ? Math.min(100, raw.measurementVariancePct)
+      : raw.measurementVariancePct === null
+        ? null
+        : undefined;
 
   return {
     name,
@@ -229,6 +243,8 @@ export function sanitizeProductSpec(raw: unknown): ProductSpec | null {
     ...(raw.hasPhoto || sanitizedAssetPath ? { hasPhoto: true } : {}),
     ...(sanitizedAssetPath ? { photoAssetPath: sanitizedAssetPath } : {}),
     ...(measurementLineage ? { measurementLineage } : {}),
+    ...(measurementStatus ? { measurementStatus } : {}),
+    ...(measurementVariancePct !== undefined ? { measurementVariancePct } : {}),
   };
 }
 
@@ -264,6 +280,20 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
 
   const notes = sanitizeText(raw.notes, SECURITY_LIMITS.MAX_NOTES_LENGTH);
   const measurementLineage = sanitizeMeasurementLineage(raw.measurementLineage);
+  const measurementStatus =
+    raw.measurementStatus === 'verified' ||
+    raw.measurementStatus === 'estimated' ||
+    raw.measurementStatus === 'manual'
+      ? raw.measurementStatus
+      : undefined;
+  const measurementVariancePct =
+    typeof raw.measurementVariancePct === 'number' &&
+    Number.isFinite(raw.measurementVariancePct) &&
+    raw.measurementVariancePct >= 0
+      ? Math.min(100, raw.measurementVariancePct)
+      : raw.measurementVariancePct === null
+        ? null
+        : undefined;
 
   return {
     id: sanitizeId(raw.id, 'box'),
@@ -297,6 +327,8 @@ export function sanitizeBoxOption(raw: unknown): BoxOption | null {
       ? { photoAssetPath: sanitizeDemoPhotoPath(raw.photoAssetPath) ?? undefined }
       : {}),
     ...(measurementLineage ? { measurementLineage } : {}),
+    ...(measurementStatus ? { measurementStatus } : {}),
+    ...(measurementVariancePct !== undefined ? { measurementVariancePct } : {}),
   };
 }
 

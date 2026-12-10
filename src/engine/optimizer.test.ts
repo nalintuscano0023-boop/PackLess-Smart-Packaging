@@ -1983,4 +1983,58 @@ describe('Shared Primary Inventory Allocation Priority', () => {
     expect(estimatedRes.alerts.some((a) => a.id === 'alert-estimated-uncertainty')).toBe(true);
     expect(estimatedRes.explanation.some((line) => line.includes('Estimated'))).toBe(true);
   });
+
+  it('optimizes consistently across all 4 hybrid combinations (Photo/Manual product x Photo/Manual box)', () => {
+    const photoProd: ProductSpec = {
+      name: 'Hybrid Bottle',
+      length: 20,
+      width: 8,
+      height: 8,
+      dimensionUnit: 'cm',
+      weight: 0.5,
+      weightUnit: 'kg',
+      fragile: false,
+      allowRotation: true,
+      keepUpright: false,
+      hasPhoto: true,
+      measurementStatus: 'verified',
+    };
+    const manualProd: ProductSpec = {
+      ...photoProd,
+      hasPhoto: false,
+      measurementStatus: 'manual',
+    };
+    const mkHybridBox = (id: string, L: number, W: number, H: number, isPhoto: boolean): BoxOption => ({
+      id,
+      name: `${isPhoto ? 'Photo' : 'Manual'} Box ${L}x${W}x${H}`,
+      length: L,
+      width: W,
+      height: H,
+      dimensionUnit: 'cm',
+      dimensionBasis: 'internal',
+      materialType: 'single-wall',
+      wallThicknessMm: 3,
+      boardGsm: 450,
+      availableQty: 10,
+      isReusable: false,
+      condition: 'good',
+      hasPhoto: isPhoto,
+      dimensionsConfirmed: true,
+      measurementStatus: isPhoto ? 'verified' : 'manual',
+    });
+
+    const combos: Array<[ProductSpec, BoxOption[]]> = [
+      [photoProd, [mkHybridBox('b-fit-a', 22, 10, 10, true), mkHybridBox('b-big-a', 35, 25, 20, true)]],
+      [photoProd, [mkHybridBox('b-fit-b', 22, 10, 10, false), mkHybridBox('b-big-b', 35, 25, 20, false)]],
+      [manualProd, [mkHybridBox('b-fit-c', 22, 10, 10, true), mkHybridBox('b-big-c', 35, 25, 20, true)]],
+      [manualProd, [mkHybridBox('b-fit-d', 22, 10, 10, false), mkHybridBox('b-big-d', 35, 25, 20, false)]],
+    ];
+
+    for (const [prod, boxList] of combos) {
+      const res = optimizePackaging(prod, boxList, DEFAULT_SETTINGS);
+      expect(res.valid).toBe(true);
+      expect(res.recommended?.box.id).toBe(boxList[0].id);
+      expect(res.productDimsMm).toEqual({ length: 200, width: 80, height: 80 });
+    }
+  });
 });
