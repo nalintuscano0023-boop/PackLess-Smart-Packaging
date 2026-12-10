@@ -53,6 +53,7 @@ import {
 } from '../data/presets';
 import {
   DEFAULT_CALIBRATION_REFERENCES,
+  isStageAPhotoAccepted,
   reprocessMeasurementViews,
 } from '../engine/boxPhotoAnalyzer';
 import { evaluatePackagingWorkflow, validateProduct } from '../engine/optimizer';
@@ -399,6 +400,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       return;
     }
 
+    const stageARejected = viewList.some((v) => !isStageAPhotoAccepted(v));
+    const hasStageBIncomplete =
+      !stageARejected && !reconstruction?.dimensionsCm && !reconstruction?.partialDimensionsCm;
     const hasHardRejected = viewList.some(
       (v) => !v.valid && v.rejectedReason !== 'missing-reference'
     );
@@ -477,9 +481,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
             }
           : {}),
       });
-    } else if (hasMissingRefOnly) {
-      // Photo is clear & classified cleanly, merely missing scale calibration:
-      // preserve photo preview, inferred product/view classification, and allow manual dimension entry
+    } else if (hasMissingRefOnly || hasStageBIncomplete) {
+      // Stage A passed (photo is accepted and classified cleanly), Stage B could not compute full 3D dims:
+      // preserve accepted photo preview, inferred product/view classification, and allow manual dimension entry
       const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
       setProductPhotoValid(true);
       setHasEstimatedDims(false);
@@ -493,12 +497,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         ...currentProduct,
         name: nextName,
         category: metaView?.categoryHint ?? currentProduct.category ?? 'general',
-        length: hadAutoDims ? 0 : currentProduct.length,
-        width: hadAutoDims ? 0 : currentProduct.width,
-        height: hadAutoDims ? 0 : currentProduct.height,
+        length: hadAutoDims || hasHardRejected ? 0 : currentProduct.length,
+        width: hadAutoDims || hasHardRejected ? 0 : currentProduct.width,
+        height: hadAutoDims || hasHardRejected ? 0 : currentProduct.height,
         hasPhoto: true,
         photoAssetPath: undefined,
-        measurementLineage: reconstruction?.lineage,
+        measurementLineage: undefined,
         measurementStatus: 'manual',
         measurementVariancePct: null,
         ...(metaView && !currentProduct.name.trim()
@@ -509,7 +513,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           : {}),
       });
     } else {
-      // Prevent stale product dimensions or previous optimization results from surviving failed or conflicting multi-view capture
+      // Stage A rejected: clear stale dimensions cleanly until photo is replaced or removed
       setProductPhotoValid(false);
       setHasEstimatedDims(false);
       setSubmittedRun(null);
@@ -609,13 +613,14 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   const hasActiveProductViews = !isManualProductMode && Object.keys(productViews).length > 0;
   const rejectedProductView = !isManualProductMode
-    ? Object.values(productViews).find(
-        (v) => v && !v.valid && v.rejectedReason !== 'missing-reference'
-      )
+    ? Object.values(productViews).find((v) => v && !isStageAPhotoAccepted(v))
+    : undefined;
+  const stageBIncompleteProductView = !isManualProductMode
+    ? Object.values(productViews).find((v) => v && isStageAPhotoAccepted(v) && !v.valid)
     : undefined;
   const missingRefProductView = !isManualProductMode
     ? Object.values(productViews).find(
-        (v) => v && !v.valid && v.rejectedReason === 'missing-reference'
+        (v) => v && isStageAPhotoAccepted(v) && !v.valid && v.rejectedReason === 'missing-reference'
       )
     : undefined;
   const isProductPhotoRejected = Boolean(rejectedProductView);
@@ -628,7 +633,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const isProductCalibrationMissingOnly =
     hasActiveProductViews &&
     !isProductPhotoRejected &&
-    Boolean(missingRefProductView) &&
+    Boolean(stageBIncompleteProductView || missingRefProductView) &&
     !productReconstruction?.dimensionsCm &&
     !isProductPartialOneView &&
     (productReconstruction?.crossViewDiscrepancyPct ?? null) === null;
@@ -916,7 +921,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         isProductPhotoRejected && productPhotoError
           ? productPhotoError
           : isProductCalibrationMissingOnly
-            ? 'Your photo is clear. Add a known-size reference above or enter Product Length, Width, and Height manually below.'
+            ? stageBIncompleteProductView?.rejectedReason &&
+              stageBIncompleteProductView.rejectedReason !== 'missing-reference'
+              ? 'Photo accepted. Upload another clear angle above or enter Product Length, Width, and Height manually below.'
+              : 'Photo accepted, but physical scale is missing. Add a known-size reference above or enter Product Length, Width, and Height manually below.'
             : 'Complete or replace invalid product photos above before optimizing.'
       );
       return;
@@ -1850,7 +1858,10 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                               !isProductPartialOneView &&
                               isProductCalibrationMissingOnly &&
                               liveValidationErrors.length > 0
-                            ? 'Your photo is clear. Add a known-size reference above or enter Product Length, Width, and Height manually.'
+                            ? stageBIncompleteProductView?.rejectedReason &&
+                              stageBIncompleteProductView.rejectedReason !== 'missing-reference'
+                              ? 'Photo accepted. Upload another clear angle above or enter Product Length, Width, and Height manually.'
+                              : 'Photo accepted, but physical scale is missing. Add a known-size reference above or enter Product Length, Width, and Height manually.'
                             : !isManualProductMode &&
                                 hasActiveProductViews &&
                                 !isProductPartialOneView &&

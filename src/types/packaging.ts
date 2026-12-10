@@ -133,6 +133,10 @@ export interface MeasurementLineage {
 export interface CapturedViewAnalysis {
   viewId: CaptureViewId;
   valid: boolean;
+  /** Stage A: file readable, decoded, sufficient visual quality & expected object type */
+  photoAccepted?: boolean;
+  /** Stage B: view supports reliable physical calibration & uncropped geometry */
+  measurementReliable?: boolean;
   rejectedReason:
     | ImageValidationReason
     | 'cropped'
@@ -177,6 +181,9 @@ export interface CapturedViewAnalysis {
 
 export interface MultiViewReconstructionResult {
   status: DimensionSourceStatus;
+  /** Stage A: accepted uploaded images even when Stage B lacks sufficient measurement data */
+  photoAccepted?: boolean;
+  stageAMessage?: string;
   dimensionsCm: { length: number; width: number; height: number } | null;
   partialDimensionsCm?: {
     axis1Cm: number;

@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_CALIBRATION_REFERENCES,
   analyzeCaptureView,
+  isStageAPhotoAccepted,
   materializeUploadFile,
 } from '../engine/boxPhotoAnalyzer';
 
@@ -432,16 +433,27 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   }));
   const uploadedCount = uploadedEntries.length;
   const validUploadedCount = uploadedEntries.filter((e) => e.data.valid).length;
-  const hardRejectedSlot = uploadedEntries
+  const acceptedUploadedCount = uploadedEntries.filter((e) => isStageAPhotoAccepted(e.data)).length;
+  const stageARejectedSlot = uploadedEntries
     .map((e) => e.data)
-    .find((v) => !v.valid && v.rejectedReason !== 'missing-reference');
+    .find((v) => !isStageAPhotoAccepted(v));
+  const stageBAttentionSlot = uploadedEntries
+    .map((e) => e.data)
+    .find((v) => isStageAPhotoAccepted(v) && !v.valid && v.rejectedReason !== 'missing-reference');
   const missingRefEntries = uploadedEntries.filter(
-    (e) => !e.data.valid && e.data.rejectedReason === 'missing-reference'
+    (e) => isStageAPhotoAccepted(e.data) && !e.data.valid && e.data.rejectedReason === 'missing-reference'
   );
+  const allPhotosStageAAccepted = uploadedCount > 0 && !stageARejectedSlot;
   const isCalibrationMissingOnly =
-    uploadedCount > 0 && !hardRejectedSlot && missingRefEntries.length > 0 && !reconstruction?.dimensionsCm;
+    uploadedCount > 0 &&
+    !stageARejectedSlot &&
+    !stageBAttentionSlot &&
+    missingRefEntries.length > 0 &&
+    !reconstruction?.dimensionsCm;
   const primarySummaryView =
-    uploadedEntries.find((e) => e.data.valid)?.data ?? uploadedEntries[0]?.data;
+    uploadedEntries.find((e) => e.data.valid)?.data ??
+    uploadedEntries.find((e) => isStageAPhotoAccepted(e.data))?.data ??
+    uploadedEntries[0]?.data;
   const canAddMore = uploadedCount < MAX_CAPTURE_PHOTOS;
 
   return (
@@ -461,7 +473,9 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             }`}
           >
             {uploadedCount}/{MAX_CAPTURE_PHOTOS} photos
-            {uploadedCount > 0 ? ` · ${validUploadedCount} calibrated` : ''}
+            {uploadedCount > 0
+              ? ` · ${acceptedUploadedCount} accepted${validUploadedCount > 0 ? `, ${validUploadedCount} calibrated` : ''}`
+              : ''}
           </span>
         </div>
 
@@ -668,13 +682,20 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                   : VIEW_FALLBACK_LABELS[slotId].product);
               const replaceAriaLabel = `Replace ${targetKind} ${label} photo`;
 
+              const stageAAccepted = isStageAPhotoAccepted(viewData);
+              const isStageBCalError =
+                stageAAccepted &&
+                !viewData.valid &&
+                viewData.rejectedReason !== 'missing-reference' &&
+                viewData.rejectedReason !== 'cropped';
+
               return (
                 <div
                   key={slotId}
                   className={`rounded-lg border p-2 text-center transition-colors flex flex-col justify-between min-h-[112px] ${
                     viewData.valid
                       ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/45'
-                      : viewData.rejectedReason === 'missing-reference'
+                      : stageAAccepted
                         ? 'border-[var(--amber-border)] bg-[var(--amber-bg)]/55'
                         : 'border-[var(--rose-border)] bg-[var(--rose-bg)]/70'
                   }`}
@@ -699,15 +720,38 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       {label}
                     </span>
                     {viewData.valid ? (
-                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0">
+                      <span
+                        title="Photo Accepted · Measurement Ready"
+                        className="inline-flex items-center gap-0.5 text-[9px] text-[var(--brand-text)] shrink-0"
+                      >
                         <CheckCircle2 className="w-2.5 h-2.5" /> Passed
                       </span>
-                    ) : viewData.rejectedReason === 'missing-reference' ? (
-                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0">
+                    ) : stageAAccepted && viewData.rejectedReason === 'missing-reference' ? (
+                      <span
+                        title="Photo Accepted · Scale Reference Missing"
+                        className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0"
+                      >
                         <Ruler className="w-2.5 h-2.5" /> Photo Clear
                       </span>
+                    ) : isStageBCalError ? (
+                      <span
+                        title="Photo Accepted · Calibration Issue"
+                        className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0"
+                      >
+                        <AlertTriangle className="w-2.5 h-2.5" /> Cal. Failed
+                      </span>
+                    ) : stageAAccepted ? (
+                      <span
+                        title="Photo Accepted · Partial Measurement Data"
+                        className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0"
+                      >
+                        <CheckCircle2 className="w-2.5 h-2.5" /> Photo Accepted
+                      </span>
                     ) : (
-                      <span className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0">
+                      <span
+                        title="Photo Not Accepted"
+                        className="inline-flex items-center gap-0.5 text-[9px] text-[var(--rose-text)] shrink-0"
+                      >
                         <AlertTriangle className="w-2.5 h-2.5" /> Failed
                       </span>
                     )}
@@ -816,14 +860,22 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         </div>
       )}
 
-      {/* Inline View Error / Reconstruction Status */}
-      {(slotError || hardRejectedSlot?.errorMessage) && (
+      {/* Inline View Error (only Stage A unreadable/wrong-type errors or calibration errors) */}
+      {(slotError ||
+        stageARejectedSlot?.errorMessage ||
+        (stageBAttentionSlot && stageBAttentionSlot.rejectedReason !== 'cropped'
+          ? stageBAttentionSlot.errorMessage
+          : null)) && (
         <div
           role="alert"
           className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)] flex items-start gap-1.5"
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>{slotError ?? hardRejectedSlot?.errorMessage}</span>
+          <span>
+            {slotError ??
+              stageARejectedSlot?.errorMessage ??
+              stageBAttentionSlot?.errorMessage}
+          </span>
         </div>
       )}
 
@@ -832,22 +884,26 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1 ${
             reconstruction.status === 'verified'
               ? 'border-[var(--border-sage)] bg-[var(--bg-sage)]/55 text-[var(--text-primary)]'
-              : reconstruction.status === 'estimated' || isCalibrationMissingOnly
+              : allPhotosStageAAccepted
                 ? 'border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-text)]'
                 : 'border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-text)]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="font-semibold">
-              {reconstruction.status === 'verified'
-                ? 'Verified'
-                : reconstruction.status === 'estimated'
-                  ? 'Estimated'
-                  : 'Needs More Information'}
-              {!isCalibrationMissingOnly &&
-                hardRejectedSlot &&
-                ' · Photo attention needed'}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-semibold">
+                Photo status: {allPhotosStageAAccepted ? 'Photo Accepted' : 'Action Needed'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold">
+                Measurement status:{' '}
+                {reconstruction.status === 'verified'
+                  ? 'Verified'
+                  : reconstruction.status === 'estimated'
+                    ? 'Estimated'
+                    : 'Needs More Information'}
+              </span>
+            </div>
             {reconstruction.dimensionsCm ? (
               <span className="font-mono font-semibold">
                 {reconstruction.dimensionsCm.length} × {reconstruction.dimensionsCm.width} ×{' '}
@@ -862,7 +918,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           </div>
           {primarySummaryView?.viewIdentificationSummary && (
             <p className="text-[10px] font-medium opacity-95">
-              {primarySummaryView.viewIdentificationSummary}
+              Analysis Completed · {primarySummaryView.viewIdentificationSummary}
             </p>
           )}
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>

@@ -13,6 +13,7 @@ import {
   hasValidImageMagicBytes,
   inferDetectedViewAngle,
   inferProductSuggestions,
+  isStageAPhotoAccepted,
   mapPointHomography,
   materializeUploadFile,
   measureCalibratedDualView,
@@ -1727,5 +1728,116 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       materialHint: 'heavy-duty',
       confidence: 'high',
     });
+  });
+
+  it('forgives objects near borders, small margins, tabletop shadows, and complex backgrounds while catching severe cropping in Stage B and preserving Stage A acceptance', () => {
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 1. Object close to top/left edge (4px margin, zero heavy border cut-off) + CR80 card -> NOT cropped
+    const nearEdgeScene = mkRgba(360, 260, (x, y) => {
+      if (x >= 4 && x <= 144 && y >= 4 && y <= 144) return [28, 105, 195];
+      if (x >= 210 && x <= 320 && y >= 150 && y <= 220) return [244, 242, 238];
+      return [52, 56, 62];
+    });
+    const nearEdgeCues = analyzeRgbaVisualCues(nearEdgeScene, 360, 260);
+    expect(nearEdgeCues.imageQualityOk).toBe(true);
+    expect(nearEdgeCues.edgeClipped).toBe(false);
+
+    // 2. Cardboard box resting near bottom table edge (25% minor rim contact + bottom table gradient) -> NOT cropped
+    const bottomMinorScene = mkRgba(400, 300, (x, y) => {
+      if (y >= 245) return [88, 72, 58]; // table surface strip at bottom
+      if (x >= 80 && x <= 290 && y >= 40 && y <= 245) return [186, 138, 86];
+      return [215, 218, 222];
+    });
+    const bottomMinorCues = analyzeRgbaVisualCues(bottomMinorScene, 400, 300);
+    expect(bottomMinorCues.imageQualityOk).toBe(true);
+    expect(bottomMinorCues.edgeClipped).toBe(false);
+    expect(classifyBoxImageContent(bottomMinorCues, '').valid).toBe(true);
+
+    // 3. Severely cropped product (>70% along left edge) -> edgeClipped is true, yet Stage A still accepts!
+    const severeCropScene = mkRgba(320, 260, (x, y) =>
+      x <= 115 && y >= 15 && y <= 235 ? [26, 122, 215] : [60, 62, 66]
+    );
+    const severeCropCues = analyzeRgbaVisualCues(severeCropScene, 320, 260);
+    expect(severeCropCues.edgeClipped).toBe(true);
+    expect(severeCropCues.imageQualityOk).toBe(true);
+    expect(classifyProductImageContent(severeCropCues, '').valid).toBe(true);
+
+    // 4. Stage A vs Stage B solver decoupling: accepted Stage A views (cropped / missing-ref) report photoAccepted=true
+    const croppedAcceptedView: CapturedViewAnalysis = {
+      viewId: 'front',
+      valid: false,
+      photoAccepted: true,
+      measurementReliable: false,
+      rejectedReason: 'cropped',
+      errorMessage:
+        'The object is partially outside the frame (cropped at the border). Photo accepted — please upload another angle if possible, or enter dimensions manually.',
+      previewDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      foregroundPx: { width: 120, height: 180 },
+      edgeClipped: true,
+      imageQualityOk: true,
+      calibrationDetected: null,
+      checkerboardDetected: false,
+      structureState: 'unknown',
+      ocrRawText: '',
+      parsedStamp: {
+        length: null,
+        width: null,
+        height: null,
+        unit: null,
+        dimensionBasisHint: null,
+        materialHint: null,
+        reusableHint: false,
+        fragileHint: false,
+        matchedText: null,
+        missingFields: ['length', 'width', 'height', 'unit'],
+        confidence: 'manual-needed',
+        detectedFieldsCount: 0,
+      },
+      viewIdentificationSummary: 'Tall / Side Profile · Electronics',
+      categoryHint: 'electronics',
+    };
+    expect(isStageAPhotoAccepted(croppedAcceptedView)).toBe(true);
+
+    const rec = solveMultiViewReconstruction(
+      { front: croppedAcceptedView },
+      { targetKind: 'product' }
+    );
+    expect(rec.photoAccepted).toBe(true);
+    expect(rec.status).toBe('insufficient-data');
+    expect(rec.dimensionsCm).toBeNull();
+    expect(rec.stageAMessage).toContain('Photo Accepted');
+
+    // Stage A wrong-type rejection fails both photoAccepted and measurement
+    const wrongTypeRejected: CapturedViewAnalysis = {
+      ...croppedAcceptedView,
+      photoAccepted: false,
+      rejectedReason: 'wrong-type-box',
+      errorMessage: 'This appears to be a cardboard shipping box, not a product.',
+    };
+    expect(isStageAPhotoAccepted(wrongTypeRejected)).toBe(false);
+    const rejRec = solveMultiViewReconstruction(
+      { front: wrongTypeRejected },
+      { targetKind: 'product' }
+    );
+    expect(rejRec.photoAccepted).toBe(false);
+    expect(rejRec.status).toBe('insufficient-data');
   });
 });

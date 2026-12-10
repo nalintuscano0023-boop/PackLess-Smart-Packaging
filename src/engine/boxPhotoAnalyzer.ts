@@ -1165,6 +1165,7 @@ function detectRectangularMarkerCandidate(
     edgeHits: number;
     edgeTotal: number;
     gradSum: number;
+    lumSum: number;
   }> = [];
 
   const qx = new Int32Array(cols * rows);
@@ -1189,11 +1190,13 @@ function detectRectangularMarkerCandidate(
       let edgeHits = 0;
       let edgeTotal = 0;
       let gradSum = 0;
+      let lumSum = 0;
 
       while (head < tail) {
         const cx = qx[head];
         const cy = qy[head];
         head++;
+        lumSum += lumGrid[cy * cols + cx];
         const px = cx * stepX;
         const py = cy * stepY;
         pts.push([px, py]);
@@ -1238,7 +1241,7 @@ function detectRectangularMarkerCandidate(
       }
 
       if (pts.length >= 18) {
-        candidates.push({ pts, minX, maxX, minY, maxY, edgeHits, edgeTotal, gradSum });
+        candidates.push({ pts, minX, maxX, minY, maxY, edgeHits, edgeTotal, gradSum, lumSum });
       }
     }
   }
@@ -1324,8 +1327,17 @@ function detectRectangularMarkerCandidate(
       c.minY <= stepY * 2 ||
       c.maxY >= h - 1 - stepY * 2;
 
+    const meanCandLum = n > 0 ? c.lumSum / n : 0;
+
     if (frameFrac < 0.005 || longPx < 22 || shortPx < 14) {
-      if (!bestDiagnostic && frameFrac >= 0.0015) {
+      if (
+        !bestDiagnostic &&
+        !markerClipped &&
+        frameFrac >= 0.002 &&
+        meanCandLum >= 120 &&
+        solidity >= 0.78 &&
+        ratio <= 2.4
+      ) {
         bestDiagnostic = {
           reasonCode: 'too-small',
           message: 'Candidate reference marker is too small in the photo. Move the camera closer to the item and card.',
@@ -1336,7 +1348,7 @@ function detectRectangularMarkerCandidate(
     if (frameFrac > 0.42 || ratio > 3.5) continue;
 
     if (solidity < 0.78) {
-      if (solidity >= 0.45 && edgeRatio >= 0.25) {
+      if (!markerClipped && meanCandLum >= 110 && solidity >= 0.45 && edgeRatio >= 0.25) {
         bestDiagnostic = {
           reasonCode: 'partially-occluded',
           message: 'Reference marker appears partially covered or overlapping another object. Keep all 4 edges clear and unblocked.',
@@ -1351,8 +1363,17 @@ function detectRectangularMarkerCandidate(
       .sort((a, b) => a.diff - b.diff)[0];
 
     if (!matchedPreset || matchedPreset.diff > 0.2) {
-      // Only flag elongated rectangle as perspective-tilted marker if another object candidate exists
-      if (candidates.length >= 2 && ratio >= 1.78 && ratio <= 3.1 && !bestDiagnostic) {
+      // Only flag an interior, card-bright bounded rectangle as a perspective-tilted marker
+      // (never dark interior box cavities, shadows, or outer wall/table backdrop regions)
+      if (
+        !markerClipped &&
+        frameFrac <= 0.18 &&
+        meanCandLum >= 110 &&
+        candidates.length >= 2 &&
+        ratio >= 1.78 &&
+        ratio <= 3.1 &&
+        !bestDiagnostic
+      ) {
         bestDiagnostic = {
           reasonCode: 'perspective-tilt',
           message: 'Reference rectangle appears heavily elongated by perspective tilt. Hold camera flat above the measurement plane.',
@@ -1523,17 +1544,17 @@ export function measureImageSharpness(
   if (lumSpan >= 28 && (maxGrad < 5 || edgeCount === 0)) {
     isSevereBlur = true;
     blurReason =
-      'Image is genuinely blurry or out of focus—no crisp object edges could be resolved. Hold steady or tap to focus and retake.';
+      "Image is too blurry to identify the object's edges cleanly. Please try a clearer photo.";
   } else if (
     lumSpan >= 24 &&
     edgeCount >= 10 &&
-    strongEdgeAcuity < 0.22 &&
-    edgeAcuity < 0.25 &&
-    (maxAbsLap < 11 || (normMaxLap < 0.085 && sharpEdgeRatio < 0.11 && edgeLapVariance < 42))
+    strongEdgeAcuity < 0.19 &&
+    edgeAcuity < 0.22 &&
+    (maxAbsLap < 10 || (normMaxLap < 0.08 && sharpEdgeRatio < 0.1 && edgeLapVariance < 38))
   ) {
     isSevereBlur = true;
     blurReason =
-      'Image is genuinely blurry or out of focus—subject edges appear smeared. Retake sharply focused on the item.';
+      "Image is too blurry to identify the object's edges cleanly. Please try a clearer photo.";
   }
 
   return {
@@ -1649,19 +1670,19 @@ export function analyzeRgbaVisualCues(
   const nativeBlurConfirmed = Boolean(
     scaleFactor < 0.75 &&
       nativeSharpness &&
-      canvasSharpness.strongEdgeAcuity < 0.34 &&
+      canvasSharpness.strongEdgeAcuity < 0.3 &&
       nativeSharpness.lumSpan >= 24 &&
       nativeSharpness.edgeCount >= 12 &&
-      nativeSharpness.strongEdgeAcuity < 0.21 &&
-      nativeSharpness.maxAbsLap < 10 &&
-      nativeSharpness.sharpEdgeRatio < 0.11
+      nativeSharpness.strongEdgeAcuity < 0.18 &&
+      nativeSharpness.maxAbsLap < 9.5 &&
+      nativeSharpness.sharpEdgeRatio < 0.1
   );
   const effectiveSharpness: ImageSharpnessMetrics = nativeBlurConfirmed
     ? {
         ...canvasSharpness,
         isSevereBlur: true,
         blurReason:
-          'Image is genuinely blurry or out of focus at full resolution—retake sharply focused on the object.',
+          "Image is too blurry to identify the object's edges cleanly. Please try a clearer photo.",
       }
     : canvasSharpness;
 
@@ -1738,8 +1759,25 @@ export function analyzeRgbaVisualCues(
     const lum = (c.r + c.g + c.b) / 3;
     return maxC - minC <= 24 && !isWarmKraftPixel(c.r, c.g, c.b) && lum >= 75;
   };
-  const hasNeutralTop = isNeutralBackdrop(topMode);
-  const hasNeutralBottom = isNeutralBackdrop(bottomMode);
+  const cornersMatchMode = (rowY: number, mode: { r: number; g: number; b: number }) => {
+    const lx = Math.min(w - 1, 2);
+    const rx = Math.max(0, w - 3);
+    const ry = Math.min(h - 1, Math.max(0, rowY));
+    const lIdx = (ry * w + lx) * 4;
+    const rIdx = (ry * w + rx) * 4;
+    const ld =
+      Math.abs(data[lIdx] - mode.r) +
+      Math.abs(data[lIdx + 1] - mode.g) +
+      Math.abs(data[lIdx + 2] - mode.b);
+    const rd =
+      Math.abs(data[rIdx] - mode.r) +
+      Math.abs(data[rIdx + 1] - mode.g) +
+      Math.abs(data[rIdx + 2] - mode.b);
+    return ld <= 48 && rd <= 48;
+  };
+  // Recognize either neutral backdrops OR full-width horizontal surfaces/tables spanning both corners
+  const hasNeutralTop = isNeutralBackdrop(topMode) || cornersMatchMode(1, topMode);
+  const hasNeutralBottom = isNeutralBackdrop(bottomMode) || cornersMatchMode(h - 2, bottomMode);
 
   // Step 1: Detect calibration markers BEFORE subject segmentation
   const checkerRes = detectCheckerboardMarker(data, w, h);
@@ -1802,12 +1840,9 @@ export function analyzeRgbaVisualCues(
       rectRes.diagnostic ??
       (expectedRefSpec?.type === 'checkerboard'
         ? checkerRes.diagnostic
-        : rulerRes.diagnostic?.reasonCode === 'partially-occluded' ||
-            rulerRes.diagnostic?.reasonCode === 'clipped-edge'
-          ? rulerRes.diagnostic
-          : !expectedRefSpec || checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
-            ? checkerRes.diagnostic
-            : null);
+        : !expectedRefSpec || checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
+          ? checkerRes.diagnostic
+          : null);
   }
 
   // Step 2: Segment subject pixels excluding detected calibration marker bounds
@@ -1902,28 +1937,40 @@ export function analyzeRgbaVisualCues(
           if (y > subjMaxY) subjMaxY = y;
         }
 
-        // Check outer rim foreground against local neutral backdrop to avoid
-        // false crop flags from minor framing imperfections, table edges, or shadows
+        // Check strictly along outermost frame rim (<= 1px) and confirm the subject itself
+        // extends inward so objects merely near an edge, table surfaces, shadows, or complex
+        // backgrounds never trigger false crop rejections.
         const rimChroma = Math.max(r, g, b) - Math.min(r, g, b);
-        const isRimFg =
+        const isRimContrast =
           rimChroma > 28
-            ? effectiveBackdropDiff > 96
-            : effectiveBackdropDiff > 114;
-        if (x <= stepX) {
+            ? effectiveBackdropDiff > 108
+            : effectiveBackdropDiff > 122;
+        const inset = 6;
+        const checkInward = (ix: number, iy: number): boolean => {
+          const cx = Math.min(w - 1, Math.max(0, ix));
+          const cy = Math.min(h - 1, Math.max(0, iy));
+          const cIdx = (cy * w + cx) * 4;
+          const d =
+            Math.abs(data[cIdx] - bgR) +
+            Math.abs(data[cIdx + 1] - bgG) +
+            Math.abs(data[cIdx + 2] - bgB);
+          return d > 54;
+        };
+        if (x <= 1) {
           rimLeftTotal++;
-          if (isRimFg) rimLeftFg++;
+          if (isRimContrast && checkInward(x + inset, y)) rimLeftFg++;
         }
-        if (x >= w - 1 - stepX) {
+        if (x >= w - 2) {
           rimRightTotal++;
-          if (isRimFg) rimRightFg++;
+          if (isRimContrast && checkInward(x - inset, y)) rimRightFg++;
         }
-        if (y <= stepY) {
+        if (y <= 1) {
           rimTopTotal++;
-          if (isRimFg) rimTopFg++;
+          if (isRimContrast && checkInward(x, y + inset)) rimTopFg++;
         }
-        if (y >= h - 1 - stepY) {
+        if (y >= h - 2) {
           rimBottomTotal++;
-          if (isRimFg) rimBottomFg++;
+          if (isRimContrast && checkInward(x, y - inset)) rimBottomFg++;
         }
 
         if (bgDiff > 54 || (inInterior && kraft)) {
@@ -1942,15 +1989,15 @@ export function analyzeRgbaVisualCues(
         }
       }
     }
-    const leftClip = rimLeftTotal > 0 && rimLeftFg >= Math.max(6, Math.ceil(rimLeftTotal * 0.24));
-    const rightClip = rimRightTotal > 0 && rimRightFg >= Math.max(6, Math.ceil(rimRightTotal * 0.24));
-    const topClip = rimTopTotal > 0 && rimTopFg >= Math.max(6, Math.ceil(rimTopTotal * 0.24));
-    const bottomClip = rimBottomTotal > 0 && rimBottomFg >= Math.max(6, Math.ceil(rimBottomTotal * 0.24));
+    const leftClip = rimLeftTotal > 0 && rimLeftFg >= Math.max(10, Math.ceil(rimLeftTotal * 0.42));
+    const rightClip = rimRightTotal > 0 && rimRightFg >= Math.max(10, Math.ceil(rimRightTotal * 0.42));
+    const topClip = rimTopTotal > 0 && rimTopFg >= Math.max(10, Math.ceil(rimTopTotal * 0.42));
+    const bottomClip = rimBottomTotal > 0 && rimBottomFg >= Math.max(10, Math.ceil(rimBottomTotal * 0.42));
     const multiRimSides =
-      (rimLeftTotal > 0 && rimLeftFg >= Math.max(5, Math.ceil(rimLeftTotal * 0.14)) ? 1 : 0) +
-      (rimRightTotal > 0 && rimRightFg >= Math.max(5, Math.ceil(rimRightTotal * 0.14)) ? 1 : 0) +
-      (rimTopTotal > 0 && rimTopFg >= Math.max(5, Math.ceil(rimTopTotal * 0.14)) ? 1 : 0) +
-      (rimBottomTotal > 0 && rimBottomFg >= Math.max(5, Math.ceil(rimBottomTotal * 0.14)) ? 1 : 0);
+      (rimLeftTotal > 0 && rimLeftFg >= Math.max(8, Math.ceil(rimLeftTotal * 0.32)) ? 1 : 0) +
+      (rimRightTotal > 0 && rimRightFg >= Math.max(8, Math.ceil(rimRightTotal * 0.32)) ? 1 : 0) +
+      (rimTopTotal > 0 && rimTopFg >= Math.max(8, Math.ceil(rimTopTotal * 0.32)) ? 1 : 0) +
+      (rimBottomTotal > 0 && rimBottomFg >= Math.max(8, Math.ceil(rimBottomTotal * 0.32)) ? 1 : 0);
     const edgeClippedOnRim = leftClip || rightClip || topClip || bottomClip || multiRimSides >= 2;
 
     return {
@@ -2035,35 +2082,35 @@ export function analyzeRgbaVisualCues(
   const nonKraftColorRatio = fgPixels > 0 ? fgNonKraftPixels / fgPixels : 0;
 
   let qualityIssue: string | null = null;
-  if (origW < 120 || origH < 120 || w < 64 || h < 64) {
-    qualityIssue = `Image resolution is too low (${origW}×${origH} px) to inspect object details clearly. Upload a photo at least 120×120 px.`;
+  if (origW < 100 || origH < 100 || w < 64 || h < 64) {
+    qualityIssue = `Image resolution is too low (${origW}×${origH} px) to inspect object details clearly. Upload a photo at least 100×100 px.`;
   } else if (
-    meanLum < 16 ||
-    (meanLum < 24 && lumSpan < 22 && effectiveSharpness.maxGrad < 10)
+    meanLum < 12 ||
+    (meanLum < 22 && lumSpan < 16 && effectiveSharpness.maxGrad < 8)
   ) {
-    qualityIssue = 'Lighting is insufficient—photo is too dark to resolve item edges cleanly. Retake in brighter lighting.';
-  } else if (meanLum > 248 && edgeRatio < 0.003 && effectiveSharpness.maxGrad < 10) {
+    qualityIssue = 'Lighting is insufficient—photo is too dark to resolve item edges cleanly. Try brighter lighting.';
+  } else if (meanLum > 250 && edgeRatio < 0.002 && effectiveSharpness.maxGrad < 8) {
     qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 12 && effectiveSharpness.maxGrad < 7) {
+  } else if (lumSpan < 10 && effectiveSharpness.maxGrad < 6) {
     qualityIssue =
-      'Subject contrast is too low—the item blends into the background. Use a plain contrasting surface.';
+      'Subject contrast is too low—no distinct foreground vs background variation was found.';
   } else if (effectiveSharpness.isSevereBlur) {
     qualityIssue =
       effectiveSharpness.blurReason ??
-      'Image is genuinely blurry or out of focus—retake sharply focused on the object.';
+      "Image is too blurry to identify the object's edges cleanly. Please try a clearer photo.";
   } else if (
-    edgeRatio < 0.0009 &&
-    fgPixels < totalSamples * 0.008 &&
-    effectiveSharpness.edgeCount < 6
+    edgeRatio < 0.0007 &&
+    fgPixels < totalSamples * 0.006 &&
+    effectiveSharpness.edgeCount < 5
   ) {
     qualityIssue =
-      'No distinct object edges could be detected—upload a sharper photo with clear contrast against the background.';
+      'No distinct object edges could be detected—upload a clearer photo showing the item.';
   }
   const imageQualityOk = qualityIssue === null;
 
-  const cardboardToneDetected = cardboardRatio >= 0.14 || cardboardFgRatio >= 0.28;
+  const cardboardToneDetected = cardboardRatio >= 0.12 || cardboardFgRatio >= 0.24;
   const hasForegroundBounds = imageQualityOk && subjMaxX > subjMinX + 4 && subjMaxY > subjMinY + 4;
-  const boxShapeDetected = (edgeRatio >= 0.006 || fgPixels > totalSamples * 0.08) && hasForegroundBounds;
+  const boxShapeDetected = (edgeRatio >= 0.005 || fgPixels > totalSamples * 0.07) && hasForegroundBounds;
   const foregroundOccupancy = hasForegroundBounds
     ? ((subjMaxX - subjMinX) * (subjMaxY - subjMinY)) / Math.max(1, w * h)
     : 0;
@@ -2074,7 +2121,7 @@ export function analyzeRgbaVisualCues(
     const bw = subjMaxX - subjMinX;
     const bh = subjMaxY - subjMinY;
     const ratio = Number((bw / Math.max(1, bh)).toFixed(2));
-    if (bw > w * 0.08 && bh > h * 0.08 && ratio >= 0.15 && ratio <= 6) {
+    if (bw > w * 0.07 && bh > h * 0.07 && ratio >= 0.12 && ratio <= 8) {
       shapeAspectRatio = ratio;
       if (ratio > 1.4) {
         aspectHint = `Wide horizontal silhouette (${ratio}:1 on image plane)`;
@@ -2198,7 +2245,7 @@ export function classifyProductImageContent(
     };
   }
 
-  if (cues.cardboardFgRatio >= 0.36 && cues.nonKraftColorRatio < 0.12 && !hasProductKeyword) {
+  if (cues.cardboardFgRatio >= 0.40 && cues.nonKraftColorRatio < 0.08 && !hasProductKeyword) {
     return {
       valid: false,
       reason: 'uncertain',
@@ -3849,6 +3896,28 @@ export function inferDetectedViewAngle(
         : { role: 'front', label: 'Primary / Front View' };
 }
 
+const STAGE_A_REJECT_REASONS = new Set<NonNullable<CapturedViewAnalysis['rejectedReason']>>([
+  'wrong-type-box',
+  'wrong-type-product',
+  'unrelated',
+  'unclear',
+  'uncertain',
+]);
+
+/**
+ * Stage A — Photo Acceptance check: true when the uploaded image was decoded, legible,
+ * and matches the expected category (Product vs Box), independent of whether Stage B calibration
+ * or full 3D bounds could be established.
+ */
+export function isStageAPhotoAccepted(
+  view: Pick<CapturedViewAnalysis, 'valid' | 'photoAccepted' | 'rejectedReason' | 'imageQualityOk'>
+): boolean {
+  if (typeof view.photoAccepted === 'boolean') return view.photoAccepted;
+  if (view.valid) return true;
+  if (view.rejectedReason && STAGE_A_REJECT_REASONS.has(view.rejectedReason)) return false;
+  return view.imageQualityOk !== false;
+}
+
 /**
  * Validates and extracts calibrated geometric cues for a photo upload in either
  * Product or Cardboard Box flexible multi-photo workflows (1 to 4 photos).
@@ -3954,30 +4023,13 @@ export async function analyzeCaptureView(
     return finalizeView({
       viewId,
       valid: false,
+      photoAccepted: false,
+      measurementReliable: false,
       rejectedReason: catValidation.reason,
       errorMessage: catValidation.message,
       previewDataUrl,
       foregroundPx: null,
       edgeClipped: cues.edgeClipped,
-      imageQualityOk: cues.imageQualityOk,
-      calibrationDetected: null,
-      checkerboardDetected: cues.checkerboardDetected,
-      structureState: cues.structureState,
-      ocrRawText,
-      parsedStamp,
-    });
-  }
-
-  if (cues.edgeClipped) {
-    return finalizeView({
-      viewId,
-      valid: false,
-      rejectedReason: 'cropped',
-      errorMessage:
-        'Object touches the frame border and appears cropped. Retake with clear margin around the full subject.',
-      previewDataUrl,
-      foregroundPx: cues.foregroundPx,
-      edgeClipped: true,
       imageQualityOk: cues.imageQualityOk,
       calibrationDetected: null,
       checkerboardDetected: cues.checkerboardDetected,
@@ -4002,6 +4054,39 @@ export async function analyzeCaptureView(
       ? `${detectedAngle.label}${prodMeta?.categoryLabel ? ` · ${prodMeta.categoryLabel}` : ''}${cues.aspectHint ? ` · ${cues.aspectHint}` : ''}`
       : `${detectedAngle.label} (${cues.structureState === 'open' ? 'open interior visible' : cues.structureState === 'closed' ? 'closed exterior' : 'box structure'})`;
 
+  if (cues.edgeClipped) {
+    return finalizeView({
+      viewId,
+      valid: false,
+      photoAccepted: true,
+      measurementReliable: false,
+      rejectedReason: 'cropped',
+      errorMessage:
+        'The object is partially outside the frame (cropped at the border). Photo accepted — please upload another angle if possible, or enter dimensions manually.',
+      previewDataUrl,
+      foregroundPx: cues.foregroundPx,
+      edgeClipped: true,
+      imageQualityOk: cues.imageQualityOk,
+      calibrationDetected: null,
+      checkerboardDetected: cues.checkerboardDetected,
+      structureState: cues.structureState,
+      ocrRawText,
+      parsedStamp,
+      viewIdentificationSummary,
+      detectedViewRole: detectedAngle.role,
+      detectedViewLabel: detectedAngle.label,
+      measuredPlaneCm: null,
+      ...(prodMeta
+        ? {
+            categoryHint: prodMeta.category,
+            suggestedName: prodMeta.suggestedName,
+            suggestedFragile: prodMeta.suggestedFragile,
+            suggestedKeepUpright: prodMeta.suggestedKeepUpright,
+          }
+        : {}),
+    });
+  }
+
   const markerCheck = evaluateMarkerAgainstRefSpec({
     refSpec,
     markerKind: rawMarkerKind,
@@ -4015,11 +4100,19 @@ export async function analyzeCaptureView(
   });
 
   if (!markerCheck.valid || !markerCheck.calibrated) {
+    const missingRefMsg =
+      markerCheck.rejectedReason === 'missing-reference' &&
+      markerCheck.errorMessage &&
+      !/^Photo accepted/i.test(markerCheck.errorMessage)
+        ? `Photo accepted, but physical scale information is missing. ${markerCheck.errorMessage}`
+        : markerCheck.errorMessage;
     return finalizeView({
       viewId,
       valid: false,
+      photoAccepted: true,
+      measurementReliable: false,
       rejectedReason: markerCheck.rejectedReason,
-      errorMessage: markerCheck.errorMessage,
+      errorMessage: missingRefMsg,
       previewDataUrl,
       foregroundPx: cues.foregroundPx,
       edgeClipped: false,
@@ -4064,9 +4157,11 @@ export async function analyzeCaptureView(
     return finalizeView({
       viewId,
       valid: false,
+      photoAccepted: true,
+      measurementReliable: false,
       rejectedReason: 'closed-interior',
       errorMessage:
-        'Top/Interior box view appears closed. Open the box flaps to show the interior for internal dimension measurement.',
+        'Top/Interior box view appears closed. Open the box flaps to show the interior for internal dimension measurement, or enter dimensions manually.',
       previewDataUrl,
       foregroundPx: cues.foregroundPx,
       edgeClipped: false,
@@ -4086,6 +4181,8 @@ export async function analyzeCaptureView(
   return finalizeView({
     viewId,
     valid: true,
+    photoAccepted: true,
+    measurementReliable: true,
     rejectedReason: null,
     errorMessage: null,
     previewDataUrl,
@@ -4157,6 +4254,8 @@ export function recalibrateCaptureView(
     return {
       ...view,
       valid: false,
+      photoAccepted: isStageAPhotoAccepted(view),
+      measurementReliable: false,
       rejectedReason: markerCheck.rejectedReason,
       errorMessage: markerCheck.errorMessage,
       calibrationDetected: null,
@@ -4179,6 +4278,8 @@ export function recalibrateCaptureView(
   return {
     ...view,
     valid: true,
+    photoAccepted: true,
+    measurementReliable: true,
     rejectedReason: null,
     errorMessage: null,
     calibrationDetected: nextCal,
@@ -4362,6 +4463,8 @@ export function solveMultiViewReconstruction(
   const presentViews = orderedIds
     .map((id) => views[id])
     .filter((v): v is CapturedViewAnalysis => Boolean(v));
+  const stageARejectedViews = presentViews.filter((v) => !isStageAPhotoAccepted(v));
+  const stageAccepted = presentViews.length > 0 && stageARejectedViews.length === 0;
   const validViews = presentViews.filter(
     (v) => Boolean(v.valid && v.foregroundPx && v.calibrationDetected)
   );
@@ -4369,14 +4472,38 @@ export function solveMultiViewReconstruction(
     (v) => !v.valid && v.rejectedReason !== 'missing-reference'
   );
   const missingRefViews = presentViews.filter(
-    (v) => !v.valid && v.rejectedReason === 'missing-reference'
+    (v) => isStageAPhotoAccepted(v) && !v.valid && v.rejectedReason === 'missing-reference'
   );
+
+  if (stageARejectedViews.length > 0) {
+    const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
+    const firstErr = stageARejectedViews[0]?.errorMessage ?? 'An uploaded photo could not be analyzed.';
+    return {
+      status: 'insufficient-data',
+      photoAccepted: false,
+      stageAMessage: `${stageARejectedViews.length} uploaded photo${stageARejectedViews.length === 1 ? '' : 's'} need replacement or adjustment`,
+      dimensionsCm: null,
+      partialDimensionsCm: null,
+      isInternalBox: isBox,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
+      missingViews: stageARejectedViews.map((v) => v.viewId),
+      summaryMessage: `${stageARejectedViews.length} uploaded photo${stageARejectedViews.length === 1 ? '' : 's'} need attention.`,
+      cautionMessage: firstErr,
+      lineage,
+    };
+  }
 
   if (hardInvalidViews.length > 0) {
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
-    const firstErr = hardInvalidViews[0]?.errorMessage ?? 'An uploaded photo failed validation.';
+    const firstErr =
+      hardInvalidViews[0]?.errorMessage ??
+      'Photo accepted, but additional measurement angles or reference scale are needed.';
     return {
       status: 'insufficient-data',
+      photoAccepted: true,
+      stageAMessage: 'Photo Accepted · Analysis Completed',
       dimensionsCm: null,
       partialDimensionsCm: null,
       isInternalBox: isBox,
@@ -4384,7 +4511,7 @@ export function solveMultiViewReconstruction(
       crossViewDiscrepancyPct: null,
       cameraCalibrated: false,
       missingViews: hardInvalidViews.map((v) => v.viewId),
-      summaryMessage: `${hardInvalidViews.length} uploaded photo${hardInvalidViews.length === 1 ? '' : 's'} need attention.`,
+      summaryMessage: 'Needs More Information · Measurement incomplete',
       cautionMessage: firstErr,
       lineage,
     };
@@ -4397,6 +4524,8 @@ export function solveMultiViewReconstruction(
         options.refSpec?.label ?? 'Credit/Debit/ID Card, A4 Sheet, Physical Ruler, or Checkerboard';
       return {
         status: 'insufficient-data',
+        photoAccepted: stageAccepted,
+        stageAMessage: 'Photo Accepted · Analysis Completed',
         dimensionsCm: null,
         partialDimensionsCm: null,
         isInternalBox: isBox,
@@ -4405,12 +4534,13 @@ export function solveMultiViewReconstruction(
         cameraCalibrated: false,
         missingViews: missingRefViews.map((v) => v.viewId),
         summaryMessage: 'Needs More Information · Add a known-size reference or enter dimensions',
-        cautionMessage: `Your photo is clear and object classification is preserved. Add a known-size reference (${refLabel}) beside the item to calculate accurate dimensions, or enter dimensions manually below.`,
+        cautionMessage: `Photo accepted and object identified, but physical scale information (${refLabel}) is missing. Upload another useful view with the reference beside the item or enter dimensions manually below.`,
         lineage,
       };
     }
     return {
       status: 'insufficient-data',
+      photoAccepted: false,
       dimensionsCm: null,
       partialDimensionsCm: null,
       isInternalBox: isBox,
@@ -4467,6 +4597,8 @@ export function solveMultiViewReconstruction(
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
+      photoAccepted: true,
+      stageAMessage: 'Photo Accepted · Analysis Completed',
       dimensionsCm: null,
       partialDimensionsCm: { axis1Cm: major, axis2Cm: minor, axis3Cm: null, note },
       isInternalBox: isBox,
@@ -4566,6 +4698,8 @@ export function solveMultiViewReconstruction(
 
     return {
       status,
+      photoAccepted: true,
+      stageAMessage: 'Photo Accepted · Analysis Completed',
       dimensionsCm: dimsOut,
       partialDimensionsCm: null,
       isInternalBox: isBox,
@@ -4588,6 +4722,8 @@ export function solveMultiViewReconstruction(
       const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
       return {
         status: 'insufficient-data',
+        photoAccepted: true,
+        stageAMessage: 'Photo Accepted · Analysis Completed',
         dimensionsCm: null,
         partialDimensionsCm: null,
         isInternalBox: isBox,
@@ -4630,6 +4766,8 @@ export function solveMultiViewReconstruction(
       const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
       return {
         status: 'insufficient-data',
+        photoAccepted: true,
+        stageAMessage: 'Photo Accepted · Analysis Completed',
         dimensionsCm: null,
         partialDimensionsCm: null,
         isInternalBox: isBox,
@@ -4722,6 +4860,8 @@ export function solveMultiViewReconstruction(
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     return {
       status: 'insufficient-data',
+      photoAccepted: true,
+      stageAMessage: 'Photo Accepted · Analysis Completed',
       dimensionsCm: null,
       partialDimensionsCm: null,
       isInternalBox: isBox,

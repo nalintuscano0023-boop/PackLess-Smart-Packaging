@@ -23,6 +23,7 @@ import {
 import { MATERIAL_PRESETS, parseStrictPositiveNumber, toMm } from '../engine/units';
 import {
   DEFAULT_CALIBRATION_REFERENCES,
+  isStageAPhotoAccepted,
   parsePrintedBoxText,
   reprocessMeasurementViews,
 } from '../engine/boxPhotoAnalyzer';
@@ -191,9 +192,15 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const effectiveTargetBoxId = initialBox?.id ?? activeTargetBoxId ?? null;
 
+  const hasStageARejectedBoxView = Object.values(boxViews).some(
+    (v) => v && !isStageAPhotoAccepted(v)
+  );
   const hasRejectedBoxView = Object.values(boxViews).some(
     (v) => v && !v.valid && v.rejectedReason !== 'missing-reference'
   );
+  const hasStageBUnreliableBoxView =
+    !hasStageARejectedBoxView &&
+    Object.values(boxViews).some((v) => v && !v.valid);
   const onlyMissingBoxRef =
     Object.values(boxViews).some((v) => v && v.rejectedReason === 'missing-reference') &&
     !hasRejectedBoxView &&
@@ -329,14 +336,17 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       return;
     }
 
+    const hasStageARejected = viewList.some((v) => !isStageAPhotoAccepted(v));
     const hasHardRejected = viewList.some(
       (v) => !v.valid && v.rejectedReason !== 'missing-reference'
     );
+    const hasStageBIncomplete =
+      !hasStageARejected && !reconstruction?.dimensionsCm && !reconstruction?.partialDimensionsCm;
     const hasMissingRefOnly =
       !hasHardRejected &&
       viewList.some((v) => v.rejectedReason === 'missing-reference') &&
       (reconstruction?.crossViewDiscrepancyPct ?? null) === null;
-    onPhotoPresentChange?.(true);
+    onPhotoPresentChange?.(!hasStageARejected);
 
     if (reconstruction?.dimensionsCm && !hasHardRejected) {
       const dims = reconstruction.dimensionsCm;
@@ -390,36 +400,36 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         inputMode: 'photo',
         reconstruction,
       });
-    } else if (hasMissingRefOnly) {
+    } else if (hasMissingRefOnly || hasStageBIncomplete) {
       const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
-      if (hadAutoDims) {
+      if (hadAutoDims || hasHardRejected) {
         setLength('');
         setWidth('');
         setHeight('');
         confirmedBoxResultVersionRef.current = null;
       }
-      onBoxValidationChange?.(true, false);
+      onBoxValidationChange?.(true, hasHardRejected);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
-        valid: !hadAutoDims,
-        rejected: false,
-        pendingConfirm: Boolean(effectiveTargetBoxId && hadAutoDims),
+        valid: !hasHardRejected && !hadAutoDims,
+        rejected: hasHardRejected,
+        pendingConfirm: Boolean(effectiveTargetBoxId && (hadAutoDims || hasHardRejected)),
         isDemo: hasDemo,
         inputMode: 'photo',
         reconstruction,
       });
     } else {
-      // Clear stale extracted dimensions immediately on invalid or conflicting multi-view replacement
+      // Stage A rejected (unreadable, severe blur, or wrong image type): clear stale dims and reject cleanly
       setLength('');
       setWidth('');
       setHeight('');
-      onBoxValidationChange?.(false, hasHardRejected);
+      onBoxValidationChange?.(false, true);
       emitPipelineState({
         targetBoxId: effectiveTargetBoxId,
         hasActiveViews: true,
         valid: false,
-        rejected: hasHardRejected,
+        rejected: true,
         pendingConfirm: false,
         isDemo: hasDemo,
         inputMode: 'photo',
@@ -736,17 +746,8 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
         return;
       }
-      if (hasRejectedBoxView) {
+      if (hasStageARejectedBoxView) {
         setErrorMsg('Replace or remove the rejected box view photo before saving.');
-        return;
-      }
-      if (
-        boxReconstruction &&
-        boxReconstruction.status === 'insufficient-data' &&
-        !boxReconstruction.partialDimensionsCm &&
-        !onlyMissingBoxRef
-      ) {
-        setErrorMsg(boxReconstruction.cautionMessage);
         return;
       }
     }
@@ -824,7 +825,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       isReusable,
       condition,
       notes: initialBox?.notes,
-      hasPhoto: Boolean(effectivePhotoUrl) && !hasRejectedBoxView,
+      hasPhoto: Boolean(effectivePhotoUrl) && !hasStageARejectedBoxView,
       dimensionsConfirmed: true,
       measurementStatus: boxMeasurementStatus,
       measurementVariancePct:
@@ -834,7 +835,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       ...(!isManualBoxMode && initialBox?.photoAssetPath
         ? { photoAssetPath: initialBox.photoAssetPath }
         : {}),
-      ...(resolvedLineage ? { measurementLineage: resolvedLineage } : {}),
+      ...(resolvedLineage && (dimsMatchReconstruction || !hasStageBUnreliableBoxView)
+        ? { measurementLineage: resolvedLineage }
+        : {}),
     };
 
     const nextCaptureSet: PersistedBoxCaptureSet | null = hasActivePhotos
@@ -912,6 +915,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     boxReconstruction !== null &&
     boxReconstruction.status === 'insufficient-data' &&
     !boxReconstruction.partialDimensionsCm &&
+    !hasStageBUnreliableBoxView &&
     !onlyMissingBoxRef;
   const dimsMatchCurrentPhoto = Boolean(
     !isManualBoxMode &&
@@ -932,7 +936,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       ? 'Source: Photo + Manual'
       : 'Source: Manual (User-entered)';
   const submitBlocked =
-    (!isManualBoxMode && (isBoxAnalyzing || hasRejectedBoxView || isBrokenMultiView)) ||
+    (!isManualBoxMode && (isBoxAnalyzing || hasStageARejectedBoxView || isBrokenMultiView)) ||
     missingLength ||
     missingWidth ||
     missingHeight;
