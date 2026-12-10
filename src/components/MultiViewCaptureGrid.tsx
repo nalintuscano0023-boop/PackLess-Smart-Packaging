@@ -211,7 +211,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         return;
       }
       onUpdateView(viewId, result);
-      if (!result.valid && result.rejectedReason !== 'missing-reference' && result.errorMessage) {
+      if (!isStageAPhotoAccepted(result) && result.errorMessage) {
         setSlotError(`${viewId.toUpperCase()}: ${result.errorMessage}`);
       }
     } catch (err) {
@@ -299,11 +299,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             continue;
           }
           onUpdateView(slotId, result);
-          if (
-            !result.valid &&
-            result.rejectedReason !== 'missing-reference' &&
-            result.errorMessage
-          ) {
+          if (!isStageAPhotoAccepted(result) && result.errorMessage) {
             setSlotError(
               overflowMsg ? `${overflowMsg} ${result.errorMessage}` : result.errorMessage
             );
@@ -408,7 +404,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       }
 
       const firstHardInvalid = entries.find(
-        ([, r]) => !r.valid && r.rejectedReason !== 'missing-reference' && r.errorMessage
+        ([, r]) => !isStageAPhotoAccepted(r) && r.errorMessage
       );
       if (firstHardInvalid) {
         const [invalidViewId, invalidResult] = firstHardInvalid;
@@ -464,7 +460,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
             <Ruler className="w-3.5 h-3.5 text-[var(--brand-text)]" />
-            <span>Calibration Reference</span>
+            <span>Scale Reference (Optional · Auto-sizing)</span>
           </div>
           <span
             className={`text-[11px] font-semibold ${
@@ -490,6 +486,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             value={refSpec.type}
             onChange={(e) => {
               const t = e.target.value as CalibrationReferenceType;
+              setSlotError(null);
               onChangeRefSpec(DEFAULT_CALIBRATION_REFERENCES[t]);
             }}
             className="sm:col-span-7 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
@@ -902,9 +899,30 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-2.5 py-1.5 text-[11px] text-[var(--amber-text)] flex items-start gap-1.5"
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>
-            Photo Accepted · Calibration unavailable: {stageBAttentionSlot.errorMessage} You can still enter Length, Breadth and Height manually below.
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 flex-1">
+            <span>
+              Photo Accepted · Calibration unavailable: {stageBAttentionSlot.errorMessage} You can still enter Length, Breadth and Height manually below.
+            </span>
+            {stageBAttentionSlot.rawMarkerKind &&
+              stageBAttentionSlot.rawMarkerKind !== refSpec.type &&
+              DEFAULT_CALIBRATION_REFERENCES[stageBAttentionSlot.rawMarkerKind] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlotError(null);
+                    onChangeRefSpec(
+                      DEFAULT_CALIBRATION_REFERENCES[stageBAttentionSlot.rawMarkerKind!]
+                    );
+                  }}
+                  className="px-2 py-0.5 rounded border border-[var(--amber-border)] bg-[var(--bg-surface)] text-[var(--brand-text)] font-semibold hover:underline cursor-pointer shrink-0"
+                >
+                  Switch to{' '}
+                  {DEFAULT_CALIBRATION_REFERENCES[stageBAttentionSlot.rawMarkerKind].label.split(
+                    ' ('
+                  )[0]}
+                </button>
+              )}
+          </div>
         </div>
       ) : null}
 

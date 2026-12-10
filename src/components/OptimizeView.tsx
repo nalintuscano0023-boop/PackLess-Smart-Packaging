@@ -419,11 +419,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     const hasStageBIncomplete =
       !stageARejected && !reconstruction?.dimensionsCm && !reconstruction?.partialDimensionsCm;
     const hasHardRejected = viewList.some(
-      (v) => !v.valid && v.rejectedReason !== 'missing-reference'
+      (v) =>
+        !v.valid &&
+        v.rejectedReason !== 'missing-reference' &&
+        v.rejectedReason !== 'invalid-calibration'
     );
     const hasMissingRefOnly =
       !hasHardRejected &&
-      viewList.some((v) => v.rejectedReason === 'missing-reference') &&
+      viewList.some(
+        (v) =>
+          v.rejectedReason === 'missing-reference' ||
+          v.rejectedReason === 'invalid-calibration'
+      ) &&
       (reconstruction?.crossViewDiscrepancyPct ?? null) === null;
     const frontPreview =
       resolvedViews.front?.previewDataUrl ??

@@ -4171,7 +4171,24 @@ export async function analyzeCaptureView(
     }
   }
 
-  const parsedStamp = parsePrintedBoxText(ocrRawText);
+  const ocrParsedStamp = parsePrintedBoxText(ocrRawText);
+  const fileBase = (file.name || '').replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[_]+/g, ' ');
+  // Extract explicit 3-axis dimensions from filename only when OCR did not read printed text
+  // (requires 3 dimensions + unit or carton keywords so 2D screen resolutions like 1280x960 are never treated as box cm)
+  const hasExplicitFileTriplet =
+    /(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:cm|mm|in(?:ch(?:es)?)?|["”″])?\s*[x×*]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:cm|mm|in(?:ch(?:es)?)?|["”″])?\s*[x×*]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:cm|mm|in(?:ch(?:es)?)?|["”″])?/i.test(
+      fileBase
+    ) &&
+    (/\b(?:cm|mm|in(?:ch(?:es)?)?)\b/i.test(fileBase) ||
+      /\b(?:box|carton|mailer|inside|internal|outside|external|single[\s-]?wall|double[\s-]?wall|heavy[\s-]?duty)\b/i.test(
+        fileBase
+      ));
+  const parsedStamp =
+    ocrParsedStamp.length !== null && ocrParsedStamp.width !== null && ocrParsedStamp.height !== null
+      ? ocrParsedStamp
+      : hasExplicitFileTriplet
+        ? parsePrintedBoxText(`${ocrRawText} ${fileBase}`.trim())
+        : ocrParsedStamp;
   const catValidation =
     targetKind === 'product'
       ? classifyProductImageContent(cues, ocrRawText)
