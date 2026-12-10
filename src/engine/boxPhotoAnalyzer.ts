@@ -469,8 +469,8 @@ function detectCheckerboardMarker(
   }
 
   const bestRuns: RowRun[] = [];
-  let sawSubthresholdRuns = false;
-  let sawTooSmallRuns = false;
+  let subthresholdRowCount = 0;
+  let tooSmallRowCount = 0;
   const rowStep = Math.max(2, Math.round(h / 240));
 
   for (let y = 4; y < h - 4; y += rowStep) {
@@ -495,7 +495,7 @@ function detectCheckerboardMarker(
       }
       const curMean = sumL / cnt;
       // Split segment on sharp neutral intensity edge
-      if (c > 48 || Math.abs(l - curMean) > 28) {
+      if (c > 30 || Math.abs(l - curMean) > 28) {
         if (cnt >= 2) {
           segs.push({
             start: segStart,
@@ -504,7 +504,7 @@ function detectCheckerboardMarker(
             rangeL: maxL - minL,
           });
         }
-        if (c > 48) {
+        if (c > 30) {
           cnt = 0;
         } else {
           segStart = x;
@@ -526,6 +526,8 @@ function detectCheckerboardMarker(
 
     // Extract alternating bright <-> dark plateaus in the same checkerboard patch
     let chain: typeof segs = [];
+    let rowSubthreshold = false;
+    let rowTooSmall = false;
     const flushChain = () => {
       if (chain.length >= 4) {
         const lens = chain.map((s) => s.len);
@@ -537,10 +539,10 @@ function detectCheckerboardMarker(
         }
         const minContrast = Math.min(...contrasts);
         if (uniform && minContrast >= 20 && minContrast < 36) {
-          sawSubthresholdRuns = true;
+          rowSubthreshold = true;
         }
         if (chain.length >= 4 && uniform && avg < 4 && minContrast >= 36) {
-          sawTooSmallRuns = true;
+          rowTooSmall = true;
         }
         if (uniform && avg >= 4 && avg <= 96 && minContrast >= 36) {
           bestRuns.push({
@@ -582,6 +584,8 @@ function detectCheckerboardMarker(
       }
     }
     flushChain();
+    if (rowSubthreshold) subthresholdRowCount++;
+    if (rowTooSmall) tooSmallRowCount++;
   }
 
   // Group bestRuns into spatially coherent 2D clusters (do not merge disconnected parts of the photo)
@@ -618,6 +622,7 @@ function detectCheckerboardMarker(
       maxY: topCluster[topCluster.length - 1].row,
     };
     const colRuns: number[] = [];
+    let altColCount = 0;
     const colStep = Math.max(2, Math.floor((rect.maxX - rect.minX) / 28));
     for (let x = rect.minX + 2; x <= rect.maxX - 2; x += colStep) {
       const yMin = Math.max(1, rect.minY - Math.round(pitchX));
@@ -629,16 +634,16 @@ function detectCheckerboardMarker(
         const l = lumAt(x, y);
         const c = chromaAt(x, y);
         if (vCnt === 0) {
-          if (c <= 48) {
+          if (c <= 30) {
             vSum = l;
             vCnt = 1;
           }
           continue;
         }
         const m = vSum / vCnt;
-        if (c > 48 || Math.abs(l - m) > 28) {
+        if (c > 30 || Math.abs(l - m) > 28) {
           if (vCnt >= 3) vSegs.push({ len: vCnt, meanL: m });
-          vCnt = c <= 48 ? 1 : 0;
+          vCnt = c <= 30 ? 1 : 0;
           vSum = l;
         } else {
           vSum += l;
@@ -646,20 +651,32 @@ function detectCheckerboardMarker(
         }
       }
       if (vCnt >= 3) vSegs.push({ len: vCnt, meanL: vSum / vCnt });
+      let colAltCount = 0;
       for (let k = 1; k < vSegs.length - 1; k++) {
         const d1 = vSegs[k].meanL - vSegs[k - 1].meanL;
         const d2 = vSegs[k + 1].meanL - vSegs[k].meanL;
-        if (d1 * d2 < 0 && Math.abs(d1) >= 30 && Math.abs(d2) >= 30 && vSegs[k].len >= 4 && vSegs[k].len <= 96) {
+        if (
+          d1 * d2 < 0 &&
+          Math.abs(d1) >= 34 &&
+          Math.abs(d2) >= 34 &&
+          vSegs[k].len >= Math.max(4, pitchX * 0.45) &&
+          vSegs[k].len <= Math.min(96, pitchX * 2.2)
+        ) {
           colRuns.push(vSegs[k].len);
+          colAltCount++;
         }
       }
+      if (colAltCount >= 2) altColCount++;
     }
 
-    if (colRuns.length >= 3) {
+    if (altColCount >= 3 && colRuns.length >= 4) {
       const pitchY = colRuns.sort((a, b) => a - b)[Math.floor(colRuns.length / 2)];
       const skewPct = Math.round(
         (Math.abs(pitchX - pitchY) / Math.max(1, pitchX, pitchY)) * 100
       );
+      if (Math.abs(pitchX - pitchY) > Math.max(4, Math.max(pitchX, pitchY) * 0.42)) {
+        return { info: null, diagnostic: null };
+      }
       const markerClipped =
         rect.minX <= 3 || rect.maxX >= w - 4 || rect.minY <= 3 || rect.maxY >= h - 4;
       return {
@@ -805,7 +822,7 @@ function detectCheckerboardMarker(
     }
   }
 
-  if (sawTooSmallRuns) {
+  if (tooSmallRowCount >= 3) {
     return {
       info: null,
       diagnostic: {
@@ -814,7 +831,7 @@ function detectCheckerboardMarker(
       },
     };
   }
-  if (sawSubthresholdRuns) {
+  if (subthresholdRowCount >= 3) {
     return {
       info: null,
       diagnostic: {
@@ -837,7 +854,8 @@ function detectRulerCandidate(
   bgR: number,
   bgG: number,
   bgB: number,
-  expectedRulerCm = 15.0
+  expectedRulerCm = 15.0,
+  isExplicitRuler = true
 ): {
   detected: VisualCueSummary['calibrationDetected'];
   diagnostic: CalibrationDiagnostic | null;
@@ -866,7 +884,11 @@ function detectRulerCandidate(
       const isWhiteOrYellowScale =
         (bgLum <= 198 && lum >= Math.max(150, bgLum + 22) && chroma <= 85) ||
         (bgLum <= 210 && r >= 185 && g >= 150 && b <= 115 && bgDiff >= 42);
-      const isContrastingScale = bgLum > 198 && bgDiff >= 42 && !isWarmKraftPixel(r, g, b);
+      const isContrastingScale =
+        bgLum > 198 &&
+        bgDiff >= 42 &&
+        (isExplicitRuler || lum >= 120) &&
+        !isWarmKraftPixel(r, g, b);
       if (isWhiteOrYellowScale || isContrastingScale) {
         baseMask[gy * cols + gx] = 1;
       }
@@ -999,8 +1021,11 @@ function detectRulerCandidate(
       const frameFrac = areaPx / Math.max(1, w * h);
       const markerClipped =
         minX <= stepX * 2 || maxX >= w - 1 - stepX * 2 || minY <= stepY * 2 || maxY >= h - 1 - stepY * 2;
+      const spansFullEdge =
+        (minX <= stepX * 2 && maxX >= w - 1 - stepX * 2) ||
+        (minY <= stepY * 2 && maxY >= h - 1 - stepY * 2);
 
-      if (ratio < 2.8 || ratio > 16 || longPx < 75 || shortPx < 10 || frameFrac > 0.42) continue;
+      if (ratio < 2.8 || ratio > 16 || longPx < 75 || shortPx < 10 || frameFrac > 0.42 || spansFullEdge) continue;
 
       if (markerClipped) {
         if (!bestDiagnostic && solidity >= 0.65) {
@@ -1083,7 +1108,7 @@ function detectRulerCandidate(
         }
       }
 
-      if (peakIdx.length < 6) {
+      if (peakIdx.length < 8) {
         if (!bestDiagnostic) {
           bestDiagnostic = {
             reasonCode: 'unsupported-reference',
@@ -1101,6 +1126,11 @@ function detectRulerCandidate(
       const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
       const variance = gaps.reduce((a, b) => a + (b - meanGap) * (b - meanGap), 0) / gaps.length;
       const cv = Math.sqrt(variance) / Math.max(1, meanGap);
+
+      // Ignore noisy non-ruler textures (e.g. floor shadows/barcodes) unless ruler mode is explicitly selected
+      if (!isExplicitRuler && (peakIdx.length < 12 || cv > 0.16)) {
+        continue;
+      }
 
       if (cv > 0.36) {
         if (!bestDiagnostic) {
@@ -1193,17 +1223,25 @@ function detectRectangularMarkerCandidate(
       const chroma = Math.max(r, g, b) - Math.min(r, g, b);
       lumGrid[gy * cols + gx] = lum;
       const kraft = isWarmKraftPixel(r, g, b);
+      const isDarkBrownShadow = r >= 25 && r > g + 6 && g >= b + 4 && r - b >= 12 && b <= r * 0.72;
       if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
 
       if (darkOrMidBg) {
-        // White/cream/light-tinted card or paper sheet on dark/mid surface (tolerates beige/wood tables)
-        if (!kraft && lum >= Math.max(140, bgLum + 14) && chroma <= 58) {
+        // White/cream/light-tinted cards/A4 sheets AND dark/colored non-kraft bank/ID cards on wood/mid surfaces
+        const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        const isLightCard = !kraft && !isDarkBrownShadow && lum >= Math.max(140, bgLum + 14) && chroma <= 58;
+        const isDarkOrColoredCard =
+          !kraft &&
+          !isDarkBrownShadow &&
+          bgDiff >= 48 &&
+          (chroma >= 32 || (lum <= Math.max(75, bgLum - 45) && chroma <= 44));
+        if (isLightCard || isDarkOrColoredCard) {
           mask[gy * cols + gx] = 1;
         }
       } else {
         // White table / light countertop: detect non-kraft bounded card contrasting with table
         const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-        if (!kraft && bgDiff >= 32) {
+        if (!kraft && !isDarkBrownShadow && bgDiff >= 32) {
           mask[gy * cols + gx] = 1;
         }
       }
@@ -1409,6 +1447,59 @@ function detectRectangularMarkerCandidate(
       c.maxY >= h - 1 - stepY * 2;
 
     const meanCandLum = n > 0 ? c.lumSum / n : 0;
+    let chromaSum = 0;
+    for (const [px, py] of c.pts) {
+      const pIdx = (py * w + px) * 4;
+      const pr = data[pIdx];
+      const pg = data[pIdx + 1];
+      const pb = data[pIdx + 2];
+      chromaSum += Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+    }
+    const meanCandChroma = n > 0 ? chromaSum / n : 0;
+    const isLightNeutralCand = meanCandLum >= 140 && meanCandChroma <= 58;
+
+    // On mid/dark backdrops, allow dark/colored cards ONLY as small bounded reference cards (never large colored products)
+    if (darkOrMidBg && !isLightNeutralCand && frameFrac > 0.11) {
+      continue;
+    }
+
+    // Sample immediate outer halo ring around candidate to distinguish desktop cards from labels/open-box cavities
+    const sampleOuterRing = () => {
+      const padX = Math.max(4, stepX * 2);
+      const padY = Math.max(4, stepY * 2);
+      const ox0 = Math.max(0, c.minX - padX);
+      const ox1 = Math.min(w - 1, c.maxX + padX);
+      const oy0 = Math.max(0, c.minY - padY);
+      const oy1 = Math.min(h - 1, c.maxY + padY);
+      let ringTotal = 0;
+      let ringKraft = 0;
+      let ringBgMatches = 0;
+      const sampleRingPx = (px: number, py: number) => {
+        const pIdx = (py * w + px) * 4;
+        const rr = data[pIdx];
+        const rg = data[pIdx + 1];
+        const rb = data[pIdx + 2];
+        ringTotal++;
+        if (isWarmKraftPixel(rr, rg, rb)) {
+          ringKraft++;
+        }
+        if (Math.abs(rr - bgR) + Math.abs(rg - bgG) + Math.abs(rb - bgB) < 40) {
+          ringBgMatches++;
+        }
+      };
+      for (let px = ox0; px <= ox1; px += Math.max(2, stepX * 2)) {
+        sampleRingPx(px, oy0);
+        sampleRingPx(px, oy1);
+      }
+      for (let py = oy0; py <= oy1; py += Math.max(2, stepY * 2)) {
+        sampleRingPx(ox0, py);
+        sampleRingPx(ox1, py);
+      }
+      return {
+        ringKraftRatio: ringTotal > 0 ? ringKraft / ringTotal : 0,
+        ringBgRatio: ringTotal > 0 ? ringBgMatches / ringTotal : 0,
+      };
+    };
 
     if (frameFrac < 0.005 || longPx < 22 || shortPx < 14) {
       if (
@@ -1419,19 +1510,36 @@ function detectRectangularMarkerCandidate(
         solidity >= 0.78 &&
         ratio <= 2.4
       ) {
-        bestDiagnostic = {
-          reasonCode: 'too-small',
-          message: 'Candidate reference marker is too small in the photo. Move the camera closer to the item and card.',
-          candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
-        };
+        const ring = sampleOuterRing();
+        if (ring.ringKraftRatio < 0.45) {
+          bestDiagnostic = {
+            reasonCode: 'too-small',
+            message: 'Candidate reference marker is too small in the photo. Move the camera closer to the item and card.',
+            candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
+          };
+        }
       }
       continue;
     }
     if (frameFrac > 0.42 || ratio > 3.5) continue;
 
+    // Exclude full-frame wall/floor bands spanning edge-to-edge
+    const spansFullWidth = c.minX <= stepX * 2 && c.maxX >= w - 1 - stepX * 2;
+    const spansFullHeight = c.minY <= stepY * 2 && c.maxY >= h - 1 - stepY * 2;
+    if (spansFullWidth || spansFullHeight) continue;
+
+    // Exclude dark rectangular interiors inside open brown cardboard boxes (never treat box cavity as dark card),
+    // while keeping genuine dark/blue bank cards placed directly on a wooden desk or table backdrop.
+    if (meanCandLum < 110) {
+      const ring = sampleOuterRing();
+      if (ring.ringKraftRatio >= 0.35 && ring.ringBgRatio < 0.4) {
+        continue;
+      }
+    }
+
     if (solidity < 0.78) {
       if (
-        !bestDiagnostic &&
+        (!bestDiagnostic || bestDiagnostic.reasonCode === 'perspective-tilt') &&
         !markerClipped &&
         frameFrac <= 0.16 &&
         ratio <= 2.35 &&
@@ -1455,12 +1563,13 @@ function detectRectangularMarkerCandidate(
       .sort((a, b) => a.diff - b.diff)[0];
 
     if (!matchedPreset || matchedPreset.diff > 0.2) {
-      // Only flag an interior, card-bright bounded rectangle as a perspective-tilted marker
-      // (never dark interior box cavities, shadows, or outer wall/table backdrop regions)
+      // Only flag an interior, card-bright low-chroma rectangle as a perspective-tilted marker
+      // (never dark interior box cavities, colored products, or outer wall/table backdrop regions)
       if (
         !markerClipped &&
         frameFrac <= 0.18 &&
-        meanCandLum >= 110 &&
+        meanCandLum >= 135 &&
+        (!darkOrMidBg || meanCandChroma <= 65) &&
         candidates.length >= 2 &&
         ratio >= 1.78 &&
         ratio <= 3.1 &&
@@ -1885,7 +1994,8 @@ export function analyzeRgbaVisualCues(
           bgR,
           bgG,
           bgB,
-          expectedRefSpec?.type === 'ruler' ? expectedRefSpec.widthCm : 15.0
+          expectedRefSpec?.type === 'ruler' ? expectedRefSpec.widthCm : 15.0,
+          expectedRefSpec?.type === 'ruler'
         )
       : { detected: null, diagnostic: null };
 
@@ -1932,11 +2042,7 @@ export function analyzeRgbaVisualCues(
     calibrationDetected = rectRes.detected ?? rulerRes.detected;
     calibrationDiagnostic =
       rectRes.diagnostic ??
-      (expectedRefSpec?.type === 'checkerboard'
-        ? checkerRes.diagnostic
-        : !expectedRefSpec || checkerRes.diagnostic?.reasonCode !== 'blurry-marker'
-          ? checkerRes.diagnostic
-          : null);
+      (expectedRefSpec?.type === 'checkerboard' ? checkerRes.diagnostic : null);
   }
 
   // Step 2: Segment subject pixels excluding detected calibration marker bounds
@@ -1979,12 +2085,13 @@ export function analyzeRgbaVisualCues(
         if (lum < minLum) minLum = lum;
         if (lum > maxLum) maxLum = lum;
 
+        const markerExcludePad = Math.max(8, Math.round(Math.min(w, h) * 0.015));
         if (
           excludedRect &&
-          x >= excludedRect.minX - 2 &&
-          x <= excludedRect.maxX + 2 &&
-          y >= excludedRect.minY - 2 &&
-          y <= excludedRect.maxY + 2
+          x >= excludedRect.minX - markerExcludePad &&
+          x <= excludedRect.maxX + markerExcludePad &&
+          y >= excludedRect.minY - markerExcludePad &&
+          y <= excludedRect.maxY + markerExcludePad
         ) {
           continue;
         }
@@ -2019,13 +2126,14 @@ export function analyzeRgbaVisualCues(
         const lumD = (data[downIdx] + data[downIdx + 1] + data[downIdx + 2]) / 3;
         const lumR1 = (data[right1Idx] + data[right1Idx + 1] + data[right1Idx + 2]) / 3;
         const lumD1 = (data[down1Idx] + data[down1Idx + 1] + data[down1Idx + 2]) / 3;
-        const hasEdge =
-          Math.max(
-            Math.abs(lum - lumR),
-            Math.abs(lum - lumD),
-            Math.abs(lum - lumR1),
-            Math.abs(lum - lumD1)
-          ) > 16;
+        const maxPixelDiff = Math.max(
+          Math.abs(lum - lumR),
+          Math.abs(lum - lumD),
+          Math.abs(lum - lumR1),
+          Math.abs(lum - lumD1)
+        );
+        const hasEdge = maxPixelDiff > 16;
+        const hasStrongEdge = maxPixelDiff > 26;
 
         const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
         if (hasEdge) {
@@ -2038,8 +2146,8 @@ export function analyzeRgbaVisualCues(
           }
         }
         // Expand foreground bounds cleanly using either backdrop difference OR strong interior edges
-        // (supports complex room/table backgrounds and screenshots cleanly).
-        if (bgDiff > 38 || (inInterior && hasEdge && effectiveBackdropDiff > 24)) {
+        // (ignores gentle tabletop wood-grain texture and faint cast shadows while keeping true object edges).
+        if (bgDiff > 44 || (inInterior && hasStrongEdge && effectiveBackdropDiff > 32)) {
           if (x < subjMinX) subjMinX = x;
           if (x > subjMaxX) subjMaxX = x;
           if (y < subjMinY) subjMinY = y;
@@ -4755,87 +4863,89 @@ export function solveMultiViewReconstruction(
     };
   }
 
-  if (validViews.length === 0) {
-    const specView = presentViews.find(
-      (v) => isStageAPhotoAccepted(v) && Boolean(v.matchedSpec)
-    );
-    if (specView?.matchedSpec) {
-      const ms = specView.matchedSpec;
-      if (isBox) {
-        const parsedMat = presentViews.map((v) => v.parsedStamp.materialHint).find(Boolean) ?? null;
-        const wallMm =
-          options.establishedWallThicknessMm ??
-          (parsedMat
-            ? getWallThicknessMm(parsedMat)
-            : options.materialType
-              ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
-              : MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall);
-        const deductWalls = ms.dimensionBasis !== 'internal';
-        const wallDeductionMm = deductWalls ? wallMm * 2 : 0;
-        const wallCm = wallDeductionMm / 10;
-        const sortedBox = [
-          Math.max(0.5, ms.lengthCm - wallCm),
-          Math.max(0.5, ms.widthCm - wallCm),
-          Math.max(0.5, ms.heightCm - wallCm),
-        ]
-          .map((n) => Number(n.toFixed(1)))
-          .sort((a, b) => b - a);
-        const boxDims = { length: sortedBox[0], width: sortedBox[1], height: sortedBox[2] };
-        const boxStatus: DimensionSourceStatus =
-          ms.dimensionBasis === 'internal' ? 'verified' : 'estimated';
-        const lineage = buildLineageRecord(views, options, boxStatus, boxDims);
-        return {
-          status: boxStatus,
-          photoAccepted: stageAccepted,
-          stageAMessage: 'Photo Accepted · Analysis Completed',
-          dimensionsCm: boxDims,
-          partialDimensionsCm: null,
-          isInternalBox: true,
-          wallDeductionMm,
-          crossViewDiscrepancyPct: null,
-          cameraCalibrated: false,
-          missingViews: [],
-          lineage,
-          summaryMessage:
-            ms.dimensionBasis === 'internal'
-              ? `Printed internal box dimensions: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm.`
-              : `Estimated internal box space: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm (−${wallDeductionMm} mm walls from carton label).`,
-          cautionMessage:
-            ms.dimensionBasis === 'internal'
-              ? 'Read internal box dimensions from printed carton stamp. Confirm actual fit clearance below.'
-              : ms.dimensionBasis === 'external'
-                ? `Converted printed external dimensions to usable internal space (−${wallDeductionMm} mm wall thickness). Confirm actual wall thickness below.`
-                : `Printed carton label read (${ms.lengthCm} × ${ms.widthCm} × ${ms.heightCm} cm) and converted with −${wallDeductionMm} mm wall allowance — confirm whether printed label is internal or external.`,
-        };
-      }
-
-      const sortedProd = [ms.lengthCm, ms.widthCm, ms.heightCm]
+  const specView =
+    validViews.length <= 1
+      ? presentViews.find((v) => isStageAPhotoAccepted(v) && Boolean(v.matchedSpec))
+      : undefined;
+  if (specView?.matchedSpec) {
+    const ms = specView.matchedSpec;
+    if (isBox) {
+      const parsedMat = presentViews.map((v) => v.parsedStamp.materialHint).find(Boolean) ?? null;
+      const wallMm =
+        options.establishedWallThicknessMm ??
+        (parsedMat
+          ? getWallThicknessMm(parsedMat)
+          : options.materialType
+            ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
+            : MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall);
+      const deductWalls = ms.dimensionBasis !== 'internal';
+      const wallDeductionMm = deductWalls ? wallMm * 2 : 0;
+      const wallCm = wallDeductionMm / 10;
+      const sortedBox = [
+        Math.max(0.5, ms.lengthCm - wallCm),
+        Math.max(0.5, ms.widthCm - wallCm),
+        Math.max(0.5, ms.heightCm - wallCm),
+      ]
         .map((n) => Number(n.toFixed(1)))
         .sort((a, b) => b - a);
-      const prodDims = { length: sortedProd[0], width: sortedProd[1], height: sortedProd[2] };
-      const lineage = buildLineageRecord(views, options, 'verified', prodDims);
+      const boxDims = { length: sortedBox[0], width: sortedBox[1], height: sortedBox[2] };
+      const boxStatus: DimensionSourceStatus =
+        ms.dimensionBasis === 'internal' ? 'verified' : 'estimated';
+      const lineage = buildLineageRecord(views, options, boxStatus, boxDims);
       return {
-        status: 'verified',
+        status: boxStatus,
         photoAccepted: stageAccepted,
         stageAMessage: 'Photo Accepted · Analysis Completed',
-        dimensionsCm: prodDims,
+        dimensionsCm: boxDims,
         partialDimensionsCm: null,
-        isInternalBox: false,
-        wallDeductionMm: 0,
+        isInternalBox: true,
+        wallDeductionMm,
         crossViewDiscrepancyPct: null,
         cameraCalibrated: false,
         missingViews: [],
         lineage,
         summaryMessage:
-          ms.source === 'verified-model'
-            ? `Verified model spec (${ms.name}): ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`
-            : `Printed product label: ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`,
+          ms.dimensionBasis === 'internal'
+            ? `Printed internal box dimensions: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm.`
+            : `Estimated internal box space: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm (−${wallDeductionMm} mm walls from carton label).`,
         cautionMessage:
-          ms.source === 'verified-model'
-            ? `Loaded verified manufacturer dimensions for ${ms.name} — adjust if item includes outer retail packaging.`
-            : 'Dimensions read from printed specification on packaging — confirm before optimizing.',
+          ms.dimensionBasis === 'internal'
+            ? 'Read internal box dimensions from printed carton stamp. Confirm actual fit clearance below.'
+            : ms.dimensionBasis === 'external'
+              ? `Converted printed external dimensions to usable internal space (−${wallDeductionMm} mm wall thickness). Confirm actual wall thickness below.`
+              : `Printed carton label read (${ms.lengthCm} × ${ms.widthCm} × ${ms.heightCm} cm) and converted with −${wallDeductionMm} mm wall allowance — confirm whether printed label is internal or external.`,
       };
     }
+
+    const sortedProd = [ms.lengthCm, ms.widthCm, ms.heightCm]
+      .map((n) => Number(n.toFixed(1)))
+      .sort((a, b) => b - a);
+    const prodDims = { length: sortedProd[0], width: sortedProd[1], height: sortedProd[2] };
+    const lineage = buildLineageRecord(views, options, 'verified', prodDims);
+    return {
+      status: 'verified',
+      photoAccepted: stageAccepted,
+      stageAMessage: 'Photo Accepted · Analysis Completed',
+      dimensionsCm: prodDims,
+      partialDimensionsCm: null,
+      isInternalBox: false,
+      wallDeductionMm: 0,
+      crossViewDiscrepancyPct: null,
+      cameraCalibrated: false,
+      missingViews: [],
+      lineage,
+      summaryMessage:
+        ms.source === 'verified-model'
+          ? `Verified model spec (${ms.name}): ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`
+          : `Printed product label: ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`,
+      cautionMessage:
+        ms.source === 'verified-model'
+          ? `Loaded verified manufacturer dimensions for ${ms.name} — adjust if item includes outer retail packaging.`
+          : 'Dimensions read from printed specification on packaging — confirm before optimizing.',
+    };
+  }
+
+  if (validViews.length === 0) {
 
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     if (missingRefViews.length > 0) {

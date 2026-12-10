@@ -2140,4 +2140,118 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(printedCardRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(9.2);
     expect(printedCardRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.0);
   });
+
+  it('handles open box dark cavities, colored bank cards on wooden desks, small barcode labels, and single-view matched carton specs', () => {
+    const mkRgba = (
+      width: number,
+      height: number,
+      painter: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const [r, g, b] = painter(x, y);
+          const idx = (y * width + x) * 4;
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = 255;
+        }
+      }
+      return data;
+    };
+
+    // 1. Open brown cardboard box on wood desk + white card beside it -> must detect white card, NEVER dark cavity!
+    const openWoodWithWhiteCard = mkRgba(600, 420, (x, y) => {
+      if (x >= 80 && x <= 320 && y >= 100 && y <= 280) {
+        if (x >= 100 && x <= 300 && y >= 118 && y <= 244) return [64, 44, 26]; // dark interior cavity
+        if (x <= 83 || x >= 317 || y <= 103 || y >= 277) return [115, 82, 48]; // outer carton rim/edge
+        return [184, 136, 84]; // brown kraft box wall
+      }
+      if (x >= 380 && x <= 466 && y >= 216 && y <= 270) return [248, 248, 246]; // white CR80 card (10 px/cm)
+      return [189, 146, 96]; // warm wooden desk
+    });
+    const openRes = analyzeRgbaVisualCues(
+      openWoodWithWhiteCard,
+      600,
+      420,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(openRes.calibrationDetected?.kind).toBe('credit-card');
+    expect(openRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(8.5);
+    expect(openRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.5);
+    expect(openRes.foregroundPx?.width ?? 0).toBeGreaterThan(220);
+    expect(openRes.foregroundPx?.width ?? 0).toBeLessThan(260);
+
+    // 2. Dark blue bank card on warm wood desk beside closed cardboard box with small shipping sticker
+    const blueCardWood = mkRgba(600, 420, (x, y) => {
+      if (x >= 80 && x <= 320 && y >= 100 && y <= 260) {
+        if (x >= 95 && x <= 135 && y >= 115 && y <= 140) return [248, 248, 248]; // small white shipping sticker on carton
+        return [184, 136, 84];
+      }
+      if (x >= 380 && x <= 466 && y >= 200 && y <= 254) return [20, 60, 120]; // dark blue CR80 card
+      return [189, 146, 96];
+    });
+    const blueRes = analyzeRgbaVisualCues(
+      blueCardWood,
+      600,
+      420,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(blueRes.calibrationDetected?.kind).toBe('credit-card');
+    expect(blueRes.calibrationDetected?.pixelsPerCm).toBeGreaterThan(8.5);
+    expect(blueRes.calibrationDetected?.pixelsPerCm).toBeLessThan(11.5);
+
+    // 3. Uncalibrated brown box on wood with small shipping sticker -> must NOT emit false 'too-small' card warning
+    const noCardBoxSticker = mkRgba(600, 420, (x, y) => {
+      if (x >= 120 && x <= 420 && y >= 110 && y <= 290) {
+        if (x >= 140 && x <= 185 && y >= 125 && y <= 150) return [248, 248, 248];
+        return [184, 136, 84];
+      }
+      return [189, 146, 96];
+    });
+    const noCardRes = analyzeRgbaVisualCues(
+      noCardBoxSticker,
+      600,
+      420,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(noCardRes.calibrationDetected).toBeNull();
+    expect(noCardRes.calibrationDiagnostic?.reasonCode).not.toBe('too-small');
+
+    // 4. Single calibrated box view + printed carton matchedSpec -> uses full L x W x H carton spec cleanly
+    const printedPlusOneCal: Partial<Record<CaptureViewId, CapturedViewAnalysis>> = {
+      front: {
+        viewId: 'front',
+        valid: true,
+        photoAccepted: true,
+        rejectedReason: null,
+        errorMessage: null,
+        previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        foregroundPx: { width: 300, height: 150 },
+        edgeClipped: false,
+        imageQualityOk: true,
+        calibrationDetected: { label: 'CR80', pixelsPerCm: 10, kind: 'credit-card' },
+        checkerboardDetected: false,
+        structureState: 'closed',
+        ocrRawText: 'INSIDE 30 x 20 x 15 cm',
+        parsedStamp: parsePrintedBoxText('INSIDE 30 x 20 x 15 cm'),
+        matchedSpec: {
+          name: 'Printed Carton Specification',
+          lengthCm: 30,
+          widthCm: 20,
+          heightCm: 15,
+          source: 'printed-spec',
+          dimensionBasis: 'internal',
+        },
+      },
+    };
+    const printedBoxRec = solveMultiViewReconstruction(printedPlusOneCal, {
+      targetKind: 'box',
+      materialType: 'single-wall',
+      establishedWallThicknessMm: 3,
+    });
+    expect(printedBoxRec.status).toBe('verified');
+    expect(printedBoxRec.dimensionsCm).toEqual({ length: 30, width: 20, height: 15 });
+  });
 });
