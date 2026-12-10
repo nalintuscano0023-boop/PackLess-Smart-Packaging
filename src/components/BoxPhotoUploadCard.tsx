@@ -166,6 +166,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   );
   const prevInitialBoxIdRef = useRef<string | null>(initialBox?.id ?? null);
   const savedJustNowBoxIdRef = useRef<string | null>(null);
+  const replacedActiveMeasurementRef = useRef(false);
   const getBoxPropSignature = (b: BoxOption | null): string =>
     b
       ? `${b.id}|${b.name}|${b.length}x${b.width}x${b.height}|${b.dimensionUnit}|${b.dimensionBasis}|${b.materialType}|${b.availableQty ?? 'any'}|${Boolean(b.isReusable)}|${b.condition ?? 'good'}|${b.hasPhoto ? 1 : 0}|${b.measurementStatus ?? ''}`
@@ -285,7 +286,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           setLength(String(initialBox.length));
           setWidth(String(initialBox.width));
           setHeight(String(initialBox.height));
-        } else if (!initialBox || previousResult?.dimensionsCm) {
+        } else if (!initialBox || previousResult?.dimensionsCm || replacedActiveMeasurementRef.current) {
           setLength('');
           setWidth('');
           setHeight('');
@@ -295,6 +296,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
           }
         }
       }
+      replacedActiveMeasurementRef.current = false;
       confirmedBoxResultVersionRef.current = null;
       if (boxInputModeRef.current === 'manual') {
         const manValid =
@@ -648,6 +650,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
   const handleUpdateBoxView = (viewId: CaptureViewId, result: CapturedViewAnalysis) => {
     setErrorMsg(null);
+    replacedActiveMeasurementRef.current = false;
     const blockedByManual =
       boxInputModeRef.current === 'manual' ||
       manualEditEpochRef.current > analysisStartManualEpochRef.current;
@@ -665,6 +668,28 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     ) {
       setStampInput(result.ocrRawText);
       applyParsedStamp(result.parsedStamp, true);
+    }
+  };
+
+  const handleBeginReplaceBoxView = () => {
+    setErrorMsg(null);
+    setJustSavedBox(false);
+    if (
+      boxInputModeRef.current === 'manual' ||
+      manualEditEpochRef.current > analysisStartManualEpochRef.current
+    ) {
+      return;
+    }
+    replacedActiveMeasurementRef.current = Boolean(
+      boxReconstructionRef.current?.dimensionsCm || boxReconstructionRef.current?.partialDimensionsCm
+    );
+    boxReconstructionRef.current = null;
+    setBoxReconstruction(null);
+    confirmedBoxResultVersionRef.current = null;
+    if (!initialBox || initialBox.measurementStatus !== 'manual') {
+      setLength('');
+      setWidth('');
+      setHeight('');
     }
   };
 
@@ -1122,6 +1147,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
             onUpdateView={handleUpdateBoxView}
             onReplaceAllViews={handleReplaceAllBoxViews}
             onRemoveView={handleRemoveBoxView}
+            onBeginReplaceView={handleBeginReplaceBoxView}
             reconstruction={boxReconstruction}
             onProcessingChange={handleBoxProcessingChange}
           />
@@ -1404,7 +1430,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
               lastSyncedBoxSigRef.current = '';
               savedJustNowBoxIdRef.current = null;
               boxViewsRef.current = {};
-              boxReconstructionRef.current = null;
+              replacedActiveMeasurementRef.current = Boolean(
+      boxReconstructionRef.current?.dimensionsCm || boxReconstructionRef.current?.partialDimensionsCm
+    );
+    boxReconstructionRef.current = null;
               confirmedBoxResultVersionRef.current = null;
               nameRef.current = '';
               setBoxViews({});

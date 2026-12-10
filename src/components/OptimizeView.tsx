@@ -592,6 +592,35 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     );
   };
 
+  const handleBeginReplaceProductView = () => {
+    setJustSavedOpt(false);
+    setJustSavedProduct(false);
+    setHasEstimatedDims(false);
+    setSubmittedRun(null);
+    if (
+      productInputModeRef.current === 'manual' ||
+      productManualEditEpochRef.current > productAnalysisStartEpochRef.current ||
+      productRef.current.measurementStatus === 'manual'
+    ) {
+      return;
+    }
+    productReconstructionRef.current = null;
+    setProductReconstruction(null);
+    setProductPhotoValid(false);
+    setDimText({ length: '', width: '', height: '' });
+    const clearedProduct: ProductSpec = {
+      ...productRef.current,
+      length: 0,
+      width: 0,
+      height: 0,
+      measurementLineage: undefined,
+      measurementStatus: undefined,
+      measurementVariancePct: null,
+    };
+    productRef.current = clearedProduct;
+    onChangeProduct(clearedProduct);
+  };
+
   const handleRemoveProductView = (viewId: CaptureViewId) => {
     setJustSavedOpt(false);
     setJustSavedProduct(false);
@@ -1421,6 +1450,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   onUpdateView={handleUpdateProductView}
                   onReplaceAllViews={handleReplaceAllProductViews}
                   onRemoveView={handleRemoveProductView}
+                  onBeginReplaceView={handleBeginReplaceProductView}
                   reconstruction={productReconstruction}
                   onProcessingChange={handleProductProcessingChange}
                 />

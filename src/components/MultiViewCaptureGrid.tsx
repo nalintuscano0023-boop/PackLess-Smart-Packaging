@@ -31,6 +31,7 @@ interface MultiViewCaptureGridProps {
   onUpdateView: (viewId: CaptureViewId, result: CapturedViewAnalysis) => void;
   onReplaceAllViews?: (nextViews: Partial<Record<CaptureViewId, CapturedViewAnalysis>>) => void;
   onRemoveView: (viewId: CaptureViewId) => void;
+  onBeginReplaceView?: (viewId: CaptureViewId) => void;
   reconstruction: MultiViewReconstructionResult | null;
   onProcessingChange?: (isProcessing: boolean) => void;
 }
@@ -132,6 +133,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   onUpdateView,
   onReplaceAllViews,
   onRemoveView,
+  onBeginReplaceView,
   reconstruction,
   onProcessingChange,
 }) => {
@@ -142,6 +144,8 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     top: null,
     angled: null,
   });
+  const viewsRef = useRef(views);
+  viewsRef.current = views;
   const [loadingSlot, setLoadingSlot] = useState<CaptureViewId | null>(null);
   const [loadingDemoId, setLoadingDemoId] = useState<string | null>(null);
   const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
@@ -187,6 +191,9 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     if (!file) return;
     // Start copying file bytes to memory synchronously before any await or input reset
     onProcessingChange?.(true);
+    if (viewsRef.current[viewId]) {
+      onBeginReplaceView?.(viewId);
+    }
     const materializePromise = materializeUploadFile(file);
     const reqId = nextReqIdRef.current++;
     slotReqIdsRef.current[viewId] = reqId;
@@ -218,6 +225,10 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     } catch (err) {
       if (!mountedRef.current || slotReqIdsRef.current[viewId] !== reqId || clearEpochRef.current !== startClearEpoch) {
         return;
+      }
+      setActiveDemoId(null);
+      if (viewsRef.current[viewId]) {
+        onRemoveView(viewId);
       }
       setSlotError(
         `${viewId.toUpperCase()}: ${
@@ -355,6 +366,9 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     }
 
     setSlotError(null);
+    if (activeDemoId && activeDemoId !== demo.id) {
+      onBeginReplaceView?.('front');
+    }
     setLoadingDemoId(demo.id);
     onProcessingChange?.(true);
     try {
