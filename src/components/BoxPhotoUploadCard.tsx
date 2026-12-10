@@ -1315,7 +1315,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         <button
           type="submit"
           disabled={submitBlocked}
-          className="flex-1 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
+          className="flex-1 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-[var(--brand-cta-text)] py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
           {!isManualBoxMode && isBoxAnalyzing
             ? 'Analyzing Photo…'

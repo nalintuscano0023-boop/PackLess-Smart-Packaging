@@ -44,13 +44,13 @@ const HeroSvgFallback: React.FC = () => {
           width="250"
           height="140"
           rx="4"
-          fill={isDark ? '#241E16' : '#F7F5EF'}
-          fillOpacity="0.6"
-          stroke="#C58A45"
+          fill={isDark ? '#172B49' : '#EAF3F7'}
+          fillOpacity="0.7"
+          stroke={isDark ? '#6EA3CC' : '#244C70'}
           strokeDasharray="5 4"
           strokeWidth="1.5"
         />
-        <text x="45" y="34" fontSize="10" fill={isDark ? '#DFAB69' : '#7D5322'} fontWeight="600">
+        <text x="45" y="34" fontSize="10" fill={isDark ? '#C5DCEB' : '#244C70'} fontWeight="600">
           Oversized Box (Wasted Empty Space)
         </text>
         <rect
@@ -59,13 +59,13 @@ const HeroSvgFallback: React.FC = () => {
           width="170"
           height="62"
           rx="4"
-          fill={isDark ? '#1D2E23' : '#E8F0E9'}
-          fillOpacity="0.85"
-          stroke={isDark ? '#84CAA2' : '#123D2B'}
+          fill={isDark ? '#244C70' : '#FFFFFF'}
+          fillOpacity="0.92"
+          stroke="#39BBD5"
           strokeWidth="2"
         />
-        <rect x="92" y="78" width="136" height="34" rx="2" fill={isDark ? '#2E7D57' : '#123D2B'} />
-        <text x="160" y="99" textAnchor="middle" fontSize="10" fill="#FFFFFF" fontWeight="600">
+        <rect x="92" y="78" width="136" height="34" rx="2" fill={isDark ? '#39BBD5' : '#101D35'} />
+        <text x="160" y="99" textAnchor="middle" fontSize="10" fill={isDark ? '#101D35' : '#FFFFFF'} fontWeight="600">
           Properly Fitted Box + Protection
         </text>
       </svg>
@@ -109,7 +109,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('optimize')}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] text-sm font-semibold shadow-xs transition-colors cursor-pointer"
               >
                 <Sliders className="w-4 h-4" />
                 Optimize Packaging
@@ -159,8 +159,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="56"
                     height="44"
                     rx="3"
-                    fill={isDark ? '#241E16' : '#F7F5EF'}
-                    stroke="#C58A45"
+                    fill={isDark ? '#172B49' : '#EAF3F7'}
+                    stroke={isDark ? '#6EA3CC' : '#244C70'}
                     strokeDasharray="3 2"
                     strokeWidth="1.5"
                   />
@@ -170,7 +170,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="20"
                     height="14"
                     rx="2"
-                    fill={isDark ? '#2E7D57' : '#123D2B'}
+                    fill={isDark ? '#39BBD5' : '#101D35'}
                   />
                 </svg>
                 <div className="min-w-0">
@@ -191,8 +191,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="36"
                     height="28"
                     rx="3"
-                    fill={isDark ? '#273F30' : '#E8F0E9'}
-                    stroke={isDark ? '#84CAA2' : '#123D2B'}
+                    fill={isDark ? '#244C70' : '#FFFFFF'}
+                    stroke="#39BBD5"
                     strokeWidth="1.8"
                   />
                   <rect
@@ -201,7 +201,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="26"
                     height="18"
                     rx="2"
-                    fill={isDark ? '#2E7D57' : '#123D2B'}
+                    fill={isDark ? '#39BBD5' : '#101D35'}
                   />
                 </svg>
                 <div className="min-w-0">

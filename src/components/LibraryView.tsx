@@ -564,7 +564,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <button
             type="submit"
-            className="w-full rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white py-2.5 text-sm font-semibold transition-colors cursor-pointer"
+            className="w-full rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] py-2.5 text-sm font-semibold transition-colors cursor-pointer"
           >
             {form.id ? 'Update Box in Library' : 'Add Box to Library'}
           </button>

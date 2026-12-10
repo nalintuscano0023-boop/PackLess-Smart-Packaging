@@ -446,29 +446,29 @@ export function App() {
   return (
     <ThemeProvider>
       <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-        {/* Top Navigation */}
-        <header className="sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-xs border-b border-[var(--border-default)] no-print">
+        {/* Top Navigation — Midnight Blue structural bar */}
+        <header className="sticky top-0 z-30 bg-[#101D35] text-white border-b border-[#244C70] no-print">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => handleNavigate('overview')}
               className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
             >
-              <div className="w-8 h-8 rounded-lg bg-[var(--brand-primary)] text-white flex items-center justify-center shadow-xs">
+              <div className="w-8 h-8 rounded-lg bg-[#39BBD5] text-[#101D35] flex items-center justify-center shadow-xs">
                 <Leaf className="w-4 h-4" />
               </div>
               <div>
-                <span className="text-base font-bold tracking-tight text-[var(--text-primary)] block leading-none">
+                <span className="text-base font-bold tracking-tight text-white block leading-none">
                   PackLess
                 </span>
-                <span className="text-[11px] text-[var(--text-secondary)] font-medium hidden sm:block">
+                <span className="text-[11px] text-[#EAF3F7]/80 font-medium hidden sm:block">
                   Smart Packaging Optimizer
                 </span>
               </div>
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              {/* Desktop navigation (unchanged) */}
+              {/* Desktop navigation */}
               <nav className="hidden md:flex items-center gap-1" aria-label="Primary navigation">
                 {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
                   const active = activeTab === id;
@@ -479,14 +479,14 @@ export function App() {
                       onClick={() => handleNavigate(id)}
                       className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] font-semibold'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] border border-transparent'
+                          ? 'bg-[#244C70] text-white border border-[#39BBD5] font-semibold'
+                          : 'text-[#EAF3F7]/85 hover:text-white hover:bg-[#244C70]/70 border border-transparent'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#39BBD5]' : ''}`} />
                       <span>{label}</span>
                       {id === 'impact' && savedOptimizations.length > 0 && (
-                        <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[var(--brand-primary)] text-white text-[10px] font-mono">
+                        <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#39BBD5] text-[#101D35] text-[10px] font-bold font-mono">
                           {savedOptimizations.length}
                         </span>
                       )}
@@ -504,7 +504,7 @@ export function App() {
                 aria-controls="mobile-nav-menu"
                 aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] transition-colors cursor-pointer shrink-0"
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#244C70] bg-[#172B49] hover:bg-[#244C70] text-white transition-colors cursor-pointer shrink-0"
               >
                 {mobileMenuOpen ? (
                   <X className="w-4 h-4" aria-hidden="true" />
@@ -544,7 +544,7 @@ export function App() {
             <nav
               id="mobile-nav-menu"
               aria-label="Mobile navigation"
-              className="md:hidden border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 space-y-1 animate-fade-up"
+              className="md:hidden border-t border-[#244C70] bg-[#101D35] px-4 py-2.5 space-y-1 animate-fade-up"
             >
               {MOBILE_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
                 const active = activeTab === id;
@@ -555,16 +555,16 @@ export function App() {
                     onClick={() => handleNavigate(id)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)] font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] border border-transparent'
+                        ? 'bg-[#244C70] text-white border border-[#39BBD5] font-semibold'
+                        : 'text-[#EAF3F7]/85 hover:text-white hover:bg-[#244C70]/70 border border-transparent'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2">
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#39BBD5]' : ''}`} />
                       <span>{label}</span>
                     </span>
                     {id === 'impact' && savedOptimizations.length > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--brand-primary)] text-white text-[10px] font-mono">
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#39BBD5] text-[#101D35] text-[10px] font-bold font-mono">
                         {savedOptimizations.length}
                       </span>
                     )}

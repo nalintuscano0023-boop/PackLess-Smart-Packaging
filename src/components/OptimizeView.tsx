@@ -1866,7 +1866,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 type="button"
                 onClick={handleOneClickOptimize}
                 disabled={isCalculating || isAnalyzingPhotos || isPhotoGateBlocked}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-[var(--brand-cta-text)] py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 {isCalculating ? (
                   <>
@@ -2011,7 +2011,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   type="button"
                   onClick={handleOneClickOptimize}
                   disabled={isCalculating}
-                  className="px-3 py-1 rounded-md bg-[var(--brand-primary)] text-white font-semibold cursor-pointer"
+                  className="px-3 py-1 rounded-md bg-[var(--brand-primary)] text-[var(--brand-cta-text)] font-semibold cursor-pointer"
                 >
                   Update Results
                 </button>
@@ -2115,7 +2115,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                     className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 no-print ${
                       justSavedOpt
                         ? 'bg-[var(--bg-sage)] text-[var(--brand-text)] border border-[var(--border-sage)]'
-                        : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white shadow-xs'
+                        : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] shadow-xs'
                     }`}
                   >
                     <BookmarkCheck className="w-4 h-4" />
@@ -2224,7 +2224,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         </div>
                         <div className="h-2 rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-[#C58A45] dark:bg-[#C58A45]/90 transition-all"
+                            className="h-full rounded-full bg-[#244C70] dark:bg-[#2E5D88] transition-all"
                             style={{ width: `${baseBarPct}%` }}
                           />
                         </div>
@@ -2425,7 +2425,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         block: 'center',
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] text-xs font-semibold cursor-pointer"
                   >
                     + Add a larger box
                   </button>
@@ -2785,7 +2785,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                                 (repeatItem.fulfilledByPrimaryQty === 0 &&
                                   repeatItem.fallbackQty === 0)
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--brand-primary)] text-[var(--brand-cta-text)] text-xs font-semibold cursor-pointer"
                             >
                               <PackageCheck className="w-3.5 h-3.5" />
                               Use Stock (-{orderQty})

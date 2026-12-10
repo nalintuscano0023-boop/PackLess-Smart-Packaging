@@ -792,7 +792,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                           className="w-full h-12 object-contain rounded border border-[var(--border-default)] bg-[var(--bg-surface)]"
                         />
                         {viewData.isDemoExample && (
-                          <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-white text-[9px] font-semibold leading-tight shadow-xs">
+                          <span className="absolute top-1 left-1 rounded px-1 py-0.2 bg-[var(--brand-primary)] text-[var(--brand-cta-text)] text-[9px] font-semibold leading-tight shadow-xs">
                             Demo
                           </span>
                         )}
@@ -1016,7 +1016,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                     alt={`${demo.label} demo example`}
                     className="w-full h-11 object-contain"
                   />
-                  <span className="absolute top-0.5 left-0.5 rounded px-1 py-0.2 bg-[var(--brand-primary)]/90 text-white text-[8px] font-semibold tracking-wide">
+                  <span className="absolute top-0.5 left-0.5 rounded px-1 py-0.2 bg-[var(--brand-primary)]/95 text-[var(--brand-cta-text)] text-[8px] font-semibold tracking-wide">
                     4 views
                   </span>
                   <span className="absolute top-0.5 right-0.5 rounded px-1 py-0.2 bg-black/65 text-white text-[8px] font-semibold uppercase tracking-wide">

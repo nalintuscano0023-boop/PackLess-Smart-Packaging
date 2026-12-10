@@ -140,7 +140,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] text-xs font-semibold cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               Print Report
@@ -161,7 +161,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('optimize')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] text-xs font-semibold cursor-pointer"
           >
             Go to Optimizer <ArrowRight className="w-3.5 h-3.5" />
           </button>
@@ -261,7 +261,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
                   </div>
                   <div className="h-3.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                     <div
-                      className="h-full bg-[#C58A45] dark:bg-[#C58A45]/90 rounded-full transition-all"
+                      className="h-full bg-[#244C70] dark:bg-[#2E5D88] rounded-full transition-all"
                       style={{
                         width: `${(summary.totalBaselineAreaCm2 / maxArea) * 100}%`,
                       }}
@@ -303,7 +303,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
                   </div>
                   <div className="h-3.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                     <div
-                      className="h-full bg-[#C58A45] dark:bg-[#C58A45]/90 rounded-full transition-all"
+                      className="h-full bg-[#244C70] dark:bg-[#2E5D88] rounded-full transition-all"
                       style={{
                         width: `${(summary.totalBaselineVolumeCm3 / maxVol) * 100}%`,
                       }}

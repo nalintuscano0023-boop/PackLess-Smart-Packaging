@@ -70,7 +70,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(isDark ? '#16201A' : '#E8F0E9');
+    scene.background = new THREE.Color(isDark ? '#101D35' : '#EAF3F7');
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
     camera.position.copy(defaultCamPos);
@@ -93,8 +93,8 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     const grid = new THREE.GridHelper(
       10,
       14,
-      isDark ? '#2D3F33' : '#BDD1C1',
-      isDark ? '#1F2C24' : '#D6E4D8'
+      isDark ? '#244C70' : '#9EBAD0',
+      isDark ? '#172B49' : '#D3E5EE'
     );
     scene.add(grid);
 
@@ -106,9 +106,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyEdges,
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#DFAB69' : '#C58A45',
+          color: isDark ? '#78B4D6' : '#244C70',
           transparent: true,
-          opacity: isDark ? 0.65 : 0.72,
+          opacity: isDark ? 0.65 : 0.7,
         })
       )
     );
@@ -119,9 +119,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyGeo,
       trackMat(
         new THREE.MeshBasicMaterial({
-          color: isDark ? '#5C4A33' : '#C58A45',
+          color: isDark ? '#244C70' : '#244C70',
           transparent: true,
-          opacity: isDark ? 0.1 : 0.08,
+          opacity: isDark ? 0.12 : 0.07,
           depthWrite: false,
         })
       )
@@ -135,9 +135,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       recGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: isDark ? '#26533D' : '#E8F0E9',
+          color: isDark ? '#244C70' : '#FFFFFF',
           transparent: true,
-          opacity: isDark ? 0.34 : 0.42,
+          opacity: isDark ? 0.36 : 0.48,
           roughness: 0.75,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -151,7 +151,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(recGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#84CAA2' : '#123D2B',
+          color: '#39BBD5',
         })
       )
     );
@@ -164,7 +164,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(cushGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#DFAB69' : '#C58A45',
+          color: isDark ? '#7DDDF0' : '#244C70',
           transparent: true,
           opacity: 0.7,
         })
@@ -179,7 +179,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       prodGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: isDark ? '#2E7D57' : '#123D2B',
+          color: isDark ? '#39BBD5' : '#101D35',
           roughness: 0.4,
           metalness: 0.1,
         })
@@ -253,7 +253,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       </button>
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
         <span className="bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2 py-0.5">
-          Ghosted: oversized box · Green: PackLess fit
+          Ghosted: oversized box · Cyan: PackLess fit
         </span>
         <span className="hidden sm:inline bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2 py-0.5">
           Drag to rotate

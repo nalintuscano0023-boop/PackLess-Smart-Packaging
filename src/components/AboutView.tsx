@@ -22,7 +22,7 @@ export const AboutView: React.FC<AboutViewProps> = ({ onNavigate }) => {
           <button
             type="button"
             onClick={() => onNavigate('optimize')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-[var(--brand-cta-text)] text-sm font-semibold cursor-pointer"
           >
             Open Optimizer
             <ArrowRight className="w-4 h-4" />

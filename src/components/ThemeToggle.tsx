@@ -20,7 +20,7 @@ export const ThemeToggle: React.FC = () => {
     <div
       role="group"
       aria-label="Color theme"
-      className="inline-flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-subtle)] p-0.5 shrink-0"
+      className="inline-flex items-center rounded-lg border border-[#244C70] bg-[#182B4B] p-0.5 shrink-0"
     >
       {OPTIONS.map(({ id, label, icon: Icon }) => {
         const active = themePreference === id;
@@ -34,8 +34,8 @@ export const ThemeToggle: React.FC = () => {
             title={label}
             className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               active
-                ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-2xs border border-[var(--border-default)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                ? 'bg-[#39BBD5] text-[#101D35] font-semibold shadow-2xs border border-[#39BBD5]'
+                : 'text-[#EAF3F7]/80 hover:text-white hover:bg-[#244C70]/60 border border-transparent'
             }`}
           >
             <Icon className="w-3.5 h-3.5" />
