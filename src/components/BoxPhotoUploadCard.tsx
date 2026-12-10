@@ -42,6 +42,19 @@ export interface BoxPipelineStatus {
   reconstruction: MultiViewReconstructionResult | null;
 }
 
+const HARD_GEO_REJECT_REASONS = new Set([
+  'perspective-tilt',
+  'duplicate-view',
+  'cross-view-mismatch',
+  'extreme-reference-scale',
+]);
+
+function isHardBoxPhotoConflict(v: CapturedViewAnalysis | undefined | null): boolean {
+  if (!v || v.valid) return false;
+  if (!isStageAPhotoAccepted(v)) return true;
+  return Boolean(v.rejectedReason && HARD_GEO_REJECT_REASONS.has(v.rejectedReason));
+}
+
 interface BoxPhotoUploadCardProps {
   initialBox?: BoxOption | null;
   activeTargetBoxId?: string | null;
@@ -50,6 +63,7 @@ interface BoxPhotoUploadCardProps {
   storageError?: string | null;
   defaultUnit?: DimensionUnit;
   compact?: boolean;
+  commitDraftRef?: React.MutableRefObject<(() => BoxOption | null) | null>;
   onPhotoPresentChange?: (present: boolean) => void;
   onBoxValidationChange?: (valid: boolean, rejected: boolean) => void;
   onPipelineStateChange?: (state: BoxPipelineStatus) => void;
@@ -69,6 +83,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   initialCaptureSet = null,
   storageError = null,
   defaultUnit = 'cm',
+  commitDraftRef,
   onPhotoPresentChange,
   onBoxValidationChange,
   onPipelineStateChange,
@@ -195,9 +210,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
   const hasStageARejectedBoxView = Object.values(boxViews).some(
     (v) => v && !isStageAPhotoAccepted(v)
   );
-  const hasRejectedBoxView = Object.values(boxViews).some(
-    (v) => v && !v.valid && v.rejectedReason !== 'missing-reference'
-  );
+  const hasRejectedBoxView = Object.values(boxViews).some((v) => isHardBoxPhotoConflict(v));
   const hasStageBUnreliableBoxView =
     !hasStageARejectedBoxView &&
     Object.values(boxViews).some((v) => v && !v.valid);
@@ -337,13 +350,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
 
     const hasStageARejected = viewList.some((v) => !isStageAPhotoAccepted(v));
-    const hasHardRejected = viewList.some(
-      (v) => !v.valid && v.rejectedReason !== 'missing-reference'
-    );
+    const hasHardRejected = viewList.some((v) => isHardBoxPhotoConflict(v));
     const hasStageBIncomplete =
       !hasStageARejected && !reconstruction?.dimensionsCm && !reconstruction?.partialDimensionsCm;
     const hasMissingRefOnly =
       !hasHardRejected &&
+      !hasStageARejected &&
       viewList.some((v) => v.rejectedReason === 'missing-reference') &&
       (reconstruction?.crossViewDiscrepancyPct ?? null) === null;
     onPhotoPresentChange?.(!hasStageARejected);
@@ -543,11 +555,16 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
 
     const hasRestoredViews = Object.keys(restoredViews).length > 0;
     const hasInvalidRestored =
-      nextMode === 'photo' && Object.values(restoredViews).some((v) => v && !v.valid);
+      nextMode === 'photo' && Object.values(restoredViews).some((v) => v && !isStageAPhotoAccepted(v));
     const hasInitialValid =
       nextMode === 'manual'
         ? Boolean(initialBox && initialBox.length > 0 && initialBox.width > 0 && initialBox.height > 0)
-        : Boolean(!hasInvalidRestored && ((restoredThumb && initialBox?.hasPhoto) || hasRestoredViews));
+        : Boolean(
+            !hasInvalidRestored &&
+              ((restoredThumb && initialBox?.hasPhoto) ||
+                initialBox?.dimensionsConfirmed ||
+                hasRestoredViews)
+          );
     onPhotoPresentChange?.(nextMode === 'photo' ? Boolean(restoredThumb || hasRestoredViews) : false);
     onBoxValidationChange?.(hasInitialValid, hasInvalidRestored);
     emitPipelineState({
@@ -716,9 +733,11 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       const rec = boxReconstructionRef.current;
       const hasViews = Object.keys(views).length > 0;
       const viewList = Object.values(views).filter((v): v is CapturedViewAnalysis => Boolean(v));
-      const rejected = viewList.some((v) => !v.valid && v.rejectedReason !== 'missing-reference');
+      const rejected = viewList.some((v) => isHardBoxPhotoConflict(v));
+      const hasManualValid =
+        parsedLength !== null && parsedWidth !== null && parsedHeight !== null && !viewList.some((v) => !isStageAPhotoAccepted(v));
       const hasResValid = Boolean(
-        !rejected && ((rec?.dimensionsCm || rec?.partialDimensionsCm) || (savedPhotoUrl && initialBox?.hasPhoto))
+        !rejected && ((rec?.dimensionsCm || rec?.partialDimensionsCm) || hasManualValid || (savedPhotoUrl && initialBox?.hasPhoto))
       );
       onBoxValidationChange?.(hasResValid, rejected);
       emitPipelineState({
@@ -739,16 +758,19 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
   };
 
-  const handleConfirmSave = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitValidatedBox = (opts?: { silentErrors?: boolean }): BoxOption | null => {
     if (!isManualBoxMode) {
       if (isBoxAnalyzing) {
-        setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
-        return;
+        if (!opts?.silentErrors) {
+          setErrorMsg('Box photo analysis is still running — wait a moment before saving.');
+        }
+        return null;
       }
       if (hasStageARejectedBoxView) {
-        setErrorMsg('Replace or remove the rejected box view photo before saving.');
-        return;
+        if (!opts?.silentErrors) {
+          setErrorMsg('Replace or remove the rejected box view photo before saving.');
+        }
+        return null;
       }
     }
 
@@ -759,21 +781,27 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const qtyNum = qtyTrim === '' ? null : Number(qtyTrim);
 
     if (l === null || w === null || h === null) {
-      setErrorMsg(
-        'Enter valid numeric internal Length, Width, and Height (all greater than 0).'
-      );
-      return;
+      if (!opts?.silentErrors) {
+        setErrorMsg(
+          'Enter valid numeric internal Length, Width, and Height (all greater than 0).'
+        );
+      }
+      return null;
     }
     if ([l, w, h].some((v) => toMm(v, unit) > SECURITY_LIMITS.MAX_DIM_MM)) {
-      setErrorMsg('Each box dimension must be 10 meters or smaller.');
-      return;
+      if (!opts?.silentErrors) {
+        setErrorMsg('Each box dimension must be 10 meters or smaller.');
+      }
+      return null;
     }
     if (
       qtyNum !== null &&
       (!Number.isFinite(qtyNum) || !Number.isInteger(qtyNum) || qtyNum < 0 || qtyNum > SECURITY_LIMITS.MAX_QUANTITY)
     ) {
-      setErrorMsg(`Stock quantity must be a whole number between 0 and ${SECURITY_LIMITS.MAX_QUANTITY.toLocaleString()}.`);
-      return;
+      if (!opts?.silentErrors) {
+        setErrorMsg(`Stock quantity must be a whole number between 0 and ${SECURITY_LIMITS.MAX_QUANTITY.toLocaleString()}.`);
+      }
+      return null;
     }
     const qty = qtyNum;
 
@@ -862,7 +890,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     }
     setErrorMsg(null);
     setJustSavedBox(true);
-    onBoxValidationChange?.(isManualBoxMode ? true : Boolean(effectivePhotoUrl), false);
+    onBoxValidationChange?.(isManualBoxMode ? true : Boolean(effectivePhotoUrl || l > 0), false);
     emitPipelineState({
       targetBoxId: boxId,
       hasActiveViews: hasActivePhotos,
@@ -875,6 +903,47 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       reconstruction: isManualBoxMode ? null : boxReconstruction,
     });
     onSaveBoxWithPhoto(box, effectivePhotoUrl, nextCaptureSet);
+    return box;
+  };
+
+  if (commitDraftRef) {
+    commitDraftRef.current = () => {
+      // Only auto-commit an unsaved new draft box (never bypass explicit Save Box Changes while editing an existing box)
+      if (effectiveTargetBoxId) return null;
+      return commitValidatedBox({ silentErrors: true });
+    };
+  }
+
+  const handleConfirmSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    commitValidatedBox();
+  };
+
+  const handleManualDimChange = (axis: 'length' | 'width' | 'height', value: string) => {
+    manualEditEpochRef.current += 1;
+    if (axis === 'length') setLength(value);
+    else if (axis === 'width') setWidth(value);
+    else setHeight(value);
+    setJustSavedBox(false);
+    setErrorMsg(null);
+    const nextL = parseStrictPositiveNumber(axis === 'length' ? value : length);
+    const nextW = parseStrictPositiveNumber(axis === 'width' ? value : width);
+    const nextH = parseStrictPositiveNumber(axis === 'height' ? value : height);
+    const manualReady = nextL !== null && nextW !== null && nextH !== null;
+    if (!hasStageARejectedBoxView) {
+      onBoxValidationChange?.(manualReady, false);
+      emitPipelineState({
+        targetBoxId: effectiveTargetBoxId,
+        hasActiveViews: !isManualBoxMode && Object.keys(boxViewsRef.current).length > 0,
+        valid: manualReady,
+        rejected: false,
+        pendingConfirm: Boolean(effectiveTargetBoxId),
+        isDemo: false,
+        isAnalyzing: false,
+        inputMode: boxInputModeRef.current,
+        reconstruction: isManualBoxMode ? null : boxReconstructionRef.current,
+      });
+    }
   };
 
   const detectedBadge = (fieldValue: string) => {
@@ -1113,12 +1182,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="L"
                 aria-label="Box length"
                 value={length}
-                onChange={(e) => {
-                  manualEditEpochRef.current += 1;
-                  setLength(e.target.value);
-                  setJustSavedBox(false);
-                  setErrorMsg(null);
-                }}
+                onChange={(e) => handleManualDimChange('length', e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   invalidLengthText
                     ? 'border-[var(--rose-border)]'
@@ -1139,12 +1203,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="W"
                 aria-label="Box width"
                 value={width}
-                onChange={(e) => {
-                  manualEditEpochRef.current += 1;
-                  setWidth(e.target.value);
-                  setJustSavedBox(false);
-                  setErrorMsg(null);
-                }}
+                onChange={(e) => handleManualDimChange('width', e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   invalidWidthText
                     ? 'border-[var(--rose-border)]'
@@ -1165,12 +1224,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 placeholder="H"
                 aria-label="Box height"
                 value={height}
-                onChange={(e) => {
-                  manualEditEpochRef.current += 1;
-                  setHeight(e.target.value);
-                  setJustSavedBox(false);
-                  setErrorMsg(null);
-                }}
+                onChange={(e) => handleManualDimChange('height', e.target.value)}
                 className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono bg-[var(--bg-surface)] focus:border-[var(--brand-primary)] focus:outline-none ${
                   invalidHeightText
                     ? 'border-[var(--rose-border)]'

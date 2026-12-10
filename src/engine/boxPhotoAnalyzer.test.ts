@@ -1917,5 +1917,35 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const closeupCues = analyzeRgbaVisualCues(closeupFullFramePhone, 400, 300);
     expect(closeupCues.imageQualityOk).toBe(true);
     expect(classifyProductImageContent(closeupCues, '').valid).toBe(true);
+
+    // 6. Taped / printed shipping carton with blue & white label stripes passes Stage A cleanly
+    const tapedLabeledCarton = mkRgba(400, 300, (x, y) => {
+      if (x >= 70 && x <= 330 && y >= 50 && y <= 250) {
+        if (x >= 130 && x <= 270 && y >= 95 && y <= 145) return [42, 108, 198]; // colored carrier label
+        if (y >= 175 && y <= 198) return [242, 244, 246]; // white barcode label strip
+        return [182, 136, 86];
+      }
+      return [238, 240, 242];
+    });
+    const tapedBoxCues = analyzeRgbaVisualCues(tapedLabeledCarton, 400, 300);
+    expect(tapedBoxCues.imageQualityOk).toBe(true);
+    expect(classifyBoxImageContent(tapedBoxCues, '').valid).toBe(true);
+
+    // 7. Tan/brown leather sneaker with textured detail passes Product upload cleanly
+    expect(
+      classifyProductImageContent(
+        {
+          imageQualityOk: true,
+          qualityIssue: null,
+          cardboardFgRatio: 0.48,
+          nonKraftColorRatio: 0.05,
+          boxShapeDetected: false,
+          hasForegroundBounds: true,
+          edgeRatio: 0.16,
+          foregroundOccupancy: 0.34,
+        },
+        ''
+      ).valid
+    ).toBe(true);
   });
 });

@@ -250,6 +250,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   } | null>(null);
   const calcTimerRef = useRef<number | null>(null);
   const isCalculatingRef = useRef(false);
+  const commitBoxDraftRef = useRef<(() => BoxOption | null) | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
   const boxUploadSectionRef = useRef<HTMLElement | null>(null);
 
@@ -611,6 +612,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   useEffect(() => {
     return () => {
+      isCalculatingRef.current = false;
       if (calcTimerRef.current !== null) {
         window.clearTimeout(calcTimerRef.current);
       }
@@ -678,6 +680,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
   const isBoxDraftBrokenOrPending =
     !isManualBoxMode &&
+    (Boolean(editingQuickBoxId) || activeBoxes.length === 0) &&
     (boxUploadRejected ||
       boxPipelineState.rejected ||
       boxPipelineState.pendingConfirm ||
@@ -697,8 +700,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
         (hasActiveProductViews &&
           !isProductPartialOneView &&
           !(isProductCalibrationMissingOnly && liveValidationErrors.length === 0) &&
-          (!productPhotoValid || !productReconstruction?.dimensionsCm)) ||
-        hasEstimatedDims)) ||
+          (!productPhotoValid || !productReconstruction?.dimensionsCm)))) ||
     isBoxDraftBrokenOrPending;
 
   const canOptimize =
@@ -707,22 +709,34 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     liveValidationErrors.length === 0 &&
     activeBoxes.length > 0;
 
-  const currentInputSignature = useMemo(() => {
-    const boxSig = activeBoxes
+  const buildInputSignature = (
+    prod: ProductSpec,
+    availBoxes: BoxOption[],
+    baseId: string,
+    qty: number,
+    sett: OptimizationSettings
+  ): string => {
+    const boxSig = availBoxes
       .map(
         (b) =>
           `${b.id}:${b.length}x${b.width}x${b.height}:${b.dimensionUnit}:${b.dimensionBasis}:${b.materialType}:${b.availableQty ?? 'any'}:${b.condition ?? 'good'}:${b.measurementLineage?.measurementResultVersion ?? ''}`
       )
       .join('|');
-    const prodSig = `${product.name}|${product.length}x${product.width}x${product.height}:${product.dimensionUnit}|${product.weight}${product.weightUnit}|${product.fragile}|${product.allowRotation}|${product.keepUpright}|${product.measurementLineage?.measurementResultVersion ?? ''}`;
-    const setSig = `${settings.decisionMode}|${settings.preferReusable}|${settings.nonFragileClearanceMm}|${settings.fragileClearanceMm}|${settings.optimizeBy}|${settings.ignoreOutOfStock}`;
-    return `${prodSig}__${boxSig}__${baselineBoxId}__${orderQty}__${setSig}`;
-  }, [activeBoxes, product, baselineBoxId, orderQty, settings]);
+    const prodSig = `${prod.name}|${prod.length}x${prod.width}x${prod.height}:${prod.dimensionUnit}|${prod.weight}${prod.weightUnit}|${prod.fragile}|${prod.allowRotation}|${prod.keepUpright}|${prod.measurementLineage?.measurementResultVersion ?? ''}`;
+    const setSig = `${sett.decisionMode}|${sett.preferReusable}|${sett.nonFragileClearanceMm}|${sett.fragileClearanceMm}|${sett.optimizeBy}|${sett.ignoreOutOfStock}`;
+    return `${prodSig}__${boxSig}__${baseId}__${qty}__${setSig}`;
+  };
+
+  const currentInputSignature = useMemo(
+    () => buildInputSignature(product, activeBoxes, baselineBoxId, orderQty, settings),
+    [activeBoxes, product, baselineBoxId, orderQty, settings]
+  );
 
   const computeBatchSummary = (
     workflowOpt: OptimizationResult,
     safeQty: number,
-    resolvedProduct: ProductSpec = effectiveProduct
+    resolvedProduct: ProductSpec = effectiveProduct,
+    availBoxes: BoxOption[] = activeBoxes
   ): BatchOptimizationResult | null => {
     if (!workflowOpt.valid) return null;
     const batch = runBatchOptimization(
@@ -734,13 +748,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           orderQty: safeQty,
         },
       ],
-      activeBoxes,
+      availBoxes,
       settings
     );
     if (
       workflowOpt.comparison &&
       workflowOpt.baseline &&
-      !activeBoxes.some((b) => b.id === workflowOpt.baseline?.box.id)
+      !availBoxes.some((b) => b.id === workflowOpt.baseline?.box.id)
     ) {
       const comp = workflowOpt.comparison;
       const baseArea = workflowOpt.baseline.externalSurfaceAreaCm2 * safeQty;
@@ -977,15 +991,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     if (isBoxDraftBrokenOrPending) {
       setSubmitError(
         boxUploadRejected
-          ? 'Replace or remove the rejected box upload image before optimizing.'
+          ? 'Replace or remove the invalid box upload image, or switch Box Details to Manual Dimensions.'
           : boxPipelineState.pendingConfirm
             ? 'Box images updated — click "Save Box Changes" in Step 2 before optimizing.'
-            : 'Complete or fix box photo calibration in Step 2 before optimizing.'
+            : 'Complete or fix box photo calibration in Step 2, or enter Internal Box Dimensions manually.'
       );
-      return;
-    }
-    if (!isManualProductMode && hasEstimatedDims) {
-      setSubmitError('Confirm or adjust the estimated product dimensions before optimizing.');
       return;
     }
 
@@ -1004,7 +1014,23 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       return;
     }
 
-    if (activeBoxes.length === 0) {
+    if (!isManualProductMode && hasEstimatedDims) {
+      setHasEstimatedDims(false);
+    }
+
+    let boxesToOptimize = activeBoxes;
+    let allBoxesForRun = boxes;
+    if (boxesToOptimize.length === 0 && commitBoxDraftRef.current) {
+      const committedDraft = commitBoxDraftRef.current();
+      if (committedDraft) {
+        boxesToOptimize = [committedDraft];
+        allBoxesForRun = boxes.some((b) => b.id === committedDraft.id)
+          ? boxes.map((b) => (b.id === committedDraft.id ? committedDraft : b))
+          : [committedDraft, ...boxes];
+      }
+    }
+
+    if (boxesToOptimize.length === 0) {
       setSubmitError(
         boxUploadValid
           ? 'Click "Confirm & Save Box" in Step 2 to add your measured box to Available Boxes before optimizing.'
@@ -1017,11 +1043,18 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
 
     let workflowCheck: ReturnType<typeof evaluatePackagingWorkflow>;
     let computedBatch: BatchOptimizationResult | null = null;
+    const runSignature = buildInputSignature(
+      latestProduct,
+      boxesToOptimize,
+      baselineBoxId,
+      orderQty,
+      settings
+    );
     try {
       workflowCheck = evaluatePackagingWorkflow(
         latestProduct,
-        activeBoxes,
-        boxes,
+        boxesToOptimize,
+        allBoxesForRun,
         settings,
         baselineBoxId || null,
         orderQty
@@ -1034,7 +1067,12 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       }
 
       const safeQty = Math.max(1, orderQty);
-      computedBatch = computeBatchSummary(workflowCheck.optimization, safeQty, latestProduct);
+      computedBatch = computeBatchSummary(
+        workflowCheck.optimization,
+        safeQty,
+        latestProduct,
+        boxesToOptimize
+      );
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Unable to run packaging optimization. Check your inputs.'
@@ -1057,7 +1095,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       try {
         setSubmittedRun((prev) => ({
           runId: (prev?.runId ?? 0) + 1,
-          signature: currentInputSignature,
+          signature: runSignature,
           result: workflowCheck.optimization,
           repeatBatch: computedBatch,
         }));
@@ -1515,7 +1553,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 </div>
                 {!isManualProductMode && hasEstimatedDims && (
                   <div className="mb-1.5 rounded-md border border-[var(--amber-border)] bg-[var(--amber-bg)] px-2.5 py-1.5 text-[11px] text-[var(--amber-text)] flex flex-wrap items-center justify-between gap-2">
-                    <span>Estimated dimensions — edit or confirm before optimizing.</span>
+                    <span>Estimated dimensions from photos — review values or click Find My Best Box.</span>
                     <button
                       type="button"
                       onClick={() => setHasEstimatedDims(false)}
@@ -1669,24 +1707,22 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   initialCaptureSet={editingQuickBox ? (boxCaptureSets[editingQuickBox.id] ?? null) : null}
                   storageError={photoStorageError}
                   defaultUnit={product.dimensionUnit}
+                  commitDraftRef={commitBoxDraftRef}
                   onBoxValidationChange={(valid, rejected) => {
                     setBoxUploadValid(valid);
                     setBoxUploadRejected(rejected);
                   }}
                   onPipelineStateChange={(nextState) => {
                     setBoxPipelineState(nextState);
-                    const isBrokenOrDuplicateMultiView =
-                      nextState.hasActiveViews &&
-                      !nextState.valid &&
-                      !nextState.reconstruction?.partialDimensionsCm;
+                    const hasCriticalPhotoConflict = Boolean(nextState.rejected);
                     if (
                       nextState.hasActiveViews &&
-                      (nextState.rejected || nextState.pendingConfirm || isBrokenOrDuplicateMultiView)
+                      (nextState.rejected || nextState.pendingConfirm || hasCriticalPhotoConflict)
                     ) {
                       setSubmittedRun(null);
                       const targetId = nextState.targetBoxId;
-                      // Only invalidate an existing saved box if a photo actively failed on that target box (never while drafting/editing partials)
-                      if (!nextState.isDemo && targetId && (nextState.rejected || isBrokenOrDuplicateMultiView)) {
+                      // Invalidate an existing saved box only on true photo conflict / Stage-A rejection
+                      if (!nextState.isDemo && targetId && hasCriticalPhotoConflict) {
                         const existingBox = boxes.find((b) => b.id === targetId);
                         if (
                           existingBox &&
@@ -1865,7 +1901,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
               <button
                 type="button"
                 onClick={handleOneClickOptimize}
-                disabled={isCalculating || isAnalyzingPhotos || isPhotoGateBlocked}
+                disabled={isCalculating || isAnalyzingPhotos}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-[var(--brand-cta-text)] py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 {isCalculating ? (
@@ -1919,13 +1955,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                                 ? 'Box images updated — click "Save Box Changes" above before optimizing.'
                                 : isBoxDraftBrokenOrPending
                                   ? 'Add another box angle, enter dimensions manually, or click "Confirm & Save Box".'
-                                  : !isManualProductMode && hasEstimatedDims
-                                    ? 'Confirm estimated product dimensions above before optimizing.'
-                                    : activeBoxes.length === 0
-                                      ? boxUploadValid
-                                        ? 'Click "Confirm & Save Box" above to add your box to optimization.'
-                                        : 'No boxes added yet. Add and save your available shipping boxes in Step 2.'
-                                      : liveValidationErrors[0])}
+                                  : activeBoxes.length === 0
+                                    ? boxUploadValid
+                                      ? 'Click "Find My Best Box" or "Confirm & Save Box" above to include your box.'
+                                      : 'No boxes added yet. Add and save your available shipping boxes in Step 2.'
+                                    : liveValidationErrors[0])}
                   </span>
                 </div>
               )}

@@ -2060,15 +2060,15 @@ export function analyzeRgbaVisualCues(
         }
       }
     }
-    const leftClip = rimLeftTotal > 0 && rimLeftFg >= Math.max(10, Math.ceil(rimLeftTotal * 0.42));
-    const rightClip = rimRightTotal > 0 && rimRightFg >= Math.max(10, Math.ceil(rimRightTotal * 0.42));
-    const topClip = rimTopTotal > 0 && rimTopFg >= Math.max(10, Math.ceil(rimTopTotal * 0.42));
-    const bottomClip = rimBottomTotal > 0 && rimBottomFg >= Math.max(10, Math.ceil(rimBottomTotal * 0.42));
+    const leftClip = rimLeftTotal > 0 && rimLeftFg >= Math.max(12, Math.ceil(rimLeftTotal * 0.58));
+    const rightClip = rimRightTotal > 0 && rimRightFg >= Math.max(12, Math.ceil(rimRightTotal * 0.58));
+    const topClip = rimTopTotal > 0 && rimTopFg >= Math.max(12, Math.ceil(rimTopTotal * 0.58));
+    const bottomClip = rimBottomTotal > 0 && rimBottomFg >= Math.max(12, Math.ceil(rimBottomTotal * 0.58));
     const multiRimSides =
-      (rimLeftTotal > 0 && rimLeftFg >= Math.max(8, Math.ceil(rimLeftTotal * 0.32)) ? 1 : 0) +
-      (rimRightTotal > 0 && rimRightFg >= Math.max(8, Math.ceil(rimRightTotal * 0.32)) ? 1 : 0) +
-      (rimTopTotal > 0 && rimTopFg >= Math.max(8, Math.ceil(rimTopTotal * 0.32)) ? 1 : 0) +
-      (rimBottomTotal > 0 && rimBottomFg >= Math.max(8, Math.ceil(rimBottomTotal * 0.32)) ? 1 : 0);
+      (rimLeftTotal > 0 && rimLeftFg >= Math.max(10, Math.ceil(rimLeftTotal * 0.48)) ? 1 : 0) +
+      (rimRightTotal > 0 && rimRightFg >= Math.max(10, Math.ceil(rimRightTotal * 0.48)) ? 1 : 0) +
+      (rimTopTotal > 0 && rimTopFg >= Math.max(10, Math.ceil(rimTopTotal * 0.48)) ? 1 : 0) +
+      (rimBottomTotal > 0 && rimBottomFg >= Math.max(10, Math.ceil(rimBottomTotal * 0.48)) ? 1 : 0);
     const edgeClippedOnRim = leftClip || rightClip || topClip || bottomClip || multiRimSides >= 2;
 
     if (subjMaxX <= subjMinX + 4 && edgeMaxX > edgeMinX + 16 && edgeMaxY > edgeMinY + 16 && edgePixels >= Math.max(20, totalSamples * 0.005)) {
@@ -2287,7 +2287,7 @@ export function classifyProductImageContent(
     };
   }
 
-  if (cues.cardboardFgRatio >= 0.5 && cues.nonKraftColorRatio < 0.14 && cues.boxShapeDetected) {
+  if (cues.cardboardFgRatio >= 0.56 && cues.nonKraftColorRatio < 0.09 && cues.boxShapeDetected) {
     return {
       valid: false,
       reason: 'wrong-type-box',
@@ -2323,7 +2323,13 @@ export function classifyProductImageContent(
     };
   }
 
-  if (cues.cardboardFgRatio >= 0.40 && cues.nonKraftColorRatio < 0.08 && !cues.boxShapeDetected && !hasProductKeyword) {
+  if (
+    cues.cardboardFgRatio >= 0.4 &&
+    cues.nonKraftColorRatio < 0.07 &&
+    !cues.boxShapeDetected &&
+    !hasProductKeyword &&
+    cues.edgeRatio < 0.12
+  ) {
     return {
       valid: false,
       reason: 'uncertain',
@@ -2384,8 +2390,8 @@ export function classifyBoxImageContent(
   const isNeutralCartonGeometry =
     cues.boxShapeDetected &&
     cues.hasForegroundBounds &&
-    cues.foregroundOccupancy >= 0.14 &&
-    cues.nonKraftColorRatio < 0.24 &&
+    cues.foregroundOccupancy >= 0.08 &&
+    cues.nonKraftColorRatio < 0.30 &&
     !hasProductKeyword;
 
   if (!cues.cardboardToneDetected && cues.cardboardFgRatio < 0.14 && !hasExplicitBoxOcr && !isNeutralCartonGeometry) {
@@ -2416,7 +2422,7 @@ export function classifyBoxImageContent(
 
   if (
     !cues.boxShapeDetected ||
-    (cues.cardboardFgRatio < 0.18 && cues.nonKraftColorRatio > 0.36 && !hasExplicitBoxOcr)
+    (cues.cardboardFgRatio < 0.10 && cues.nonKraftColorRatio > 0.52 && !hasExplicitBoxOcr)
   ) {
     return {
       valid: false,
