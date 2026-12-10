@@ -30,9 +30,18 @@ export const ACCEPTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/x-png',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
+  'image/heif-sequence',
+  'image/avif',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'image/gif',
 ]);
 
-const ACCEPTED_IMAGE_EXTENSIONS_RE = /\.(jpe?g|png|webp)$/i;
+const ACCEPTED_IMAGE_EXTENSIONS_RE = /\.(jpe?g|png|webp|heic|heif|avif|bmp|gif)$/i;
+const HEIC_MIME_OR_EXT_RE = /(?:heic|heif)/i;
 
 interface BrowserTextDetector {
   detect(image: ImageBitmapSource): Promise<Array<{ rawValue?: string }>>;
@@ -54,29 +63,36 @@ export function validatePhotoFile(file: {
   const mime = (file.type || '').toLowerCase().trim();
   const hasAcceptedMime = ACCEPTED_IMAGE_MIME_TYPES.has(mime);
   const hasAcceptedExt = Boolean(file.name && ACCEPTED_IMAGE_EXTENSIONS_RE.test(file.name.trim()));
-  if (!hasAcceptedMime && !(mime === '' && hasAcceptedExt)) {
+  const isGenericBinaryMime =
+    mime === '' || mime === 'application/octet-stream' || mime === 'binary/octet-stream';
+  // Allow empty or generic OS binary MIME only when filename extension is an accepted image format;
+  // reject unnamed empty-MIME blobs and explicit non-image MIME types (e.g. text/html, image/svg+xml).
+  if (!hasAcceptedMime && !(isGenericBinaryMime && hasAcceptedExt)) {
     return {
       valid: false,
-      error: 'Unsupported image format. Please choose a JPG, PNG, or WebP photo.',
+      error:
+        'This image format is not supported. Please upload a JPG, PNG, WebP, or browser-supported HEIC photo.',
     };
   }
   if (!Number.isFinite(file.size) || file.size <= 0) {
     return {
       valid: false,
-      error: 'The selected image file is empty.',
+      error: 'The selected image file is empty. Please choose a valid photo and try again.',
     };
   }
   if (file.size > SECURITY_LIMITS.MAX_PHOTO_UPLOAD_BYTES) {
     return {
       valid: false,
-      error: 'Photo is too large (max 15 MB). Try a smaller or cropped image.',
+      error:
+        'This photo exceeds the 15 MB limit. Save a compressed JPG/PNG copy under 15 MB and upload again.',
     };
   }
   return { valid: true };
 }
 
 /**
- * Checks raw file magic bytes for JPEG, PNG, or WebP to reject spoofed file extensions.
+ * Checks raw file magic bytes for JPEG, PNG, WebP, HEIC/HEIF, AVIF, BMP, or GIF
+ * to safely handle extension-less gallery files while rejecting spoofed SVG/HTML/text files.
  */
 export function hasValidImageMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.length < 12) return false;
@@ -109,6 +125,42 @@ export function hasValidImageMagicBytes(bytes: Uint8Array): boolean {
     bytes[11] === 0x50
   ) {
     return true;
+  }
+  // BMP: BM
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return true;
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return true;
+  }
+  // ISO BMFF container (HEIC / HEIF / AVIF): ....ftyp<brand>
+  if (
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (
+      brand === 'heic' ||
+      brand === 'heix' ||
+      brand === 'hevc' ||
+      brand === 'hevx' ||
+      brand === 'mif1' ||
+      brand === 'msf1' ||
+      brand === 'avif' ||
+      brand === 'avis'
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -363,15 +415,15 @@ function getWallThicknessMm(materialHint: MaterialType | null): number {
 
 function isWarmKraftPixel(r: number, g: number, b: number): boolean {
   return (
-    r >= 100 &&
+    r >= 72 &&
     r <= 240 &&
-    g >= 68 &&
+    g >= 50 &&
     g <= 215 &&
-    b >= 35 &&
+    b >= 24 &&
     b <= 185 &&
     r > g + 5 &&
     g >= b + 3 &&
-    r - b >= 16
+    r - b >= 14
   );
 }
 
@@ -1907,6 +1959,7 @@ export function analyzeRgbaVisualCues(
             : y > h * 0.55
               ? Math.min(bgDiff, bottomDiff)
               : Math.min(bgDiff, topDiff, bottomDiff);
+        const backdropIsKraft = isWarmKraftPixel(bgR, bgG, bgB);
 
         const rx = Math.min(w - 1, x + stepX);
         const dy = Math.min(h - 1, y + stepY);
@@ -1930,7 +1983,9 @@ export function analyzeRgbaVisualCues(
 
         if (hasEdge) edgePixels++;
         const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
-        if (bgDiff > 54) {
+        // Expand foreground bounds cleanly using either backdrop difference OR strong interior edges
+        // (supports complex room/table backgrounds and screenshots cleanly).
+        if (bgDiff > 50 || (inInterior && hasEdge && effectiveBackdropDiff > 24)) {
           if (x < subjMinX) subjMinX = x;
           if (x > subjMaxX) subjMaxX = x;
           if (y < subjMinY) subjMinY = y;
@@ -1973,7 +2028,11 @@ export function analyzeRgbaVisualCues(
           if (isRimContrast && checkInward(x, y - inset)) rimBottomFg++;
         }
 
-        if (bgDiff > 54 || (inInterior && kraft)) {
+        // Only treat warm kraft pixels inside the center as foreground cardboard when they differ from
+        // the backdrop (or the backdrop itself is kraft/cardboard filling the frame), so products on
+        // warm wooden desks or complex indoor tables never get misclassified as cardboard boxes.
+        const isKraftForeground = inInterior && kraft && (effectiveBackdropDiff > 34 || backdropIsKraft);
+        if (bgDiff > 50 || isKraftForeground) {
           fgPixels++;
           if (kraft) {
             fgCardboardPixels++;
@@ -1981,7 +2040,7 @@ export function analyzeRgbaVisualCues(
             const maxC = Math.max(r, g, b);
             const minC = Math.min(r, g, b);
             const hasChromaticNonKraft = maxC - minC > 24 && !(r > g + 5 && g >= b);
-            const isCoolDarkOrMetallic = b >= r - 2 && lum < 210;
+            const isCoolDarkOrMetallic = b >= r + 4 && lum < 210 && (lum < 55 || maxC - minC >= 10);
             if (hasChromaticNonKraft || isCoolDarkOrMetallic) {
               fgNonKraftPixels++;
             }
@@ -2083,28 +2142,28 @@ export function analyzeRgbaVisualCues(
 
   let qualityIssue: string | null = null;
   if (origW < 100 || origH < 100 || w < 64 || h < 64) {
-    qualityIssue = `Image resolution is too low (${origW}×${origH} px) to inspect object details clearly. Upload a photo at least 100×100 px.`;
+    qualityIssue = `Image resolution is too low (${origW}×${origH} px). Upload a clearer photo (at least 100×100 px) or enter dimensions manually below.`;
   } else if (
-    meanLum < 12 ||
-    (meanLum < 22 && lumSpan < 16 && effectiveSharpness.maxGrad < 8)
+    meanLum < 10 ||
+    (meanLum < 20 && lumSpan < 14 && effectiveSharpness.maxGrad < 6)
   ) {
-    qualityIssue = 'Lighting is insufficient—photo is too dark to resolve item edges cleanly. Try brighter lighting.';
-  } else if (meanLum > 250 && edgeRatio < 0.002 && effectiveSharpness.maxGrad < 8) {
-    qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item.';
-  } else if (lumSpan < 10 && effectiveSharpness.maxGrad < 6) {
+    qualityIssue = 'Lighting is insufficient—photo is too dark to resolve item edges cleanly. Try brighter lighting or enter dimensions manually.';
+  } else if (meanLum > 251 && edgeRatio < 0.0015 && effectiveSharpness.maxGrad < 7) {
+    qualityIssue = 'Photo is overexposed or blank—upload a clearer image of the item or enter dimensions manually.';
+  } else if (lumSpan < 10 && effectiveSharpness.maxGrad < 5) {
     qualityIssue =
-      'Subject contrast is too low—no distinct foreground vs background variation was found.';
+      'The image is too unclear to identify the object (minimal contrast variation). Please try another photo or enter dimensions manually.';
   } else if (effectiveSharpness.isSevereBlur) {
     qualityIssue =
       effectiveSharpness.blurReason ??
       "Image is too blurry to identify the object's edges cleanly. Please try a clearer photo.";
   } else if (
-    edgeRatio < 0.0007 &&
-    fgPixels < totalSamples * 0.006 &&
-    effectiveSharpness.edgeCount < 5
+    edgeRatio < 0.0005 &&
+    fgPixels < totalSamples * 0.005 &&
+    effectiveSharpness.edgeCount < 4
   ) {
     qualityIssue =
-      'No distinct object edges could be detected—upload a clearer photo showing the item.';
+      'No distinct object edges could be detected—upload a clearer photo showing the item, or enter dimensions manually.';
   }
   const imageQualityOk = qualityIssue === null;
 
@@ -2226,26 +2285,26 @@ export function classifyProductImageContent(
   );
   if (
     !cues.hasForegroundBounds ||
-    cues.edgeRatio < 0.001 ||
-    (cues.foregroundOccupancy < 0.025 && !isSlimProfileValid)
+    cues.edgeRatio < 0.0008 ||
+    (cues.foregroundOccupancy < 0.015 && !isSlimProfileValid)
   ) {
-    if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.025 && !isSlimProfileValid) {
+    if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.015 && !isSlimProfileValid) {
       return {
         valid: false,
         reason: 'unrelated',
         message:
-          'Object is too small in the photo. Move closer or zoom in so the item fills more of the frame.',
+          'Object is too small in the photo. Move closer or zoom in so the item fills more of the frame, or enter dimensions manually.',
       };
     }
     return {
       valid: false,
       reason: 'unrelated',
       message:
-        'No distinct product could be identified in this photo. Upload a clearer photo of the item to be shipped.',
+        'The image is too unclear to identify the object. Please try another photo or enter dimensions manually.',
     };
   }
 
-  if (cues.cardboardFgRatio >= 0.40 && cues.nonKraftColorRatio < 0.08 && !hasProductKeyword) {
+  if (cues.cardboardFgRatio >= 0.40 && cues.nonKraftColorRatio < 0.08 && !cues.boxShapeDetected && !hasProductKeyword) {
     return {
       valid: false,
       reason: 'uncertain',
@@ -2301,7 +2360,16 @@ export function classifyBoxImageContent(
     };
   }
 
-  if (!cues.cardboardToneDetected && cues.cardboardFgRatio < 0.14 && !hasExplicitBoxOcr) {
+  // Allow white/grey/cool-lit or printed shipping cartons when clear box geometry is visible
+  // without colorful product cues (while still rejecting standalone colorful products uploaded to the box slot).
+  const isNeutralCartonGeometry =
+    cues.boxShapeDetected &&
+    cues.hasForegroundBounds &&
+    cues.foregroundOccupancy >= 0.14 &&
+    cues.nonKraftColorRatio < 0.24 &&
+    !hasProductKeyword;
+
+  if (!cues.cardboardToneDetected && cues.cardboardFgRatio < 0.14 && !hasExplicitBoxOcr && !isNeutralCartonGeometry) {
     if (cues.nonKraftColorRatio >= 0.16 || cues.hasForegroundBounds) {
       return {
         valid: false,
@@ -2318,7 +2386,7 @@ export function classifyBoxImageContent(
     };
   }
 
-  if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.022) {
+  if (cues.hasForegroundBounds && cues.foregroundOccupancy < 0.015 && !isNeutralCartonGeometry) {
     return {
       valid: false,
       reason: 'uncertain',
@@ -2440,6 +2508,11 @@ function inferSafeImageMime(file: { name?: string; type?: string }): string {
   const name = (file.name || '').toLowerCase();
   if (/\.png$/.test(name)) return 'image/png';
   if (/\.webp$/.test(name)) return 'image/webp';
+  if (/\.heic$/.test(name)) return 'image/heic';
+  if (/\.heif$/.test(name)) return 'image/heif';
+  if (/\.avif$/.test(name)) return 'image/avif';
+  if (/\.bmp$/.test(name)) return 'image/bmp';
+  if (/\.gif$/.test(name)) return 'image/gif';
   return 'image/jpeg';
 }
 
@@ -2522,15 +2595,24 @@ export async function materializeUploadFile(file: File): Promise<File> {
   }
 }
 
-async function decodeImageFile(file: Blob): Promise<{ img: HTMLImageElement; cleanup: () => void }> {
+async function decodeImageFile(file: Blob, fileHint?: { name?: string; type?: string }): Promise<{ img: HTMLImageElement; cleanup: () => void }> {
   const objectUrl = URL.createObjectURL(file);
+  const isHeic = Boolean(
+    HEIC_MIME_OR_EXT_RE.test(file.type || '') ||
+      HEIC_MIME_OR_EXT_RE.test(fileHint?.name || '') ||
+      HEIC_MIME_OR_EXT_RE.test(fileHint?.type || '')
+  );
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
       el.onerror = () =>
         reject(
-          new Error('Image decoding failed. The file may be corrupted or use an unsupported image codec.')
+          new Error(
+            isHeic
+              ? 'HEIC/HEIF photos are not supported by this browser. Convert the photo to JPG or PNG (or use standard camera format) and upload again.'
+              : 'This photo could not be decoded. Please upload a valid JPG, PNG, or WebP image.'
+          )
         );
       el.src = objectUrl;
     });
@@ -2544,7 +2626,10 @@ async function decodeImageFile(file: Blob): Promise<{ img: HTMLImageElement; cle
   }
 }
 
-async function decodeOrientedImageSource(file: Blob): Promise<{
+async function decodeOrientedImageSource(
+  file: Blob,
+  fileHint?: { name?: string; type?: string }
+): Promise<{
   source: CanvasImageSource;
   width: number;
   height: number;
@@ -2553,6 +2638,26 @@ async function decodeOrientedImageSource(file: Blob): Promise<{
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      // For ultra-high-resolution camera images (>2200px), downscale smoothly via GPU bitmap
+      // to keep browser canvas memory safe while preserving crisp >960px analysis detail.
+      if (Math.max(bitmap.width, bitmap.height) > 2200) {
+        const targetLongEdge = 1600;
+        const resized = await createImageBitmap(
+          file,
+          bitmap.width >= bitmap.height
+            ? { resizeWidth: targetLongEdge, resizeQuality: 'high', imageOrientation: 'from-image' }
+            : { resizeHeight: targetLongEdge, resizeQuality: 'high', imageOrientation: 'from-image' }
+        ).catch(() => null);
+        if (resized) {
+          bitmap.close();
+          return {
+            source: resized,
+            width: resized.width,
+            height: resized.height,
+            cleanup: () => resized.close(),
+          };
+        }
+      }
       return {
         source: bitmap,
         width: bitmap.width,
@@ -2573,7 +2678,7 @@ async function decodeOrientedImageSource(file: Blob): Promise<{
       }
     }
   }
-  const { img, cleanup } = await decodeImageFile(file);
+  const { img, cleanup } = await decodeImageFile(file, fileHint);
   return {
     source: img,
     width: img.naturalWidth || img.width,
@@ -2918,10 +3023,12 @@ export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResul
   // Read magic header bytes from immutable in-memory buffer before decoding
   const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
-    throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
+    throw new Error(
+      'This image format is not supported. Please upload JPG, PNG, WebP, or browser-supported HEIC.'
+    );
   }
 
-  const decoded = await decodeOrientedImageSource(bufferedFile);
+  const decoded = await decodeOrientedImageSource(bufferedFile, { name: file.name, type: file.type });
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
@@ -3486,10 +3593,12 @@ export async function analyzeProductPhoto(
 
   const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
-    throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
+    throw new Error(
+      'This image format is not supported. Please upload JPG, PNG, WebP, or browser-supported HEIC.'
+    );
   }
 
-  const decoded = await decodeOrientedImageSource(bufferedFile);
+  const decoded = await decodeOrientedImageSource(bufferedFile, { name: file.name, type: file.type });
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
@@ -3933,10 +4042,10 @@ export async function analyzeCaptureView(
   const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error(
-      'Unsupported image format. The file does not contain valid JPG, PNG, or WebP image data.'
+      'This image format is not supported. Please upload JPG, PNG, WebP, or browser-supported HEIC.'
     );
   }
-  const decoded = await decodeOrientedImageSource(bufferedFile);
+  const decoded = await decodeOrientedImageSource(bufferedFile, { name: file.name, type: file.type });
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW < 10 || srcH < 10) {

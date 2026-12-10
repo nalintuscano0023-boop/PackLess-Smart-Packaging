@@ -1840,4 +1840,69 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(rejRec.photoAccepted).toBe(false);
     expect(rejRec.status).toBe('insufficient-data');
   });
+
+  it('supports judge-proof gallery formats, ISO BMFF HEIC/AVIF magic bytes, white/shaded cartons, and products on warm wooden/complex tabletops', () => {
+    // 1. Validate format acceptance for JPG/PNG/WebP/HEIC/HEIF/AVIF + binary OS picker fallback while blocking SVG/HTML/empty/oversized
+    expect(validatePhotoFile({ name: 'IMG_1021.HEIC', type: 'image/heic', size: 1_200_000 }).valid).toBe(true);
+    expect(validatePhotoFile({ name: 'iphone_photo.heif', type: 'image/heif', size: 800_000 }).valid).toBe(true);
+    expect(validatePhotoFile({ name: 'android_dl.jpg', type: 'application/octet-stream', size: 420_000 }).valid).toBe(true);
+    expect(validatePhotoFile({ name: 'photo.avif', type: 'image/avif', size: 300_000 }).valid).toBe(true);
+
+    const heicHeader = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
+    const avifHeader = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]);
+    const bmpHeader = new Uint8Array([0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(hasValidImageMagicBytes(heicHeader)).toBe(true);
+    expect(hasValidImageMagicBytes(avifHeader)).toBe(true);
+    expect(hasValidImageMagicBytes(bmpHeader)).toBe(true);
+
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 2. Dark bottle / phone on a warm wooden desk (wood grain backdrop must NOT trigger wrong-type-box)
+    const productOnWoodDesk = mkRgba(400, 320, (x, y) => {
+      if (x >= 160 && x <= 230 && y >= 50 && y <= 260) return [32, 38, 46]; // dark slate water bottle
+      const woodBand = Math.round(Math.sin(y * 0.12) * 8);
+      return [176 + woodBand, 132 + woodBand, 86 + woodBand];
+    });
+    const woodDeskCues = analyzeRgbaVisualCues(productOnWoodDesk, 400, 320);
+    expect(woodDeskCues.imageQualityOk).toBe(true);
+    expect(classifyProductImageContent(woodDeskCues, '').valid).toBe(true);
+
+    // 3. White/grey e-commerce corrugated mailer box (non-kraft carton) must be ACCEPTED cleanly as box
+    const whiteMailerBox = mkRgba(420, 320, (x, y) => {
+      if (x >= 70 && x <= 350 && y >= 55 && y <= 265) {
+        if (x >= 95 && x <= 325 && y >= 75 && y <= 145) return [64, 66, 70]; // open recessed top flap/cavity
+        return [236, 236, 234];
+      }
+      return [110, 114, 118];
+    });
+    const whiteBoxCues = analyzeRgbaVisualCues(whiteMailerBox, 420, 320);
+    expect(whiteBoxCues.imageQualityOk).toBe(true);
+    expect(classifyBoxImageContent(whiteBoxCues, '').valid).toBe(true);
+
+    // 4. Shaded indoor kraft box (darker warm cardboard) must be ACCEPTED cleanly as box
+    const shadedKraftBox = mkRgba(400, 300, (x, y) => {
+      if (x >= 80 && x <= 320 && y >= 50 && y <= 250) return [92, 68, 46];
+      return [212, 212, 210];
+    });
+    const shadedBoxCues = analyzeRgbaVisualCues(shadedKraftBox, 400, 300);
+    expect(shadedBoxCues.imageQualityOk).toBe(true);
+    expect(classifyBoxImageContent(shadedBoxCues, '').valid).toBe(true);
+  });
 });

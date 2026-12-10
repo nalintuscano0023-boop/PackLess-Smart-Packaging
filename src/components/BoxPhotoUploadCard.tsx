@@ -910,13 +910,6 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     );
   };
 
-  const isBrokenMultiView =
-    !isManualBoxMode &&
-    boxReconstruction !== null &&
-    boxReconstruction.status === 'insufficient-data' &&
-    !boxReconstruction.partialDimensionsCm &&
-    !hasStageBUnreliableBoxView &&
-    !onlyMissingBoxRef;
   const dimsMatchCurrentPhoto = Boolean(
     !isManualBoxMode &&
       boxReconstruction?.dimensionsCm &&
@@ -935,8 +928,9 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     : !isManualBoxMode && Object.keys(boxViews).length > 0 && (parsedLength !== null || parsedWidth !== null || parsedHeight !== null)
       ? 'Source: Photo + Manual'
       : 'Source: Manual (User-entered)';
+  // Allow manual dimension confirmation whenever uploaded photos passed Stage A
   const submitBlocked =
-    (!isManualBoxMode && (isBoxAnalyzing || hasStageARejectedBoxView || isBrokenMultiView)) ||
+    (!isManualBoxMode && (isBoxAnalyzing || hasStageARejectedBoxView)) ||
     missingLength ||
     missingWidth ||
     missingHeight;

@@ -145,6 +145,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   const [loadingSlot, setLoadingSlot] = useState<CaptureViewId | null>(null);
   const [loadingDemoId, setLoadingDemoId] = useState<string | null>(null);
   const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [slotError, setSlotError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const clearEpochRef = useRef(0);
@@ -604,8 +605,8 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
 
         <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
           {targetKind === 'box'
-            ? 'Upload 1 to 4 box photos with the reference marker flat beside the box. Add 2+ angles (open/interior top & side) for automatic 3D calculation.'
-            : 'Upload 1 to 4 product photos with the reference marker flat beside the item. Add 2+ angles for automatic 3D depth estimation.'}
+            ? 'Upload 1 box photo (more angles optional). Include a card/ruler for auto-sizing, or enter internal dimensions below.'
+            : 'Upload 1 product photo (more angles optional). Include a card/ruler for auto-sizing, or enter product dimensions below.'}
         </p>
       </div>
 
@@ -613,7 +614,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         ref={addInputRef}
         type="file"
         multiple
-        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,image/bmp,image/gif,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.gif"
         className="hidden"
         aria-label={
           targetKind === 'box'
@@ -633,19 +634,31 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           type="button"
           disabled={isProcessing}
           onClick={() => addInputRef.current?.click()}
-          onDragOver={(e) => e.preventDefault()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isProcessing) setIsDragOver(true);
+          }}
+          onDragLeave={() => setIsDragOver(false)}
           onDrop={(e) => {
             e.preventDefault();
+            setIsDragOver(false);
+            if (isProcessing) return;
             const picked = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
             void handleAddFiles(picked, addInputRef.current);
           }}
-          className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)] hover:bg-[var(--bg-surface)] px-4 py-5 text-center transition-colors flex flex-col items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+          className={`w-full rounded-lg border border-dashed px-4 py-5 text-center transition-colors flex flex-col items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+            isDragOver
+              ? 'border-[var(--brand-primary)] bg-[var(--bg-sage)]/55'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)] hover:bg-[var(--bg-surface)]'
+          }`}
         >
           {isProcessing ? (
             <>
               <Loader2 className="w-5 h-5 animate-spin text-[var(--brand-text)]" />
               <span className="text-xs font-medium text-[var(--text-primary)]">
-                Calibrating photo…
+                {targetKind === 'box'
+                  ? 'Analysing your cardboard box photo...'
+                  : 'Analysing your product photo...'}
               </span>
             </>
           ) : (
@@ -657,17 +670,25 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                   : 'Upload Product Photo (1–4)'}
               </span>
               <span className="text-[11px] text-[var(--text-secondary)]">
-                Start with 1 photo — drag & drop or click to upload up to 4 angles
+                Click or drag &amp; drop a photo (JPG, PNG, WebP, or HEIC)
               </span>
             </>
           )}
         </button>
       ) : (
         <div
-          className="space-y-2"
-          onDragOver={(e) => e.preventDefault()}
+          className={`space-y-2 rounded-lg transition-colors ${
+            isDragOver ? 'ring-2 ring-[var(--brand-primary)]/40 bg-[var(--bg-sage)]/20 p-1 -m-1' : ''
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isProcessing) setIsDragOver(true);
+          }}
+          onDragLeave={() => setIsDragOver(false)}
           onDrop={(e) => {
             e.preventDefault();
+            setIsDragOver(false);
+            if (isProcessing) return;
             const picked = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
             void handleAddFiles(picked, addInputRef.current);
           }}
@@ -705,7 +726,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       inputRefs.current[slotId] = el;
                     }}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,image/bmp,image/gif,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.gif"
                     className="hidden"
                     aria-label={replaceAriaLabel}
                     onChange={(e) => {
@@ -760,7 +781,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                   {isBusy ? (
                     <div className="py-4 flex flex-col items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <Loader2 className="w-4 h-4 animate-spin text-[var(--brand-text)]" />
-                      <span>Calibrating...</span>
+                      <span>Analysing...</span>
                     </div>
                   ) : (
                     <div className="space-y-1 pt-1">
@@ -856,28 +877,36 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       {loadingSlot && (
         <div className="rounded-lg border border-[var(--border-sage)] bg-[var(--bg-sage)]/45 px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] flex items-center gap-1.5">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-text)] shrink-0" />
-          <span>Processing photo and recalculating calibrated dimensions…</span>
+          <span>
+            {targetKind === 'box'
+              ? 'Analysing your cardboard box photo and updating dimensions…'
+              : 'Analysing your product photo and updating dimensions…'}
+          </span>
         </div>
       )}
 
-      {/* Inline View Error (only Stage A unreadable/wrong-type errors or calibration errors) */}
-      {(slotError ||
-        stageARejectedSlot?.errorMessage ||
-        (stageBAttentionSlot && stageBAttentionSlot.rejectedReason !== 'cropped'
-          ? stageBAttentionSlot.errorMessage
-          : null)) && (
+      {/* Inline View Error (Stage A unreadable/wrong-type in Rose red; Stage B calibration issues in Amber with manual fallback guidance) */}
+      {(slotError || stageARejectedSlot?.errorMessage) ? (
         <div
           role="alert"
           className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rose-text)] flex items-start gap-1.5"
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{slotError ?? stageARejectedSlot?.errorMessage}</span>
+        </div>
+      ) : stageBAttentionSlot &&
+        stageBAttentionSlot.rejectedReason !== 'cropped' &&
+        stageBAttentionSlot.errorMessage ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-2.5 py-1.5 text-[11px] text-[var(--amber-text)] flex items-start gap-1.5"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>
-            {slotError ??
-              stageARejectedSlot?.errorMessage ??
-              stageBAttentionSlot?.errorMessage}
+            Photo uploaded successfully. {stageBAttentionSlot.errorMessage} You can still enter Length, Breadth and Height manually below.
           </span>
         </div>
-      )}
+      ) : null}
 
       {reconstruction && uploadedCount > 0 && (
         <div

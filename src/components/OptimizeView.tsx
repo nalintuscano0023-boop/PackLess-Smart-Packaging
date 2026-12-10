@@ -633,10 +633,9 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   const isProductCalibrationMissingOnly =
     hasActiveProductViews &&
     !isProductPhotoRejected &&
-    Boolean(stageBIncompleteProductView || missingRefProductView) &&
     !productReconstruction?.dimensionsCm &&
     !isProductPartialOneView &&
-    (productReconstruction?.crossViewDiscrepancyPct ?? null) === null;
+    Boolean(stageBIncompleteProductView || missingRefProductView || productReconstruction?.status === 'insufficient-data');
   const productLineageBroken =
     !isManualProductMode &&
     (product.measurementLineage?.processingStatus === 'failed' ||
