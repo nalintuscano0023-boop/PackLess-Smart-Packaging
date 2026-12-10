@@ -1592,7 +1592,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   type="button"
                   onClick={handleSaveCurrentProduct}
                   disabled={liveValidationErrors.length > 0 || (!isManualProductMode && isProductPhotoRejected)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-text)] hover:underline disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-text)] hover:underline disabled:text-[var(--text-secondary)] disabled:no-underline disabled:cursor-not-allowed cursor-pointer"
                 >
                   <PackagePlus className="w-3.5 h-3.5" />
                   {justSavedProduct ? 'Saved' : 'Save product'}
@@ -1745,7 +1745,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                           <img
                             src={thumb}
                             alt=""
-                            className="w-7 h-6 rounded object-cover border border-[var(--border-default)] shrink-0 bg-[#f5f3ee]"
+                            className="w-7 h-6 rounded object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface-subtle)]"
                           />
                         )}
                         <span className="font-medium text-[var(--text-primary)] truncate">
@@ -1821,7 +1821,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                 type="button"
                 onClick={handleOneClickOptimize}
                 disabled={isCalculating || isAnalyzingPhotos || isPhotoGateBlocked}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-white py-3.5 px-5 text-base font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 {isCalculating ? (
                   <>
@@ -2028,7 +2028,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                       <img
                         src={getBoxThumb(result.recommended.box)}
                         alt={`${result.recommended.box.name} photo`}
-                        className="w-16 h-16 rounded-lg object-cover border border-[var(--border-sage)] shrink-0 bg-[#f5f3ee]"
+                        className="w-16 h-16 rounded-lg object-cover border border-[var(--border-sage)] shrink-0 bg-[var(--bg-surface-subtle)]"
                       />
                     )}
                     <div className="space-y-1">
@@ -2179,7 +2179,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                         </div>
                         <div className="h-2 rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-slate-400 dark:bg-slate-500 transition-all"
+                            className="h-full rounded-full bg-[#C58A45] dark:bg-[#C58A45]/90 transition-all"
                             style={{ width: `${baseBarPct}%` }}
                           />
                         </div>

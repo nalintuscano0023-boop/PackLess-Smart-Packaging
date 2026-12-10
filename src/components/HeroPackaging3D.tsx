@@ -70,7 +70,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(isDark ? '#18241d' : '#eef3ef');
+    scene.background = new THREE.Color(isDark ? '#16201A' : '#E8F0E9');
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
     camera.position.copy(defaultCamPos);
@@ -93,8 +93,8 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
     const grid = new THREE.GridHelper(
       10,
       14,
-      isDark ? '#32483a' : '#c3d3c7',
-      isDark ? '#233128' : '#dce6de'
+      isDark ? '#2D3F33' : '#BDD1C1',
+      isDark ? '#1F2C24' : '#D6E4D8'
     );
     scene.add(grid);
 
@@ -106,9 +106,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyEdges,
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#9aa89f' : '#848f87',
+          color: isDark ? '#DFAB69' : '#C58A45',
           transparent: true,
-          opacity: isDark ? 0.55 : 0.45,
+          opacity: isDark ? 0.65 : 0.72,
         })
       )
     );
@@ -119,9 +119,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       legacyGeo,
       trackMat(
         new THREE.MeshBasicMaterial({
-          color: isDark ? '#6f7d73' : '#9aa59d',
+          color: isDark ? '#5C4A33' : '#C58A45',
           transparent: true,
-          opacity: isDark ? 0.08 : 0.06,
+          opacity: isDark ? 0.1 : 0.08,
           depthWrite: false,
         })
       )
@@ -135,7 +135,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       recGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: isDark ? '#3c7651' : '#cfe2d4',
+          color: isDark ? '#26533D' : '#E8F0E9',
           transparent: true,
           opacity: isDark ? 0.34 : 0.42,
           roughness: 0.75,
@@ -151,7 +151,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(recGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#6ee7a0' : '#14532d',
+          color: isDark ? '#84CAA2' : '#123D2B',
         })
       )
     );
@@ -164,9 +164,9 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       trackGeo(new THREE.EdgesGeometry(cushGeo)),
       trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#4ade80' : '#16a34a',
+          color: isDark ? '#DFAB69' : '#C58A45',
           transparent: true,
-          opacity: 0.65,
+          opacity: 0.7,
         })
       )
     );
@@ -179,7 +179,7 @@ export const HeroPackaging3D: React.FC<HeroPackaging3DProps> = ({
       prodGeo,
       trackMat(
         new THREE.MeshStandardMaterial({
-          color: isDark ? '#14b8a6' : '#0f766e',
+          color: isDark ? '#2E7D57' : '#123D2B',
           roughness: 0.4,
           metalness: 0.1,
         })

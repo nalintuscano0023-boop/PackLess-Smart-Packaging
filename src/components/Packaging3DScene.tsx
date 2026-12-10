@@ -104,7 +104,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(isDark ? '#141916' : '#F7F6F2');
+    scene.background = new THREE.Color(isDark ? '#121714' : '#F7F5EF');
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     cameraRef.current = camera;
@@ -121,7 +121,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     const ambient = new THREE.AmbientLight('#ffffff', isDark ? 1.05 : 0.85);
     const keyLight = new THREE.DirectionalLight('#fffdf8', isDark ? 1.15 : 0.95);
     keyLight.position.set(6, 10, 7);
-    const fillLight = new THREE.DirectionalLight(isDark ? '#b7d9c3' : '#e6f0ea', isDark ? 0.6 : 0.45);
+    const fillLight = new THREE.DirectionalLight(isDark ? '#9DC5AD' : '#E8F0E9', isDark ? 0.6 : 0.45);
     fillLight.position.set(-6, 4, -5);
     scene.add(ambient, keyLight, fillLight);
 
@@ -129,8 +129,8 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
     const grid = new THREE.GridHelper(
       16,
       24,
-      isDark ? '#324137' : '#d6d3cb',
-      isDark ? '#222b25' : '#eae7e0'
+      isDark ? '#2D3B31' : '#CCC8BD',
+      isDark ? '#1F2922' : '#EAE6DC'
     );
     grid.position.y = 0;
     scene.add(grid);
@@ -156,11 +156,11 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         new THREE.MeshStandardMaterial({
           color: isDark
             ? isRec
-              ? '#243a2c'
-              : '#282d2a'
+              ? '#1E3527'
+              : '#252B27'
             : isRec
-              ? '#dbe9df'
-              : '#e6e2d8',
+              ? '#E8F0E9'
+              : '#EDE9DF',
           roughness: 0.9,
           metalness: 0.02,
         })
@@ -175,13 +175,13 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         new THREE.MeshStandardMaterial({
           color: isDark
             ? isRec
-              ? '#3c7651'
-              : '#5b635e'
+              ? '#2A5C42'
+              : '#56615A'
             : isRec
-              ? '#c6decb'
-              : '#d5cfc2',
+              ? '#D6E4D8'
+              : '#DDD8CD',
           transparent: true,
-          opacity: isDark ? (isRec ? 0.24 : 0.18) : isRec ? 0.24 : 0.22,
+          opacity: isDark ? (isRec ? 0.24 : 0.18) : isRec ? 0.28 : 0.22,
           roughness: 0.8,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -197,15 +197,15 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         new THREE.LineBasicMaterial({
           color: isDark
             ? isRec
-              ? '#6ee7a0'
+              ? '#84CAA2'
               : isRejected
-                ? '#f87171'
-                : '#9aa59d'
+                ? '#F87171'
+                : '#9BA89F'
             : isRec
-              ? '#14532d'
+              ? '#123D2B'
               : isRejected
-                ? '#b91c1c'
-                : '#646b65',
+                ? '#9E1C28'
+                : '#56615A',
           transparent: true,
           opacity: isRec ? 0.95 : 0.78,
         })
@@ -225,11 +225,11 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         new THREE.MeshStandardMaterial({
           color: isRejected
             ? isDark
-              ? '#ef4444'
-              : '#dc2626'
+              ? '#EF4444'
+              : '#B91C1C'
             : isDark
-              ? '#14b8a6'
-              : '#0f766e',
+              ? '#2E7D57'
+              : '#123D2B',
           roughness: 0.45,
           metalness: 0.08,
         })
@@ -241,9 +241,9 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
       const prodEdgeGeo = trackGeo(new THREE.EdgesGeometry(prodGeo));
       const prodEdgeMat = trackMat(
         new THREE.LineBasicMaterial({
-          color: isDark ? '#e2e8f0' : '#0f172a',
+          color: isDark ? '#DCE6DF' : '#202923',
           transparent: true,
-          opacity: isDark ? 0.35 : 0.35,
+          opacity: isDark ? 0.35 : 0.38,
         })
       );
       const prodEdgeLine = new THREE.LineSegments(prodEdgeGeo, prodEdgeMat);
@@ -259,7 +259,7 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         const envGeo = trackGeo(new THREE.BoxGeometry(cL, cH, cW));
         const envMat = trackMat(
           new THREE.MeshBasicMaterial({
-            color: isDark ? '#4ade80' : '#22c55e',
+            color: isDark ? '#DFAB69' : '#C58A45',
             transparent: true,
             opacity: isDark ? 0.16 : 0.14,
             depthWrite: false,
@@ -272,9 +272,9 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         const envEdgeGeo = trackGeo(new THREE.EdgesGeometry(envGeo));
         const envEdgeMat = trackMat(
           new THREE.LineBasicMaterial({
-            color: isDark ? '#4ade80' : '#15803d',
+            color: isDark ? '#DFAB69' : '#C58A45',
             transparent: true,
-            opacity: isDark ? 0.65 : 0.55,
+            opacity: isDark ? 0.7 : 0.65,
           })
         );
         const envEdge = new THREE.LineSegments(envEdgeGeo, envEdgeMat);
@@ -528,14 +528,14 @@ export const Packaging3DScene: React.FC<Packaging3DSceneProps> = ({
         <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
           <div className="flex flex-wrap items-center gap-3 bg-[var(--bg-surface)]/90 border border-[var(--border-default)] rounded-md px-2.5 py-1">
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#0f766e] dark:bg-[#14b8a6] inline-block" /> Product
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#123D2B] dark:bg-[#2E7D57] inline-block" /> Product
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#22c55e]/40 border border-[#15803d] dark:border-[#4ade80] inline-block" />{' '}
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#C58A45]/35 border border-[#C58A45] dark:border-[#DFAB69] inline-block" />{' '}
               Protection Gap
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#c6decb] dark:bg-[#3c7651] border border-[#14532d] dark:border-[#6ee7a0] inline-block" />{' '}
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#E8F0E9] dark:bg-[#2A5C42] border border-[#123D2B] dark:border-[#84CAA2] inline-block" />{' '}
               Box Boundary
             </span>
           </div>

@@ -2,47 +2,49 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-canvas: #f7f6f2;
-  --bg-surface: #ffffff;
-  --bg-surface-subtle: #f2f1ec;
-  --bg-sage: #eef3ef;
-  --bg-sage-strong: #dce8df;
-  --border-default: #e6e3dc;
-  --border-strong: #d4d0c7;
-  --border-sage: #c3d8c9;
-  --text-primary: #181a18;
-  --text-secondary: #5c645e;
-  --brand-primary: #14532d;
-  --brand-primary-hover: #114224;
-  --brand-text: #14532d;
-  --amber-bg: #fef3c7;
-  --amber-border: #fcd34d;
-  --amber-text: #92400e;
-  --rose-bg: #ffe4e6;
-  --rose-border: #fecdd3;
-  --rose-text: #9f1239;
+  --bg-canvas: #F7F5EF;
+  --bg-surface: #FFFFFF;
+  --bg-surface-subtle: #F0EDE4;
+  --bg-sage: #E8F0E9;
+  --bg-sage-strong: #D6E4D8;
+  --border-default: #E2DFD6;
+  --border-strong: #CCC8BD;
+  --border-sage: #BDD1C1;
+  --text-primary: #202923;
+  --text-secondary: #56615A;
+  --brand-primary: #123D2B;
+  --brand-primary-hover: #0C2B1E;
+  --brand-text: #123D2B;
+  --brand-accent-amber: #C58A45;
+  --amber-bg: #FAF2E6;
+  --amber-border: #DEC198;
+  --amber-text: #7D5322;
+  --rose-bg: #FCECED;
+  --rose-border: #F4C4C7;
+  --rose-text: #9E1C28;
 }
 
 :root.dark {
-  --bg-canvas: #111512;
-  --bg-surface: #191f1b;
-  --bg-surface-subtle: #212924;
-  --bg-sage: #1c2c22;
-  --bg-sage-strong: #253d2e;
-  --border-default: #2c3630;
-  --border-strong: #3a473f;
-  --border-sage: #35543f;
-  --text-primary: #edf2ed;
-  --text-secondary: #9ba89f;
-  --brand-primary: #246c43;
-  --brand-primary-hover: #2c7f4f;
-  --brand-text: #73c794;
-  --amber-bg: #2a2212;
-  --amber-border: #604819;
-  --amber-text: #fbbf24;
-  --rose-bg: #2d171c;
-  --rose-border: #642834;
-  --rose-text: #fda4af;
+  --bg-canvas: #121714;
+  --bg-surface: #1A211C;
+  --bg-surface-subtle: #222B25;
+  --bg-sage: #1D2E23;
+  --bg-sage-strong: #273F30;
+  --border-default: #2D3830;
+  --border-strong: #3C4A40;
+  --border-sage: #31533F;
+  --text-primary: #F2F5F2;
+  --text-secondary: #A6B2AA;
+  --brand-primary: #1E5D42;
+  --brand-primary-hover: #267050;
+  --brand-text: #84CAA2;
+  --brand-accent-amber: #C58A45;
+  --amber-bg: #292014;
+  --amber-border: #6D5029;
+  --amber-text: #DFAB69;
+  --rose-bg: #2D171A;
+  --rose-border: #662A32;
+  --rose-text: #FCA5A5;
 }
 
 @layer base {

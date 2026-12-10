@@ -261,7 +261,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
                   </div>
                   <div className="h-3.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                     <div
-                      className="h-full bg-[#8b948e] rounded-full transition-all"
+                      className="h-full bg-[#C58A45] dark:bg-[#C58A45]/90 rounded-full transition-all"
                       style={{
                         width: `${(summary.totalBaselineAreaCm2 / maxArea) * 100}%`,
                       }}
@@ -303,7 +303,7 @@ export const ImpactReportView: React.FC<ImpactReportViewProps> = ({
                   </div>
                   <div className="h-3.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden">
                     <div
-                      className="h-full bg-[#8b948e] rounded-full transition-all"
+                      className="h-full bg-[#C58A45] dark:bg-[#C58A45]/90 rounded-full transition-all"
                       style={{
                         width: `${(summary.totalBaselineVolumeCm3 / maxVol) * 100}%`,
                       }}

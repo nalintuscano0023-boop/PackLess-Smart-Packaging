@@ -191,7 +191,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
             type="button"
             onClick={() => setHasOptimized(true)}
             disabled={batchInputs.length === 0}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer self-start"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer self-start"
           >
             <Play className="w-3.5 h-3.5" />
             Optimize Batch ({batchInputs.length})
@@ -294,7 +294,7 @@ export const BatchOptimizePanel: React.FC<BatchOptimizePanelProps> = ({
                     type="button"
                     onClick={handleConfirmBatchAllocation}
                     disabled={!hasAllocatableStock}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
                     Allocate Simulated Stock

@@ -44,13 +44,13 @@ const HeroSvgFallback: React.FC = () => {
           width="250"
           height="140"
           rx="4"
-          fill={isDark ? '#2c3630' : '#e6e3dc'}
-          fillOpacity="0.35"
-          stroke={isDark ? '#9aa89f' : '#848f87'}
+          fill={isDark ? '#241E16' : '#F7F5EF'}
+          fillOpacity="0.6"
+          stroke="#C58A45"
           strokeDasharray="5 4"
           strokeWidth="1.5"
         />
-        <text x="45" y="34" fontSize="10" fill={isDark ? '#9ba89f' : '#5c645e'} fontWeight="600">
+        <text x="45" y="34" fontSize="10" fill={isDark ? '#DFAB69' : '#7D5322'} fontWeight="600">
           Oversized Box (Wasted Empty Space)
         </text>
         <rect
@@ -59,13 +59,13 @@ const HeroSvgFallback: React.FC = () => {
           width="170"
           height="62"
           rx="4"
-          fill={isDark ? '#253d2e' : '#cfe2d4'}
-          fillOpacity="0.7"
-          stroke={isDark ? '#6ee7a0' : '#14532d'}
+          fill={isDark ? '#1D2E23' : '#E8F0E9'}
+          fillOpacity="0.85"
+          stroke={isDark ? '#84CAA2' : '#123D2B'}
           strokeWidth="2"
         />
-        <rect x="92" y="78" width="136" height="34" rx="2" fill={isDark ? '#14b8a6' : '#0f766e'} />
-        <text x="160" y="99" textAnchor="middle" fontSize="10" fill="#ffffff" fontWeight="600">
+        <rect x="92" y="78" width="136" height="34" rx="2" fill={isDark ? '#2E7D57' : '#123D2B'} />
+        <text x="160" y="99" textAnchor="middle" fontSize="10" fill="#FFFFFF" fontWeight="600">
           Properly Fitted Box + Protection
         </text>
       </svg>
@@ -159,8 +159,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="56"
                     height="44"
                     rx="3"
-                    fill={isDark ? '#2a332d' : '#e6e3dc'}
-                    stroke={isDark ? '#8b9990' : '#848f87'}
+                    fill={isDark ? '#241E16' : '#F7F5EF'}
+                    stroke="#C58A45"
                     strokeDasharray="3 2"
                     strokeWidth="1.5"
                   />
@@ -170,7 +170,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="20"
                     height="14"
                     rx="2"
-                    fill={isDark ? '#14b8a6' : '#0f766e'}
+                    fill={isDark ? '#2E7D57' : '#123D2B'}
                   />
                 </svg>
                 <div className="min-w-0">
@@ -191,8 +191,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="36"
                     height="28"
                     rx="3"
-                    fill={isDark ? '#253d2e' : '#cfe2d4'}
-                    stroke={isDark ? '#6ee7a0' : '#14532d'}
+                    fill={isDark ? '#273F30' : '#E8F0E9'}
+                    stroke={isDark ? '#84CAA2' : '#123D2B'}
                     strokeWidth="1.8"
                   />
                   <rect
@@ -201,7 +201,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     width="26"
                     height="18"
                     rx="2"
-                    fill={isDark ? '#14b8a6' : '#0f766e'}
+                    fill={isDark ? '#2E7D57' : '#123D2B'}
                   />
                 </svg>
                 <div className="min-w-0">

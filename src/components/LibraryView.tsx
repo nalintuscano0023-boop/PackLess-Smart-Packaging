@@ -614,7 +614,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           <img
                             src={boxPhotos[box.id] ?? box.photoAssetPath}
                             alt={`${box.name} photo`}
-                            className="w-12 h-12 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[#f5f3ee]"
+                            className="w-12 h-12 rounded-md object-cover border border-[var(--border-default)] shrink-0 bg-[var(--bg-surface-subtle)]"
                           />
                         )}
                         <div className="min-w-0">

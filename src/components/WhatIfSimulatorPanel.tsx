@@ -317,7 +317,7 @@ export const WhatIfSimulatorPanel: React.FC<WhatIfSimulatorPanelProps> = ({
           type="button"
           onClick={handleSaveToLibrary}
           disabled={!hasValidDims || !whatIfEval || whatIfEval.status === 'rejected'}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 text-xs font-semibold cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:cursor-not-allowed text-white py-2.5 text-xs font-semibold cursor-pointer"
         >
           <PackagePlus className="w-4 h-4" />
           {savedNotice ? 'Added to Packaging Library' : 'Save Hypothetical Box to Library'}

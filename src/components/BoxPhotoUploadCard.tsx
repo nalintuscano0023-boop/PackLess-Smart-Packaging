@@ -1062,7 +1062,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
                 type="button"
                 onClick={handleApplyManualStamp}
                 disabled={!stampInput.trim()}
-                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:opacity-40 text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-sage)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:cursor-not-allowed text-xs font-semibold text-[var(--brand-text)] cursor-pointer shrink-0"
               >
                 Extract
               </button>
@@ -1321,7 +1321,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         <button
           type="submit"
           disabled={submitBlocked}
-          className="flex-1 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
+          className="flex-1 rounded-lg border border-transparent bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:bg-[var(--bg-surface-subtle)] disabled:text-[var(--text-secondary)] disabled:border-[var(--border-strong)] disabled:shadow-none disabled:cursor-not-allowed text-white py-2.5 px-4 text-sm font-semibold shadow-xs transition-colors cursor-pointer"
         >
           {!isManualBoxMode && isBoxAnalyzing
             ? 'Analyzing Photo…'

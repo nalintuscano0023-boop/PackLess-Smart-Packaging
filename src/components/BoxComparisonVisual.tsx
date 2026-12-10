@@ -172,26 +172,26 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
   const isRec = accent === 'recommended';
   const boxStroke = isDark
     ? isRec
-      ? '#6ee7a0'
-      : '#9aa59d'
+      ? '#84CAA2'
+      : '#9BA89F'
     : isRec
-      ? '#15803D'
-      : '#64748B';
+      ? '#123D2B'
+      : '#56615A';
   const boxFill = isDark
     ? isRec
-      ? 'rgba(74, 222, 128, 0.08)'
-      : 'rgba(154, 165, 157, 0.12)'
+      ? 'rgba(132, 202, 162, 0.08)'
+      : 'rgba(155, 168, 159, 0.12)'
     : isRec
-      ? 'rgba(22, 163, 74, 0.06)'
-      : 'rgba(148, 163, 184, 0.12)';
+      ? 'rgba(18, 61, 43, 0.06)'
+      : 'rgba(86, 97, 90, 0.08)';
   const floorFill = isDark
     ? isRec
-      ? 'rgba(74, 222, 128, 0.14)'
-      : 'rgba(154, 165, 157, 0.18)'
+      ? 'rgba(132, 202, 162, 0.14)'
+      : 'rgba(155, 168, 159, 0.18)'
     : isRec
-      ? 'rgba(22, 163, 74, 0.12)'
-      : 'rgba(148, 163, 184, 0.18)';
-  const labelColor = isDark ? '#9ba89f' : '#475569';
+      ? 'rgba(232, 240, 233, 0.72)'
+      : 'rgba(247, 245, 239, 0.85)';
+  const labelColor = isDark ? '#A6B2AA' : '#56615A';
 
   return (
     <svg
@@ -207,25 +207,25 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
 
       {/* Protective clearance halo */}
       {evaluation.status !== 'rejected' && (
-        <g opacity={0.7}>
+        <g opacity={0.78}>
           <polygon
             points={ptsToStr(envFaces.top)}
-            fill="rgba(34, 197, 94, 0.10)"
-            stroke="#16A34A"
+            fill="rgba(197, 138, 69, 0.14)"
+            stroke="#C58A45"
             strokeWidth={1}
             strokeDasharray="3 2"
           />
           <polygon
             points={ptsToStr(envFaces.frontLeft)}
-            fill="rgba(34, 197, 94, 0.08)"
-            stroke="#16A34A"
+            fill="rgba(197, 138, 69, 0.10)"
+            stroke="#C58A45"
             strokeWidth={0.9}
             strokeDasharray="3 2"
           />
           <polygon
             points={ptsToStr(envFaces.frontRight)}
-            fill="rgba(34, 197, 94, 0.08)"
-            stroke="#16A34A"
+            fill="rgba(197, 138, 69, 0.10)"
+            stroke="#C58A45"
             strokeWidth={0.9}
             strokeDasharray="3 2"
           />
@@ -235,22 +235,22 @@ const SingleBoxIsoSvg: React.FC<SingleBoxIsoSvgProps> = ({
       {/* Product solid prism */}
       <polygon
         points={ptsToStr(prodFaces.frontLeft)}
-        fill={evaluation.status === 'rejected' ? '#F43F5E' : '#0F766E'}
-        stroke="#0F172A"
+        fill={evaluation.status === 'rejected' ? '#9E1C28' : isDark ? '#267050' : '#123D2B'}
+        stroke="#202923"
         strokeWidth={1}
         strokeOpacity={0.45}
       />
       <polygon
         points={ptsToStr(prodFaces.frontRight)}
-        fill={evaluation.status === 'rejected' ? '#E11D48' : '#115E59'}
-        stroke="#0F172A"
+        fill={evaluation.status === 'rejected' ? '#7F1620' : isDark ? '#1E5D42' : '#0C2B1E'}
+        stroke="#202923"
         strokeWidth={1}
         strokeOpacity={0.45}
       />
       <polygon
         points={ptsToStr(prodFaces.top)}
-        fill={evaluation.status === 'rejected' ? '#FB7185' : '#14B8A6'}
-        stroke="#0F172A"
+        fill={evaluation.status === 'rejected' ? '#C93B47' : isDark ? '#3A8B66' : '#1E5D42'}
+        stroke="#202923"
         strokeWidth={1}
         strokeOpacity={0.45}
       />
@@ -313,21 +313,21 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
   const isRec = accent === 'recommended';
   const boxStroke = isDark
     ? isRec
-      ? '#6ee7a0'
-      : '#9aa59d'
+      ? '#84CAA2'
+      : '#9BA89F'
     : isRec
-      ? '#15803D'
-      : '#64748B';
+      ? '#123D2B'
+      : '#56615A';
   const boxRectFill = isDark
     ? isRec
-      ? '#1c2c22'
-      : '#212924'
+      ? '#1D2E23'
+      : '#222B25'
     : isRec
-      ? '#ECFDF5'
-      : '#F1F5F9';
-  const prodFill = evaluation.status === 'rejected' ? '#E11D48' : isDark ? '#14b8a6' : '#0D9488';
-  const labelColor = isDark ? '#9ba89f' : '#475569';
-  const marginTextColor = isDark ? '#edf2ed' : '#334155';
+      ? '#E8F0E9'
+      : '#F7F5EF';
+  const prodFill = evaluation.status === 'rejected' ? '#9E1C28' : isDark ? '#2E7D57' : '#123D2B';
+  const labelColor = isDark ? '#A6B2AA' : '#56615A';
+  const marginTextColor = isDark ? '#F2F5F2' : '#202923';
 
   // Top-down view on left (L x W), Front view on right (L x H)
   const panelW = 132;
@@ -385,8 +385,8 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
           y={centerY - topEnvH / 2}
           width={topEnvW}
           height={topEnvH}
-          fill="rgba(34, 197, 94, 0.14)"
-          stroke="#16A34A"
+          fill="rgba(197, 138, 69, 0.16)"
+          stroke="#C58A45"
           strokeWidth={1}
           strokeDasharray="3 2"
           rx={2}
@@ -419,8 +419,8 @@ const SingleBox2DSvg: React.FC<SingleBox2DSvgProps> = ({
           y={centerY - frontEnvH / 2}
           width={frontEnvW}
           height={frontEnvH}
-          fill="rgba(34, 197, 94, 0.14)"
-          stroke="#16A34A"
+          fill="rgba(197, 138, 69, 0.16)"
+          stroke="#C58A45"
           strokeWidth={1}
           strokeDasharray="3 2"
           rx={2}
@@ -483,30 +483,30 @@ const VolumeBreakdownBar: React.FC<VolumeBreakdownBarProps> = ({ evaluation }) =
       </div>
       <div className="h-2.5 w-full rounded-full bg-[var(--bg-surface-subtle)] overflow-hidden flex border border-[var(--border-default)]">
         <div
-          className="bg-teal-600 dark:bg-teal-500 h-full transition-all"
+          className="bg-[#123D2B] dark:bg-[#2E7D57] h-full transition-all"
           style={{ width: `${prodPct}%` }}
           title={`Product: ${prodPct.toFixed(1)}%`}
         />
         <div
-          className="bg-emerald-400/70 dark:bg-emerald-500/60 h-full transition-all"
+          className="bg-[#8BB89C] dark:bg-[#5E9474] h-full transition-all"
           style={{ width: `${cushionPct}%` }}
           title={`Protection space: ${cushionPct.toFixed(1)}%`}
         />
         <div
-          className="bg-amber-300/75 dark:bg-amber-500/45 h-full transition-all"
+          className="bg-[#C58A45]/75 dark:bg-[#C58A45]/70 h-full transition-all"
           style={{ width: `${voidPct}%` }}
           title={`Empty space: ${voidPct.toFixed(1)}%`}
         />
       </div>
       <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block" /> Product
+          <span className="w-2 h-2 rounded-xs bg-[#123D2B] dark:bg-[#2E7D57] inline-block" /> Product
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-emerald-400/70 dark:bg-emerald-500/60 inline-block" /> Protection
+          <span className="w-2 h-2 rounded-xs bg-[#8BB89C] dark:bg-[#5E9474] inline-block" /> Protection
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-xs bg-amber-300/75 dark:bg-amber-500/45 inline-block" /> Empty Space
+          <span className="w-2 h-2 rounded-xs bg-[#C58A45]/75 dark:bg-[#C58A45]/70 inline-block" /> Empty Space
         </span>
       </div>
     </div>
