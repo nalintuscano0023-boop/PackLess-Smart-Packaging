@@ -1616,9 +1616,9 @@ export function measureImageSharpness(
   } else if (
     lumSpan >= 24 &&
     edgeCount >= 10 &&
-    strongEdgeAcuity < 0.19 &&
-    edgeAcuity < 0.22 &&
-    (maxAbsLap < 10 || (normMaxLap < 0.08 && sharpEdgeRatio < 0.1 && edgeLapVariance < 38))
+    strongEdgeAcuity < 0.16 &&
+    edgeAcuity < 0.19 &&
+    (maxAbsLap < 6.5 || (normMaxLap < 0.065 && sharpEdgeRatio < 0.08 && edgeLapVariance < 28))
   ) {
     isSevereBlur = true;
     blurReason =
@@ -2060,7 +2060,7 @@ export function analyzeRgbaVisualCues(
         // the backdrop (or the backdrop itself is kraft/cardboard filling the frame), so products on
         // warm wooden desks or complex indoor tables never get misclassified as cardboard boxes.
         const isKraftForeground = inInterior && kraft && (effectiveBackdropDiff > 34 || backdropIsKraft);
-        if (bgDiff > 50 || isKraftForeground) {
+        if (bgDiff > 42 || isKraftForeground) {
           fgPixels++;
           if (kraft) {
             fgCardboardPixels++;
@@ -2212,7 +2212,11 @@ export function analyzeRgbaVisualCues(
 
   const cardboardToneDetected = cardboardRatio >= 0.12 || cardboardFgRatio >= 0.24;
   const hasForegroundBounds = imageQualityOk && subjMaxX > subjMinX + 4 && subjMaxY > subjMinY + 4;
-  const boxShapeDetected = (edgeRatio >= 0.005 || fgPixels > totalSamples * 0.07) && hasForegroundBounds;
+  const boxShapeDetected =
+    (edgeRatio >= 0.005 ||
+      fgPixels > totalSamples * 0.07 ||
+      (cardboardToneDetected && cardboardRatio >= 0.45 && edgeRatio >= 0.0012)) &&
+    hasForegroundBounds;
   const foregroundOccupancy = hasForegroundBounds
     ? ((subjMaxX - subjMinX) * (subjMaxY - subjMinY)) / Math.max(1, w * h)
     : 0;

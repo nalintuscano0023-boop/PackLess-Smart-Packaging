@@ -2079,5 +2079,44 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     );
     expect(prodSpecRec.status).toBe('verified');
     expect(prodSpecRec.dimensionsCm).toEqual({ length: 14.8, width: 7.2, height: 0.8 });
+
+    // 6. Minor blur (~1px soft focus) is ACCEPTED, while full-frame close-up kraft box filling 90% of frame passes
+    const sharpBottle = mkRgba(320, 240, (x, y) =>
+      x >= 110 && x <= 210 && y >= 40 && y <= 210 ? [38, 92, 168] : [220, 222, 226]
+    );
+    const minorBlurBottle = new Uint8ClampedArray(sharpBottle.length);
+    for (let y = 0; y < 240; y++) {
+      for (let x = 0; x < 320; x++) {
+        let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const sx = Math.max(0, Math.min(319, x + dx));
+            const sy = Math.max(0, Math.min(239, y + dy));
+            const sIdx = (sy * 320 + sx) * 4;
+            rSum += sharpBottle[sIdx];
+            gSum += sharpBottle[sIdx + 1];
+            bSum += sharpBottle[sIdx + 2];
+            cnt++;
+          }
+        }
+        const dIdx = (y * 320 + x) * 4;
+        minorBlurBottle[dIdx] = Math.round(rSum / cnt);
+        minorBlurBottle[dIdx + 1] = Math.round(gSum / cnt);
+        minorBlurBottle[dIdx + 2] = Math.round(bSum / cnt);
+        minorBlurBottle[dIdx + 3] = 255;
+      }
+    }
+    const minorBlurCues = analyzeRgbaVisualCues(minorBlurBottle, 320, 240);
+    expect(minorBlurCues.imageQualityOk).toBe(true);
+    expect(classifyProductImageContent(minorBlurCues, '').valid).toBe(true);
+
+    const closeupBox = mkRgba(400, 300, (x, y) => {
+      // Box fills 90%+ of frame including corners, with crease/tape edges in interior
+      if (y >= 132 && y <= 140 && x >= 35 && x <= 365) return [110, 82, 52];
+      return [176, 134, 86];
+    });
+    const closeupBoxCues = analyzeRgbaVisualCues(closeupBox, 400, 300);
+    expect(closeupBoxCues.imageQualityOk).toBe(true);
+    expect(classifyBoxImageContent(closeupBoxCues, '').valid).toBe(true);
   });
 });
