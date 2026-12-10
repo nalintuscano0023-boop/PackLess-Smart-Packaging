@@ -1912,6 +1912,10 @@ export function analyzeRgbaVisualCues(
     let subjMaxX = 0;
     let subjMinY = h;
     let subjMaxY = 0;
+    let edgeMinX = w;
+    let edgeMaxX = 0;
+    let edgeMinY = h;
+    let edgeMaxY = 0;
     let rimLeftTotal = 0;
     let rimLeftFg = 0;
     let rimRightTotal = 0;
@@ -1981,8 +1985,16 @@ export function analyzeRgbaVisualCues(
             Math.abs(lum - lumD1)
           ) > 16;
 
-        if (hasEdge) edgePixels++;
         const inInterior = x > w * 0.1 && x < w * 0.9 && y > h * 0.1 && y < h * 0.9;
+        if (hasEdge) {
+          edgePixels++;
+          if (inInterior) {
+            if (x < edgeMinX) edgeMinX = x;
+            if (x > edgeMaxX) edgeMaxX = x;
+            if (y < edgeMinY) edgeMinY = y;
+            if (y > edgeMaxY) edgeMaxY = y;
+          }
+        }
         // Expand foreground bounds cleanly using either backdrop difference OR strong interior edges
         // (supports complex room/table backgrounds and screenshots cleanly).
         if (bgDiff > 50 || (inInterior && hasEdge && effectiveBackdropDiff > 24)) {
@@ -2058,6 +2070,13 @@ export function analyzeRgbaVisualCues(
       (rimTopTotal > 0 && rimTopFg >= Math.max(8, Math.ceil(rimTopTotal * 0.32)) ? 1 : 0) +
       (rimBottomTotal > 0 && rimBottomFg >= Math.max(8, Math.ceil(rimBottomTotal * 0.32)) ? 1 : 0);
     const edgeClippedOnRim = leftClip || rightClip || topClip || bottomClip || multiRimSides >= 2;
+
+    if (subjMaxX <= subjMinX + 4 && edgeMaxX > edgeMinX + 16 && edgeMaxY > edgeMinY + 16 && edgePixels >= Math.max(20, totalSamples * 0.005)) {
+      subjMinX = edgeMinX;
+      subjMaxX = edgeMaxX;
+      subjMinY = edgeMinY;
+      subjMaxY = edgeMaxY;
+    }
 
     return {
       totalSamples,

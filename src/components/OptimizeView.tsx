@@ -88,7 +88,11 @@ interface OptimizeViewProps {
   selectedProductId: string;
   onSelectSavedProduct: (item: SavedProduct) => void;
   savedProducts: SavedProduct[];
-  onSaveProduct: (item: SavedProduct, photoDataUrl?: string | null) => void;
+  onSaveProduct: (
+    item: SavedProduct,
+    photoDataUrl?: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => void;
   onDeleteSavedProduct?: (id: string) => void;
   onDuplicateProduct: (item: SavedProduct) => void;
   onNewBlankProduct: () => void;
@@ -294,14 +298,24 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
   }, [product.length, product.width, product.height]);
 
   useEffect(() => {
-    // Only sync stored product thumbnail when no active 4-view captures exist
+    // Sync stored product thumbnail and any saved multi-view captures when no newer in-progress views exist
     if (selectedProductId && Object.keys(productViewsRef.current).length === 0) {
       const savedEntry = savedProducts.find((p) => p.id === selectedProductId);
       const savedPhoto = boxPhotos[selectedProductId] ?? savedEntry?.photoAssetPath ?? null;
       setProductPhotoUrl(savedPhoto);
       setProductPhotoValid(Boolean(savedPhoto && savedEntry?.hasPhoto !== false));
+      const storedSet = boxCaptureSets[selectedProductId];
+      if (storedSet && Object.keys(storedSet.views).length > 0 && productInputModeRef.current === 'photo') {
+        productViewsRef.current = storedSet.views;
+        productRefSpecRef.current = storedSet.refSpec;
+        productReconstructionRef.current = storedSet.reconstruction;
+        setProductViews(storedSet.views);
+        setProductRefSpec(storedSet.refSpec);
+        setProductReconstruction(storedSet.reconstruction);
+        setProductPhotoValid(true);
+      }
     }
-  }, [selectedProductId, boxPhotos, savedProducts]);
+  }, [selectedProductId, boxPhotos, boxCaptureSets, savedProducts]);
 
   const sortedSavedProducts = useMemo(
     () =>
@@ -835,15 +849,26 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     setJustSavedProduct(false);
     setHasEstimatedDims(false);
     const savedPhoto = boxPhotos[found.id] ?? null;
-    const hasSavedPhoto = Boolean(found.hasPhoto && (savedPhoto ?? found.photoAssetPath));
+    const storedCapture = boxCaptureSets[found.id] ?? null;
+    const hasSavedViews = Boolean(storedCapture && Object.keys(storedCapture.views).length > 0);
+    const hasSavedPhoto = Boolean(found.hasPhoto && (savedPhoto ?? found.photoAssetPath ?? hasSavedViews));
     const nextMode: 'photo' | 'manual' =
       !hasSavedPhoto && found.measurementStatus === 'manual' ? 'manual' : 'photo';
     productInputModeRef.current = nextMode;
     setProductInputMode(nextMode);
-    productViewsRef.current = {};
-    productReconstructionRef.current = null;
-    setProductViews({});
-    setProductReconstruction(null);
+    if (nextMode === 'photo' && storedCapture && Object.keys(storedCapture.views).length > 0) {
+      productViewsRef.current = storedCapture.views;
+      productRefSpecRef.current = storedCapture.refSpec;
+      productReconstructionRef.current = storedCapture.reconstruction;
+      setProductViews(storedCapture.views);
+      setProductRefSpec(storedCapture.refSpec);
+      setProductReconstruction(storedCapture.reconstruction);
+    } else {
+      productViewsRef.current = {};
+      productReconstructionRef.current = null;
+      setProductViews({});
+      setProductReconstruction(null);
+    }
     setProductPhotoUrl(savedPhoto);
     setProductPhotoValid(hasSavedPhoto);
     setDimText({
@@ -862,9 +887,17 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     const now = new Date().toISOString();
     // Only update an existing saved product when it is actively selected (not when saving a demo/fresh product)
     const id = isSavedProductActive ? selectedProductId : `prod-${Date.now()}`;
+    const hasActiveViews = !isManualProductMode && Object.keys(productViews).length > 0;
+    const primaryViewThumb =
+      productViews.front?.previewDataUrl ??
+      productViews.side?.previewDataUrl ??
+      productViews.top?.previewDataUrl ??
+      productViews.angled?.previewDataUrl ??
+      Object.values(productViews).find((v) => Boolean(v?.previewDataUrl))?.previewDataUrl ??
+      null;
     const uploadedDataUrl =
-      !isManualProductMode && productPhotoValid && productPhotoUrl && productPhotoUrl.startsWith('data:image/')
-        ? productPhotoUrl
+      !isManualProductMode && productPhotoValid && (primaryViewThumb ?? productPhotoUrl)?.startsWith('data:image/')
+        ? (primaryViewThumb ?? productPhotoUrl)!
         : null;
     const presetAssetPath = isManualProductMode
       ? undefined
@@ -874,6 +907,15 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
           ? (product.photoAssetPath ?? undefined)
           : undefined;
     const hasAnyPhoto = !isManualProductMode && Boolean(uploadedDataUrl || presetAssetPath);
+    const nextCaptureSet: PersistedBoxCaptureSet | null = hasActiveViews
+      ? {
+          boxId: id,
+          refSpec: productRefSpec,
+          views: productViews,
+          reconstruction: productReconstruction,
+          updatedAt: now,
+        }
+      : null;
 
     const savedPayload: SavedProduct = {
       ...product,
@@ -894,7 +936,11 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
       updatedAt: now,
     };
 
-    onSaveProduct(savedPayload, isManualProductMode ? null : (uploadedDataUrl ?? (presetAssetPath ? undefined : null)));
+    onSaveProduct(
+      savedPayload,
+      isManualProductMode ? null : (uploadedDataUrl ?? (presetAssetPath ? undefined : null)),
+      nextCaptureSet
+    );
     setHasEstimatedDims(false);
     setJustSavedProduct(true);
   };
@@ -1443,7 +1489,7 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                   <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                     {isManualProductMode
                       ? liveValidationErrors.length === 0
-                        ? 'Manual (User-entered)'
+                        ? 'User Entered · Manual'
                         : 'Enter positive L × W × H'
                       : productReconstruction
                         ? hasEstimatedDims
@@ -1452,19 +1498,19 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
                             ? 'Verified'
                             : isProductCalibrationMissingOnly
                               ? liveValidationErrors.length === 0
-                                ? 'Manual Confirmed'
+                                ? 'User Entered · Manual Confirmed'
                                 : 'Needs More Information'
                               : productReconstruction.status === 'insufficient-data' &&
                                   liveValidationErrors.length > 0
                                 ? 'Needs More Information'
                                 : product.measurementStatus === 'manual'
-                                  ? 'Manual Confirmed'
+                                  ? 'User Entered · Manual Confirmed'
                                   : 'Confirmed'
                         : product.measurementStatus === 'verified'
                           ? 'Photo (Verified)'
                           : product.measurementStatus === 'estimated'
                             ? 'Photo (Estimated)'
-                            : 'Manual'}
+                            : 'User Entered · Manual'}
                   </span>
                 </div>
                 {!isManualProductMode && hasEstimatedDims && (

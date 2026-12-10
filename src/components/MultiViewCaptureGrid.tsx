@@ -921,7 +921,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="font-semibold">
-                Photo status: {allPhotosStageAAccepted ? 'Photo Accepted' : 'Action Needed'}
+                Photo status: {allPhotosStageAAccepted ? 'Photo Accepted' : 'Unable to Read (Action Needed)'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold">
@@ -951,6 +951,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             </p>
           )}
           <p className="leading-snug opacity-90">{reconstruction.cautionMessage}</p>
+          {allPhotosStageAAccepted && !reconstruction.dimensionsCm && (
+            <p className="text-[10px] font-semibold leading-snug">
+              Automatic measurement is unavailable for this photo. You can enter the dimensions manually to continue.
+            </p>
+          )}
           {isCalibrationMissingOnly && missingRefEntries[0]?.data.errorMessage && (
             <p className="text-[10px] leading-snug opacity-90">
               {missingRefEntries[0].data.errorMessage}

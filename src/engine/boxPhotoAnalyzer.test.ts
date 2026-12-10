@@ -1904,5 +1904,18 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     const shadedBoxCues = analyzeRgbaVisualCues(shadedKraftBox, 400, 300);
     expect(shadedBoxCues.imageQualityOk).toBe(true);
     expect(classifyBoxImageContent(shadedBoxCues, '').valid).toBe(true);
+
+    // 5. Full-frame close-up product photo (object reaches perimeter with crisp interior edges) must be ACCEPTED
+    const closeupFullFramePhone = mkRgba(400, 300, (x, y) => {
+      // Dark screen bezel reaches borders; bright silver camera bar & icons inside
+      if (x >= 90 && x <= 310 && y >= 65 && y <= 235) {
+        if (y >= 80 && y <= 115 && x >= 110 && x <= 290) return [215, 222, 232];
+        return [68, 86, 128];
+      }
+      return [28, 34, 42];
+    });
+    const closeupCues = analyzeRgbaVisualCues(closeupFullFramePhone, 400, 300);
+    expect(closeupCues.imageQualityOk).toBe(true);
+    expect(classifyProductImageContent(closeupCues, '').valid).toBe(true);
   });
 });

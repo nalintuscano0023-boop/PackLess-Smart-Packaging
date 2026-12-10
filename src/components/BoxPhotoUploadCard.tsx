@@ -881,7 +881,7 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     const parsedVal = parseStrictPositiveNumber(fieldValue);
     if (isManualBoxMode || !boxReconstruction) {
       return parsedVal !== null ? (
-        <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">Manual</span>
+        <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">User Entered</span>
       ) : null;
     }
     const matchesRec =
@@ -901,10 +901,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Estimated</span>;
     }
     if (onlyMissingBoxRef && parsedVal === null) {
-      return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Manual</span>;
+      return <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">User Entered</span>;
     }
     return parsedVal !== null ? (
-      <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">Manual</span>
+      <span className="ml-1 text-[10px] font-medium text-[var(--text-secondary)]">User Entered</span>
     ) : (
       <span className="ml-1 text-[10px] font-semibold text-[var(--amber-text)]">Needs More Information</span>
     );

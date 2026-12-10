@@ -181,7 +181,7 @@ export function App() {
     let active = true;
     const boxIds = boxes.map((b) => b.id);
     const allIds = [...boxIds, ...savedProducts.map((p) => p.id)];
-    Promise.all([loadAllBoxPhotos(allIds), loadAllBoxCaptureSets(boxIds)]).then(
+    Promise.all([loadAllBoxPhotos(allIds), loadAllBoxCaptureSets(allIds)]).then(
       ([loadedPhotos, loadedCaptureSets]) => {
         if (!active) return;
         const hydratedThumbs: Record<string, string> = { ...loadedPhotos };
@@ -358,7 +358,11 @@ export function App() {
     );
   };
 
-  const handleSaveProduct = (item: SavedProduct, photoDataUrl?: string | null) => {
+  const handleSaveProduct = (
+    item: SavedProduct,
+    photoDataUrl?: string | null,
+    captureSet?: PersistedBoxCaptureSet | null
+  ) => {
     setSelectedProductId(item.id);
     setSavedProducts((prev) => {
       const rest = prev.filter((p) => p.id !== item.id);
@@ -377,6 +381,20 @@ export function App() {
         void deleteBoxPhoto(item.id);
       }
     }
+    if (captureSet !== undefined) {
+      if (captureSet) {
+        const syncedCaptureSet: PersistedBoxCaptureSet = { ...captureSet, boxId: item.id };
+        setBoxCaptureSets((prev) => ({ ...prev, [item.id]: syncedCaptureSet }));
+        void saveBoxCaptureSet(item.id, syncedCaptureSet);
+      } else {
+        setBoxCaptureSets((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        void deleteBoxCaptureSet(item.id);
+      }
+    }
   };
 
   const handleDeleteSavedProduct = (id: string) => {
@@ -386,7 +404,13 @@ export function App() {
       delete next[id];
       return next;
     });
+    setBoxCaptureSets((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     void deleteBoxPhoto(id);
+    void deleteBoxCaptureSet(id);
     if (selectedProductId === id) {
       setSelectedProductId('');
     }
