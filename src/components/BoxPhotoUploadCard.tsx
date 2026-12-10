@@ -511,7 +511,10 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       wallStrengthExplicitRef.current,
       [viewId]
     );
-    if (result.valid && result.ocrRawText) {
+    if (
+      (!result.rejectedReason || result.rejectedReason === 'missing-reference') &&
+      result.ocrRawText
+    ) {
       setStampInput(result.ocrRawText);
       applyParsedStamp(result.parsedStamp, true);
     }

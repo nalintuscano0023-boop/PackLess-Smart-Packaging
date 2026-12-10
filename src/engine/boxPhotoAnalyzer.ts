@@ -2342,24 +2342,162 @@ function encodeCompressedPhoto(canvas: HTMLCanvasElement): string {
   throw new Error('Could not compress image to a safe browser storage size.');
 }
 
-async function decodeImageFile(file: File): Promise<HTMLImageElement> {
-  const objectUrl = URL.createObjectURL(file);
+function readBlobViaFileReader(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('FileReader is unavailable in this environment.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read image bytes from the selected file.'));
+      }
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('The selected image file could not be read.'));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+async function rasterizeBitmapToPngBlob(file: File): Promise<Blob> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    throw new Error('ImageBitmap decoding unavailable.');
+  }
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() =>
+    createImageBitmap(file)
+  );
   try {
-    return await new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () =>
-        reject(
-          new Error('Image decoding failed. The file may be corrupted or use an unsupported image codec.')
-        );
-      img.src = objectUrl;
-    });
+    const c = document.createElement('canvas');
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const ctx = c.getContext('2d');
+    if (!ctx) throw new Error('Canvas context unavailable.');
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('Could not serialize decoded bitmap.');
+    return blob;
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    bmp.close();
   }
 }
 
-async function decodeOrientedImageSource(file: File): Promise<{
+function inferSafeImageMime(file: { name?: string; type?: string }): string {
+  const raw = (file.type || '').toLowerCase().trim();
+  if (ACCEPTED_IMAGE_MIME_TYPES.has(raw)) {
+    return raw === 'image/jpg' ? 'image/jpeg' : raw;
+  }
+  const name = (file.name || '').toLowerCase();
+  if (/\.png$/.test(name)) return 'image/png';
+  if (/\.webp$/.test(name)) return 'image/webp';
+  return 'image/jpeg';
+}
+
+/**
+ * Immediately materializes a transient browser `File` (e.g., from `<input type="file">`, drag-and-drop,
+ * mobile gallery pickers, or cloud folders like OneDrive) into an immutable RAM-backed `File` copy
+ * so scoped OS/browser file permissions cannot expire mid-analysis (`NotReadableError`).
+ */
+export async function materializeUploadFile(file: File): Promise<File> {
+  const validation = validatePhotoFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error ?? 'Invalid photo file.');
+  }
+  const safeMime = inferSafeImageMime(file);
+  const safeName = file.name || `photo.${safeMime.split('/')[1] || 'jpg'}`;
+
+  const tryReadArrayBuffer = async (): Promise<ArrayBuffer> => {
+    try {
+      return await file.arrayBuffer();
+    } catch (arrayBufErr) {
+      if (typeof FileReader !== 'function') {
+        throw arrayBufErr;
+      }
+      try {
+        return await readBlobViaFileReader(file);
+      } catch (readerErr) {
+        const isArrayBufPerm =
+          typeof DOMException !== 'undefined' &&
+          arrayBufErr instanceof DOMException &&
+          (arrayBufErr.name === 'NotReadableError' ||
+            arrayBufErr.name === 'SecurityError' ||
+            arrayBufErr.name === 'NotFoundError');
+        throw isArrayBufPerm ? arrayBufErr : readerErr;
+      }
+    }
+  };
+
+  try {
+    let buf: ArrayBuffer;
+    try {
+      buf = await tryReadArrayBuffer();
+    } catch (firstErr) {
+      await new Promise((r) => setTimeout(r, 75));
+      try {
+        buf = await tryReadArrayBuffer();
+      } catch {
+        try {
+          const pngBlob = await rasterizeBitmapToPngBlob(file);
+          const pngBuf = await pngBlob.arrayBuffer();
+          return new File([pngBuf], `${safeName.replace(/\.[^.]+$/, '')}.png`, {
+            type: 'image/png',
+            lastModified: file.lastModified || Date.now(),
+          });
+        } catch {
+          throw firstErr;
+        }
+      }
+    }
+    const copy = new Uint8Array(buf.byteLength);
+    copy.set(new Uint8Array(buf));
+    return new File([copy], safeName, {
+      type: safeMime,
+      lastModified: file.lastModified || Date.now(),
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+    const isPermErr =
+      (typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        (err.name === 'NotReadableError' ||
+          err.name === 'SecurityError' ||
+          err.name === 'NotFoundError')) ||
+      /could not be read|permission problems|notreadable/i.test(rawMsg);
+    if (isPermErr) {
+      throw new Error(
+        `Could not read "${safeName}" from your device or cloud folder (temporary file access expired after selecting the file). Save a local copy or re-select the photo from your gallery and try again.`
+      );
+    }
+    throw new Error(rawMsg || `Could not read "${safeName}". Please select the photo again.`);
+  }
+}
+
+async function decodeImageFile(file: Blob): Promise<{ img: HTMLImageElement; cleanup: () => void }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(
+          new Error('Image decoding failed. The file may be corrupted or use an unsupported image codec.')
+        );
+      el.src = objectUrl;
+    });
+    return {
+      img,
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+async function decodeOrientedImageSource(file: Blob): Promise<{
   source: CanvasImageSource;
   width: number;
   height: number;
@@ -2375,15 +2513,25 @@ async function decodeOrientedImageSource(file: File): Promise<{
         cleanup: () => bitmap.close(),
       };
     } catch {
-      // Fall back to HTMLImageElement if createImageBitmap options are unsupported
+      try {
+        const bitmap = await createImageBitmap(file);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => bitmap.close(),
+        };
+      } catch {
+        // Fall back to HTMLImageElement if createImageBitmap fails on this blob
+      }
     }
   }
-  const img = await decodeImageFile(file);
+  const { img, cleanup } = await decodeImageFile(file);
   return {
     source: img,
     width: img.naturalWidth || img.width,
     height: img.naturalHeight || img.height,
-    cleanup: () => {},
+    cleanup,
   };
 }
 
@@ -2528,15 +2676,12 @@ export async function analyzeSideDepthPhoto(
   previewDataUrl: string;
   pixelsPerCm: number;
 }> {
-  const validation = validatePhotoFile(sideFile);
-  if (!validation.valid) {
-    throw new Error(validation.error ?? 'Invalid side view photo.');
-  }
-  const headerBuf = await sideFile.slice(0, 16).arrayBuffer();
+  const bufferedSideFile = await materializeUploadFile(sideFile);
+  const headerBuf = await bufferedSideFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error('The side photo does not look like a valid JPG, PNG, or WebP image.');
   }
-  const decoded = await decodeOrientedImageSource(sideFile);
+  const decoded = await decodeOrientedImageSource(bufferedSideFile);
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
@@ -2721,19 +2866,15 @@ export function estimateBoxDimensionsFromAnalysis(
  * visual + optional on-device TextDetector OCR analysis on an uploaded box photo.
  */
 export async function analyzeBoxPhoto(file: File): Promise<BoxPhotoAnalysisResult> {
-  const validation = validatePhotoFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error ?? 'Invalid photo file.');
-  }
+  const bufferedFile = await materializeUploadFile(file);
 
-  // Read magic header bytes before decoding
-  const headerSlice = file.slice(0, 16);
-  const headerBuf = await headerSlice.arrayBuffer();
+  // Read magic header bytes from immutable in-memory buffer before decoding
+  const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
   }
 
-  const decoded = await decodeOrientedImageSource(file);
+  const decoded = await decodeOrientedImageSource(bufferedFile);
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
@@ -3294,17 +3435,14 @@ export async function analyzeProductPhoto(
   file: File,
   savedProducts: SavedProduct[] = []
 ): Promise<ProductPhotoSuggestion> {
-  const validation = validatePhotoFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error ?? 'Invalid photo file.');
-  }
+  const bufferedFile = await materializeUploadFile(file);
 
-  const headerBuf = await file.slice(0, 16).arrayBuffer();
+  const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error('The file does not look like a valid JPG, PNG, or WebP image.');
   }
 
-  const decoded = await decodeOrientedImageSource(file);
+  const decoded = await decodeOrientedImageSource(bufferedFile);
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (srcW < 10 || srcH < 10) {
@@ -3722,17 +3860,14 @@ export async function analyzeCaptureView(
   refSpec: CalibrationReferenceSpec,
   options?: { requireOpenInterior?: boolean }
 ): Promise<CapturedViewAnalysis> {
-  const validation = validatePhotoFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error ?? 'Invalid photo file.');
-  }
-  const headerBuf = await file.slice(0, 16).arrayBuffer();
+  const bufferedFile = await materializeUploadFile(file);
+  const headerBuf = await bufferedFile.slice(0, 16).arrayBuffer();
   if (!hasValidImageMagicBytes(new Uint8Array(headerBuf))) {
     throw new Error(
       'Unsupported image format. The file does not contain valid JPG, PNG, or WebP image data.'
     );
   }
-  const decoded = await decodeOrientedImageSource(file);
+  const decoded = await decodeOrientedImageSource(bufferedFile);
   const srcW = decoded.width;
   const srcH = decoded.height;
   if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW < 10 || srcH < 10) {

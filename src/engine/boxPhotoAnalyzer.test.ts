@@ -14,6 +14,7 @@ import {
   inferDetectedViewAngle,
   inferProductSuggestions,
   mapPointHomography,
+  materializeUploadFile,
   measureCalibratedDualView,
   measureImageSharpness,
   parsePrintedBoxText,
@@ -1644,5 +1645,87 @@ describe('PackLess Box Photo Analysis & Storage', () => {
     expect(dimCues.imageQualityOk).toBe(true);
     expect(dimCues.edgeClipped).toBe(false);
     expect(classifyProductImageContent(dimCues, '').valid).toBe(true);
+  });
+
+  it('materializes browser File bytes into RAM so subsequent source permission revocation (NotReadableError) does not break processing', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const original = new File([pngBytes], 'gallery-photo.png', { type: 'image/png' });
+    let sourceRevoked = false;
+    Object.defineProperty(original, 'arrayBuffer', {
+      configurable: true,
+      value: async () => {
+        if (sourceRevoked) {
+          throw new DOMException(
+            'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+            'NotReadableError'
+          );
+        }
+        return pngBytes.buffer.slice(0);
+      },
+    });
+
+    // Materialize immediately while transient file handle is still readable
+    const buffered = await materializeUploadFile(original);
+    // Simulate OS/gallery/OneDrive handle expiration right after selection
+    sourceRevoked = true;
+    await expect(original.arrayBuffer()).rejects.toThrow(/could not be read/i);
+
+    // Buffered RAM copy stays readable across multiple passes and preserves header bytes
+    const firstRead = new Uint8Array(await buffered.arrayBuffer());
+    const secondRead = new Uint8Array(await buffered.slice(0, 8).arrayBuffer());
+    expect(Array.from(firstRead)).toEqual(Array.from(pngBytes));
+    expect(Array.from(secondRead)).toEqual(Array.from(pngBytes.slice(0, 8)));
+    expect(buffered.name).toBe('gallery-photo.png');
+    expect(buffered.type).toBe('image/png');
+  });
+
+  it('recovers from transient NotReadableError on retry and surfaces a clear retry message when permanently unreadable', async () => {
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]);
+    const transientFile = new File([jpgBytes], 'onedrive-item.jpg', { type: 'image/jpeg' });
+    let attempts = 0;
+    Object.defineProperty(transientFile, 'arrayBuffer', {
+      configurable: true,
+      value: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new DOMException(
+            'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+            'NotReadableError'
+          );
+        }
+        return jpgBytes.buffer.slice(0);
+      },
+    });
+
+    const recovered = await materializeUploadFile(transientFile);
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(new Uint8Array(await recovered.arrayBuffer())).toEqual(jpgBytes);
+
+    const lockedFile = new File([jpgBytes], 'locked-photo.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(lockedFile, 'arrayBuffer', {
+      configurable: true,
+      value: async () => {
+        throw new DOMException(
+          'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+          'NotReadableError'
+        );
+      },
+    });
+    await expect(materializeUploadFile(lockedFile)).rejects.toThrow(
+      /Could not read "locked-photo\.jpg".*temporary file access expired/i
+    );
+  });
+
+  it('extracts printed box stamp dimensions cleanly even when no separate CR80 card reference is in frame', () => {
+    const parsed = parsePrintedBoxText('Heavy Duty Carton 32 x 24 x 16 cm');
+    expect(parsed).toMatchObject({
+      length: 32,
+      width: 24,
+      height: 16,
+      unit: 'cm',
+      matchedText: '32 x 24 x 16 cm',
+      materialHint: 'heavy-duty',
+      confidence: 'high',
+    });
   });
 });

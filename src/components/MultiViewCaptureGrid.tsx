@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_CALIBRATION_REFERENCES,
   analyzeCaptureView,
+  materializeUploadFile,
 } from '../engine/boxPhotoAnalyzer';
 
 interface MultiViewCaptureGridProps {
@@ -144,6 +145,18 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   const [loadingDemoId, setLoadingDemoId] = useState<string | null>(null);
   const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const clearEpochRef = useRef(0);
+  const nextReqIdRef = useRef(1);
+  const slotReqIdsRef = useRef<Partial<Record<CaptureViewId, number>>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onProcessingChange?.(false);
+    };
+  }, [onProcessingChange]);
 
   const demoExamples = targetKind === 'box' ? BOX_DEMO_EXAMPLES : PRODUCT_DEMO_EXAMPLES;
   const isProcessing = Boolean(loadingSlot || loadingDemoId);
@@ -154,14 +167,28 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
 
   useEffect(() => {
     const presentViews = Object.values(views).filter(Boolean);
-    if (presentViews.length === 0 && activeDemoId !== null) {
-      setActiveDemoId(null);
-      setSlotError(null);
+    if (presentViews.length === 0) {
+      clearEpochRef.current += 1;
+      slotReqIdsRef.current = {};
+      if (activeDemoId !== null) {
+        setActiveDemoId(null);
+        setSlotError(null);
+      }
     }
   }, [views, activeDemoId]);
 
-  const handleReplaceFile = async (viewId: CaptureViewId, file: File | undefined | null) => {
+  const handleReplaceFile = async (
+    viewId: CaptureViewId,
+    file: File | undefined | null,
+    inputEl?: HTMLInputElement | null
+  ) => {
     if (!file) return;
+    // Start copying file bytes to memory synchronously before any await or input reset
+    const materializePromise = materializeUploadFile(file);
+    const reqId = nextReqIdRef.current++;
+    slotReqIdsRef.current[viewId] = reqId;
+    const startClearEpoch = clearEpochRef.current;
+
     setSlotError(null);
     const hasOtherDemo = ORDERED_VIEW_SLOTS.some(
       (id) => id !== viewId && Boolean(views[id]?.isDemoExample)
@@ -171,25 +198,42 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     }
     setLoadingSlot(viewId);
     try {
-      const result = await analyzeCaptureView(file, viewId, targetKind, refSpec);
+      const safeFile = await materializePromise;
+      const targetInp = inputEl ?? inputRefs.current[viewId];
+      if (targetInp) targetInp.value = '';
+      if (!mountedRef.current || slotReqIdsRef.current[viewId] !== reqId || clearEpochRef.current !== startClearEpoch) {
+        return;
+      }
+      const result = await analyzeCaptureView(safeFile, viewId, targetKind, refSpec);
+      if (!mountedRef.current || slotReqIdsRef.current[viewId] !== reqId || clearEpochRef.current !== startClearEpoch) {
+        return;
+      }
       onUpdateView(viewId, result);
       if (!result.valid && result.rejectedReason !== 'missing-reference' && result.errorMessage) {
         setSlotError(`${viewId.toUpperCase()}: ${result.errorMessage}`);
       }
     } catch (err) {
+      if (!mountedRef.current || slotReqIdsRef.current[viewId] !== reqId || clearEpochRef.current !== startClearEpoch) {
+        return;
+      }
       setSlotError(
         `${viewId.toUpperCase()}: ${
           err instanceof Error ? err.message : `Image decoding failed for ${viewId} view.`
         }`
       );
     } finally {
-      setLoadingSlot((prev) => (prev === viewId ? null : prev));
-      const inp = inputRefs.current[viewId];
-      if (inp) inp.value = '';
+      const targetInp = inputEl ?? inputRefs.current[viewId];
+      if (targetInp) targetInp.value = '';
+      if (mountedRef.current) {
+        setLoadingSlot((prev) => (prev === viewId ? null : prev));
+      }
     }
   };
 
-  const handleAddFiles = async (fileList: FileList | File[] | undefined | null) => {
+  const handleAddFiles = async (
+    fileList: FileList | File[] | undefined | null,
+    inputEl?: HTMLInputElement | null
+  ) => {
     const files = fileList ? Array.from(fileList) : [];
     if (files.length === 0) return;
 
@@ -198,7 +242,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
       setSlotError(
         `Maximum of ${MAX_CAPTURE_PHOTOS} photos allowed (${MAX_CAPTURE_PHOTOS}/${MAX_CAPTURE_PHOTOS}). Replace or remove a photo before adding another.`
       );
-      if (addInputRef.current) addInputRef.current.value = '';
+      if (inputEl ?? addInputRef.current) (inputEl ?? addInputRef.current)!.value = '';
       return;
     }
 
@@ -209,6 +253,20 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         ? `Maximum of ${MAX_CAPTURE_PHOTOS} photos allowed — ${overflowCount} extra photo${overflowCount === 1 ? ' was' : 's were'} skipped.`
         : null;
 
+    // Immediately materialize ALL selected files into RAM in parallel before awaiting or resetting input.value
+    const startClearEpoch = clearEpochRef.current;
+    const assigned = toProcess.map((rawFile, idx) => {
+      const slotId = freeSlots[idx];
+      const reqId = nextReqIdRef.current++;
+      slotReqIdsRef.current[slotId] = reqId;
+      return {
+        slotId,
+        reqId,
+        rawName: rawFile.name,
+        materializePromise: materializeUploadFile(rawFile),
+      };
+    });
+
     setSlotError(overflowMsg);
     const hasExistingDemo = ORDERED_VIEW_SLOTS.some((id) => Boolean(views[id]?.isDemoExample));
     if (!hasExistingDemo) {
@@ -216,12 +274,28 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
     }
 
     try {
-      for (let i = 0; i < toProcess.length; i++) {
-        const slotId = freeSlots[i];
-        const file = toProcess[i];
+      const settledReads = await Promise.allSettled(assigned.map((a) => a.materializePromise));
+      if (inputEl ?? addInputRef.current) (inputEl ?? addInputRef.current)!.value = '';
+
+      for (let i = 0; i < assigned.length; i++) {
+        if (!mountedRef.current || clearEpochRef.current !== startClearEpoch) break;
+        const { slotId, reqId, rawName } = assigned[i];
+        if (slotReqIdsRef.current[slotId] !== reqId) continue;
+
+        const readResult = settledReads[i];
+        if (readResult.status === 'rejected') {
+          const reason = readResult.reason;
+          const msg = reason instanceof Error ? reason.message : `Could not read ${rawName}.`;
+          setSlotError(overflowMsg ? `${overflowMsg} ${msg}` : msg);
+          continue;
+        }
+
         setLoadingSlot(slotId);
         try {
-          const result = await analyzeCaptureView(file, slotId, targetKind, refSpec);
+          const result = await analyzeCaptureView(readResult.value, slotId, targetKind, refSpec);
+          if (!mountedRef.current || slotReqIdsRef.current[slotId] !== reqId || clearEpochRef.current !== startClearEpoch) {
+            continue;
+          }
           onUpdateView(slotId, result);
           if (
             !result.valid &&
@@ -233,15 +307,20 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             );
           }
         } catch (err) {
+          if (!mountedRef.current || slotReqIdsRef.current[slotId] !== reqId || clearEpochRef.current !== startClearEpoch) {
+            continue;
+          }
           setSlotError(
-            err instanceof Error ? err.message : `Image decoding failed for ${file.name}.`
+            err instanceof Error ? err.message : `Image decoding failed for ${rawName}.`
           );
         } finally {
-          setLoadingSlot((prev) => (prev === slotId ? null : prev));
+          if (mountedRef.current) {
+            setLoadingSlot((prev) => (prev === slotId ? null : prev));
+          }
         }
       }
     } finally {
-      if (addInputRef.current) addInputRef.current.value = '';
+      if (inputEl ?? addInputRef.current) (inputEl ?? addInputRef.current)!.value = '';
     }
   };
 
@@ -527,7 +606,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
             ? 'Upload cardboard box photo (1 to 4)'
             : 'Upload product photo (1 to 4)'
         }
-        onChange={(e) => void handleAddFiles(e.target.files)}
+        onChange={(e) => {
+          const inp = e.currentTarget;
+          const picked = inp.files ? Array.from(inp.files) : [];
+          void handleAddFiles(picked, inp);
+        }}
       />
 
       {/* Flexible 1-4 Photo Upload Area */}
@@ -539,7 +622,8 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            void handleAddFiles(e.dataTransfer.files);
+            const picked = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+            void handleAddFiles(picked, addInputRef.current);
           }}
           className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)] hover:bg-[var(--bg-surface)] px-4 py-5 text-center transition-colors flex flex-col items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
         >
@@ -570,7 +654,8 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            void handleAddFiles(e.dataTransfer.files);
+            const picked = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+            void handleAddFiles(picked, addInputRef.current);
           }}
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -602,7 +687,11 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                     accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                     className="hidden"
                     aria-label={replaceAriaLabel}
-                    onChange={(e) => void handleReplaceFile(slotId, e.target.files?.[0])}
+                    onChange={(e) => {
+                      const inp = e.currentTarget;
+                      const picked = inp.files?.[0];
+                      void handleReplaceFile(slotId, picked, inp);
+                    }}
                   />
 
                   <div className="flex items-center justify-between gap-1 text-[10px] font-semibold">
@@ -659,6 +748,8 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            clearEpochRef.current += 1;
+                            delete slotReqIdsRef.current[slotId];
                             setSlotError(null);
                             const hasOtherDemo = ORDERED_VIEW_SLOTS.some(
                               (otherId) =>
