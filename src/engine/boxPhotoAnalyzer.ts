@@ -1196,14 +1196,14 @@ function detectRectangularMarkerCandidate(
       if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) continue;
 
       if (darkOrMidBg) {
-        // White/cream card or paper sheet on dark/mid surface (tolerates warm indoor/beige table lighting)
-        if (!kraft && lum >= Math.max(148, bgLum + 20) && chroma <= 48) {
+        // White/cream/light-tinted card or paper sheet on dark/mid surface (tolerates beige/wood tables)
+        if (!kraft && lum >= Math.max(140, bgLum + 14) && chroma <= 58) {
           mask[gy * cols + gx] = 1;
         }
       } else {
         // White table / light countertop: detect non-kraft bounded card contrasting with table
         const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-        if (!kraft && bgDiff >= 42) {
+        if (!kraft && bgDiff >= 32) {
           mask[gy * cols + gx] = 1;
         }
       }
@@ -2013,7 +2013,7 @@ export function analyzeRgbaVisualCues(
         }
         // Expand foreground bounds cleanly using either backdrop difference OR strong interior edges
         // (supports complex room/table backgrounds and screenshots cleanly).
-        if (bgDiff > 50 || (inInterior && hasEdge && effectiveBackdropDiff > 24)) {
+        if (bgDiff > 38 || (inInterior && hasEdge && effectiveBackdropDiff > 24)) {
           if (x < subjMinX) subjMinX = x;
           if (x > subjMaxX) subjMaxX = x;
           if (y < subjMinY) subjMinY = y;

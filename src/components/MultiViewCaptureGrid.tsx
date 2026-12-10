@@ -186,6 +186,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
   ) => {
     if (!file) return;
     // Start copying file bytes to memory synchronously before any await or input reset
+    onProcessingChange?.(true);
     const materializePromise = materializeUploadFile(file);
     const reqId = nextReqIdRef.current++;
     slotReqIdsRef.current[viewId] = reqId;
@@ -256,6 +257,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         : null;
 
     // Immediately materialize ALL selected files into RAM in parallel before awaiting or resetting input.value
+    onProcessingChange?.(true);
     const startClearEpoch = clearEpochRef.current;
     const assigned = toProcess.map((rawFile, idx) => {
       const slotId = freeSlots[idx];
@@ -354,6 +356,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
 
     setSlotError(null);
     setLoadingDemoId(demo.id);
+    onProcessingChange?.(true);
     try {
       const entries = await Promise.all(
         viewIds.map(async (viewId) => {

@@ -387,7 +387,12 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
       });
     } else if (reconstruction?.partialDimensionsCm && !hasHardRejected) {
       const partial = reconstruction.partialDimensionsCm;
-      const hadMultiViewDims = Boolean(previousResult?.dimensionsCm);
+      const hadMultiViewDims = Boolean(
+        previousResult?.dimensionsCm ||
+          (initialBox &&
+            initialBox.measurementStatus !== 'manual' &&
+            manualEditEpochRef.current === analysisStartManualEpochRef.current)
+      );
       setLength(String(partial.axis1Cm));
       setWidth(String(partial.axis2Cm));
       if (hadMultiViewDims) {
@@ -607,7 +612,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
     if (parsed.unit !== null) {
       setUnit(parsed.unit);
     }
-    if (parsed.dimensionBasisHint !== null) {
+    if (
+      parsed.dimensionBasisHint !== null &&
+      !(
+        onlyFillMissing &&
+        (boxReconstructionRef.current?.dimensionsCm ||
+          boxReconstructionRef.current?.partialDimensionsCm)
+      )
+    ) {
       setDimensionBasis(parsed.dimensionBasisHint);
     }
     if (parsed.materialHint !== null) {
