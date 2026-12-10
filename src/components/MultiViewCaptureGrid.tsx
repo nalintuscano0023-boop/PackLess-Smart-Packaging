@@ -756,10 +756,10 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
                       </span>
                     ) : isStageBCalError ? (
                       <span
-                        title="Photo Accepted · Calibration Issue"
+                        title="Photo Accepted · Calibration Unavailable"
                         className="inline-flex items-center gap-0.5 text-[9px] text-[var(--amber-text)] shrink-0"
                       >
-                        <AlertTriangle className="w-2.5 h-2.5" /> Cal. Failed
+                        <Ruler className="w-2.5 h-2.5" /> Calibration N/A
                       </span>
                     ) : stageAAccepted ? (
                       <span
@@ -903,7 +903,7 @@ export const MultiViewCaptureGrid: React.FC<MultiViewCaptureGridProps> = ({
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>
-            Photo uploaded successfully. {stageBAttentionSlot.errorMessage} You can still enter Length, Breadth and Height manually below.
+            Photo Accepted · Calibration unavailable: {stageBAttentionSlot.errorMessage} You can still enter Length, Breadth and Height manually below.
           </span>
         </div>
       ) : null}

@@ -166,6 +166,14 @@ export interface CapturedViewAnalysis {
   suggestedName?: string;
   suggestedFragile?: boolean;
   suggestedKeepUpright?: boolean;
+  matchedSpec?: {
+    name: string;
+    lengthCm: number;
+    widthCm: number;
+    heightCm: number;
+    source: 'verified-model' | 'printed-spec';
+    dimensionBasis?: 'internal' | 'external';
+  } | null;
   imageFingerprint?: string;
   calibrationInputFingerprint?: string;
   calibrationVersion?: string;

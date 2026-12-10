@@ -344,6 +344,7 @@ export interface CalibrationDiagnostic {
     | 'low-contrast'
     | 'unsupported-reference';
   message: string;
+  candidateRect?: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
 export interface ImageSharpnessMetrics {
@@ -1007,6 +1008,7 @@ function detectRulerCandidate(
             reasonCode: 'clipped-edge',
             message:
               'Ruler touches the frame border and is partially cut off. Keep the entire ruler visible beside the object.',
+            candidateRect: { minX, minY, maxX, maxY },
           };
         }
         continue;
@@ -1018,6 +1020,7 @@ function detectRulerCandidate(
             reasonCode: 'partially-occluded',
             message:
               'Ruler appears partially covered or overlapping another object. Keep the full ruler edges unobstructed.',
+            candidateRect: { minX, minY, maxX, maxY },
           };
         }
         continue;
@@ -1393,6 +1396,7 @@ function detectRectangularMarkerCandidate(
         bestDiagnostic = {
           reasonCode: 'too-small',
           message: 'Candidate reference marker is too small in the photo. Move the camera closer to the item and card.',
+          candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
         };
       }
       continue;
@@ -1400,10 +1404,20 @@ function detectRectangularMarkerCandidate(
     if (frameFrac > 0.42 || ratio > 3.5) continue;
 
     if (solidity < 0.78) {
-      if (!markerClipped && meanCandLum >= 110 && solidity >= 0.45 && edgeRatio >= 0.25) {
+      if (
+        !bestDiagnostic &&
+        !markerClipped &&
+        frameFrac <= 0.16 &&
+        ratio <= 2.35 &&
+        meanCandLum >= 155 &&
+        solidity >= 0.45 &&
+        edgeRatio >= 0.3 &&
+        meanBorderGrad >= 14
+      ) {
         bestDiagnostic = {
           reasonCode: 'partially-occluded',
           message: 'Reference marker appears partially covered or overlapping another object. Keep all 4 edges clear and unblocked.',
+          candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
         };
       }
       continue;
@@ -1429,6 +1443,7 @@ function detectRectangularMarkerCandidate(
         bestDiagnostic = {
           reasonCode: 'perspective-tilt',
           message: 'Reference rectangle appears heavily elongated by perspective tilt. Hold camera flat above the measurement plane.',
+          candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
         };
       }
       continue;
@@ -1439,6 +1454,7 @@ function detectRectangularMarkerCandidate(
         bestDiagnostic = {
           reasonCode: 'blurry-marker',
           message: 'Reference card border is too blurry or washed out against the surface. Refocus or place the card on a contrasting backdrop.',
+          candidateRect: { minX: c.minX, minY: c.minY, maxX: c.maxX, maxY: c.maxY },
         };
       }
       continue;
@@ -2112,6 +2128,14 @@ export function analyzeRgbaVisualCues(
         'Photo is clear, but only one rectangular shape was visible without a separate calibration marker beside it. Place the card next to the item, or enter dimensions manually.',
     };
     seg = segmentPass(undefined);
+  }
+
+  // Never mistake an ordinary white/bright product or white box itself for a separate reference marker
+  if (calibrationDiagnostic?.candidateRect) {
+    const diagSeg = segmentPass(calibrationDiagnostic.candidateRect);
+    if (diagSeg.fgPixels < Math.max(32, diagSeg.totalSamples * 0.01)) {
+      calibrationDiagnostic = null;
+    }
   }
 
   let upperCenterPixels = 0;
@@ -4221,6 +4245,28 @@ export async function analyzeCaptureView(
     });
   }
 
+  const viewMatchedSpec: CapturedViewAnalysis['matchedSpec'] =
+    targetKind === 'product' &&
+    prodMeta?.estimatedDimensions &&
+    (prodMeta.measurementMethod === 'verified-model' || prodMeta.measurementMethod === 'printed-spec')
+      ? {
+          name: prodMeta.suggestedName || 'Measured Product',
+          lengthCm: Number(fromMm(toMm(prodMeta.estimatedDimensions.length, prodMeta.estimatedDimensions.unit), 'cm').toFixed(1)),
+          widthCm: Number(fromMm(toMm(prodMeta.estimatedDimensions.width, prodMeta.estimatedDimensions.unit), 'cm').toFixed(1)),
+          heightCm: Number(fromMm(toMm(prodMeta.estimatedDimensions.height, prodMeta.estimatedDimensions.unit), 'cm').toFixed(1)),
+          source: prodMeta.measurementMethod,
+        }
+      : targetKind === 'box' && parsedStamp.length && parsedStamp.width && parsedStamp.height
+        ? {
+            name: 'Printed Carton Specification',
+            lengthCm: Number(fromMm(toMm(parsedStamp.length, parsedStamp.unit ?? 'cm'), 'cm').toFixed(1)),
+            widthCm: Number(fromMm(toMm(parsedStamp.width, parsedStamp.unit ?? 'cm'), 'cm').toFixed(1)),
+            heightCm: Number(fromMm(toMm(parsedStamp.height, parsedStamp.unit ?? 'cm'), 'cm').toFixed(1)),
+            source: 'printed-spec',
+            ...(parsedStamp.dimensionBasisHint ? { dimensionBasis: parsedStamp.dimensionBasisHint } : {}),
+          }
+        : null;
+
   const markerCheck = evaluateMarkerAgainstRefSpec({
     refSpec,
     markerKind: rawMarkerKind,
@@ -4260,6 +4306,7 @@ export async function analyzeCaptureView(
       detectedViewRole: detectedAngle.role,
       detectedViewLabel: detectedAngle.label,
       measuredPlaneCm: null,
+      ...(viewMatchedSpec ? { matchedSpec: viewMatchedSpec } : {}),
       ...(prodMeta
         ? {
             categoryHint: prodMeta.category,
@@ -4332,6 +4379,7 @@ export async function analyzeCaptureView(
     detectedViewRole: detectedAngle.role,
     detectedViewLabel: detectedAngle.label,
     measuredPlaneCm,
+    ...(viewMatchedSpec ? { matchedSpec: viewMatchedSpec } : {}),
     ...(prodMeta
       ? {
           categoryHint: prodMeta.category,
@@ -4464,7 +4512,10 @@ function buildLineageRecord(
   )}`;
 
   const anyHardInvalid = presentIds.some(
-    (id) => !views[id]?.valid && views[id]?.rejectedReason !== 'missing-reference'
+    (id) =>
+      !views[id]?.valid &&
+      views[id]?.rejectedReason !== 'missing-reference' &&
+      views[id]?.rejectedReason !== 'invalid-calibration'
   );
   const processingStatus: PipelineProcessingStatus =
     presentIds.length === 0
@@ -4603,10 +4654,16 @@ export function solveMultiViewReconstruction(
     (v) => Boolean(v.valid && v.foregroundPx && v.calibrationDetected)
   );
   const hardInvalidViews = presentViews.filter(
-    (v) => !v.valid && v.rejectedReason !== 'missing-reference'
+    (v) =>
+      !v.valid &&
+      v.rejectedReason !== 'missing-reference' &&
+      v.rejectedReason !== 'invalid-calibration'
   );
   const missingRefViews = presentViews.filter(
-    (v) => isStageAPhotoAccepted(v) && !v.valid && v.rejectedReason === 'missing-reference'
+    (v) =>
+      isStageAPhotoAccepted(v) &&
+      !v.valid &&
+      (v.rejectedReason === 'missing-reference' || v.rejectedReason === 'invalid-calibration')
   );
 
   if (stageARejectedViews.length > 0) {
@@ -4652,10 +4709,94 @@ export function solveMultiViewReconstruction(
   }
 
   if (validViews.length === 0) {
+    const specView = presentViews.find(
+      (v) => isStageAPhotoAccepted(v) && Boolean(v.matchedSpec)
+    );
+    if (specView?.matchedSpec) {
+      const ms = specView.matchedSpec;
+      if (isBox) {
+        const parsedMat = presentViews.map((v) => v.parsedStamp.materialHint).find(Boolean) ?? null;
+        const wallMm =
+          options.establishedWallThicknessMm ??
+          (parsedMat
+            ? getWallThicknessMm(parsedMat)
+            : options.materialType
+              ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
+              : MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall);
+        const deductWalls = ms.dimensionBasis !== 'internal';
+        const wallDeductionMm = deductWalls ? wallMm * 2 : 0;
+        const wallCm = wallDeductionMm / 10;
+        const sortedBox = [
+          Math.max(0.5, ms.lengthCm - wallCm),
+          Math.max(0.5, ms.widthCm - wallCm),
+          Math.max(0.5, ms.heightCm - wallCm),
+        ]
+          .map((n) => Number(n.toFixed(1)))
+          .sort((a, b) => b - a);
+        const boxDims = { length: sortedBox[0], width: sortedBox[1], height: sortedBox[2] };
+        const boxStatus: DimensionSourceStatus =
+          ms.dimensionBasis === 'internal' ? 'verified' : 'estimated';
+        const lineage = buildLineageRecord(views, options, boxStatus, boxDims);
+        return {
+          status: boxStatus,
+          photoAccepted: stageAccepted,
+          stageAMessage: 'Photo Accepted · Analysis Completed',
+          dimensionsCm: boxDims,
+          partialDimensionsCm: null,
+          isInternalBox: true,
+          wallDeductionMm,
+          crossViewDiscrepancyPct: null,
+          cameraCalibrated: false,
+          missingViews: [],
+          lineage,
+          summaryMessage:
+            ms.dimensionBasis === 'internal'
+              ? `Printed internal box dimensions: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm.`
+              : `Estimated internal box space: ${boxDims.length} × ${boxDims.width} × ${boxDims.height} cm (−${wallDeductionMm} mm walls from carton label).`,
+          cautionMessage:
+            ms.dimensionBasis === 'internal'
+              ? 'Read internal box dimensions from printed carton stamp. Confirm actual fit clearance below.'
+              : ms.dimensionBasis === 'external'
+                ? `Converted printed external dimensions to usable internal space (−${wallDeductionMm} mm wall thickness). Confirm actual wall thickness below.`
+                : `Printed carton label read (${ms.lengthCm} × ${ms.widthCm} × ${ms.heightCm} cm) and converted with −${wallDeductionMm} mm wall allowance — confirm whether printed label is internal or external.`,
+        };
+      }
+
+      const sortedProd = [ms.lengthCm, ms.widthCm, ms.heightCm]
+        .map((n) => Number(n.toFixed(1)))
+        .sort((a, b) => b - a);
+      const prodDims = { length: sortedProd[0], width: sortedProd[1], height: sortedProd[2] };
+      const lineage = buildLineageRecord(views, options, 'verified', prodDims);
+      return {
+        status: 'verified',
+        photoAccepted: stageAccepted,
+        stageAMessage: 'Photo Accepted · Analysis Completed',
+        dimensionsCm: prodDims,
+        partialDimensionsCm: null,
+        isInternalBox: false,
+        wallDeductionMm: 0,
+        crossViewDiscrepancyPct: null,
+        cameraCalibrated: false,
+        missingViews: [],
+        lineage,
+        summaryMessage:
+          ms.source === 'verified-model'
+            ? `Verified model spec (${ms.name}): ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`
+            : `Printed product label: ${prodDims.length} × ${prodDims.width} × ${prodDims.height} cm.`,
+        cautionMessage:
+          ms.source === 'verified-model'
+            ? `Loaded verified manufacturer dimensions for ${ms.name} — adjust if item includes outer retail packaging.`
+            : 'Dimensions read from printed specification on packaging — confirm before optimizing.',
+      };
+    }
+
     const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
     if (missingRefViews.length > 0) {
       const refLabel =
         options.refSpec?.label ?? 'Credit/Debit/ID Card, A4 Sheet, Physical Ruler, or Checkerboard';
+      const hasUncertainCal = missingRefViews.some(
+        (v) => v.rejectedReason === 'invalid-calibration'
+      );
       return {
         status: 'insufficient-data',
         photoAccepted: stageAccepted,
@@ -4667,8 +4808,12 @@ export function solveMultiViewReconstruction(
         crossViewDiscrepancyPct: null,
         cameraCalibrated: false,
         missingViews: missingRefViews.map((v) => v.viewId),
-        summaryMessage: 'Needs More Information · Add a known-size reference or enter dimensions',
-        cautionMessage: `Photo accepted and object identified, but physical scale information (${refLabel}) is missing. Upload another useful view with the reference beside the item or enter dimensions manually below.`,
+        summaryMessage: hasUncertainCal
+          ? 'Needs More Information · Calibration unavailable from photo'
+          : 'Needs More Information · Add a known-size reference or enter dimensions',
+        cautionMessage: hasUncertainCal
+          ? `Photo accepted and usable, but reference calibration is unavailable (${missingRefViews[0]?.errorMessage ?? 'marker could not be validated'}). Add a clear ${refLabel} beside the item or enter dimensions manually below.`
+          : `Photo accepted and object identified, but physical scale information (${refLabel}) is missing. Upload another useful view with the reference beside the item or enter dimensions manually below.`,
         lineage,
       };
     }
@@ -4693,9 +4838,9 @@ export function solveMultiViewReconstruction(
   // Case 1: 1 valid calibrated view -> compute 2 visible axes honestly; never fabricate depth or reuse scale on uncalibrated photos
   if (validViews.length === 1) {
     const single = validViews[0];
-    const wSingle = single.foregroundPx!.width / single.calibrationDetected!.pixelsPerCm;
-    const hSingle = single.foregroundPx!.height / single.calibrationDetected!.pixelsPerCm;
-    if (!Number.isFinite(wSingle) || !Number.isFinite(hSingle) || wSingle <= 0 || hSingle <= 0) {
+    const extW = single.foregroundPx!.width / single.calibrationDetected!.pixelsPerCm;
+    const extH = single.foregroundPx!.height / single.calibrationDetected!.pixelsPerCm;
+    if (!Number.isFinite(extW) || !Number.isFinite(extH) || extW <= 0 || extH <= 0) {
       const lineage = buildLineageRecord(views, options, 'insufficient-data', null);
       return {
         status: 'insufficient-data',
@@ -4713,6 +4858,20 @@ export function solveMultiViewReconstruction(
       };
     }
 
+    const parsedMatSingle = single.parsedStamp.materialHint ?? null;
+    const wallMmSingle = isBox
+      ? options.establishedWallThicknessMm ??
+        (parsedMatSingle
+          ? getWallThicknessMm(parsedMatSingle)
+          : options.materialType
+            ? MATERIAL_PRESETS_SAFE_DEFAULTS[options.materialType].wall
+            : MATERIAL_PRESETS_SAFE_DEFAULTS['single-wall'].wall)
+      : 0;
+    const wallDeductionSingleMm = isBox ? wallMmSingle * 2 : 0;
+    const wallCmSingle = wallDeductionSingleMm / 10;
+    const wSingle = isBox ? Math.max(0.5, extW - wallCmSingle) : extW;
+    const hSingle = isBox ? Math.max(0.5, extH - wallCmSingle) : extH;
+
     const major = Number(Math.max(wSingle, hSingle).toFixed(1));
     const minor = Number(Math.min(wSingle, hSingle).toFixed(1));
     const isBottleOrTall =
@@ -4723,7 +4882,7 @@ export function solveMultiViewReconstruction(
         ? ` ${missingRefViews.map((v) => v.detectedViewLabel || v.viewId).join(', ')} lacked a scale reference (one photo's reference cannot calibrate another separate photo)—place a reference there too or enter depth manually.`
         : '';
     const note = isBox
-      ? `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth and internal clearance require a perpendicular view with a reference (or enter the 3rd size manually).${missingRefNote}`
+      ? `Single photo measured ${major} × ${minor} cm internal axes (−${wallDeductionSingleMm} mm walls). Hidden depth requires a perpendicular view with a reference (or enter the 3rd internal dimension manually).${missingRefNote}`
       : isBottleOrTall
         ? `Visible height & width measured (${major} × ${minor} cm); hidden depth cannot be verified from a single side photo without a top/perpendicular calibrated photo (or enter depth manually).${missingRefNote}`
         : `Single photo measured ${major} × ${minor} cm on the visible plane. Hidden depth cannot be inferred from one 2D photo — add 1 perpendicular photo with the reference or enter depth manually.${missingRefNote}`;
@@ -4736,7 +4895,7 @@ export function solveMultiViewReconstruction(
       dimensionsCm: null,
       partialDimensionsCm: { axis1Cm: major, axis2Cm: minor, axis3Cm: null, note },
       isInternalBox: isBox,
-      wallDeductionMm: 0,
+      wallDeductionMm: wallDeductionSingleMm,
       crossViewDiscrepancyPct: null,
       cameraCalibrated: Boolean(single.calibrationDetected?.cameraCalibrated),
       missingViews:

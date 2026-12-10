@@ -1948,4 +1948,136 @@ describe('PackLess Box Photo Analysis & Storage', () => {
       ).valid
     ).toBe(true);
   });
+
+  it('prevents false partially-occluded marker rejections on ordinary white products/boxes, deducts walls on single-view boxes, and extracts OCR carton specs', () => {
+    const mkRgba = (
+      w: number,
+      h: number,
+      pixelFn: (x: number, y: number) => [number, number, number]
+    ): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b] = pixelFn(x, y);
+          const idx = (y * w + x) * 4;
+          buf[idx] = r;
+          buf[idx + 1] = g;
+          buf[idx + 2] = b;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 1. Open white mailer box without any CR80 card must NEVER trigger 'partially-occluded'
+    const openWhiteMailer = mkRgba(420, 320, (x, y) => {
+      if (x >= 70 && x <= 350 && y >= 55 && y <= 265) {
+        if (x >= 95 && x <= 325 && y >= 75 && y <= 145) return [64, 66, 70];
+        return [236, 236, 234];
+      }
+      return [110, 114, 118];
+    });
+    const whiteMailerCues = analyzeRgbaVisualCues(
+      openWhiteMailer,
+      420,
+      320,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(whiteMailerCues.calibrationDetected).toBeNull();
+    expect(whiteMailerCues.calibrationDiagnostic?.reasonCode ?? null).not.toBe('partially-occluded');
+
+    // 2. White ceramic mug / notched bright product alone must NEVER trigger 'partially-occluded'
+    const notchedWhiteProduct = mkRgba(400, 300, (x, y) => {
+      if (x >= 120 && x <= 290 && y >= 70 && y <= 240 && !(x > 220 && y < 170)) {
+        return [240, 240, 238];
+      }
+      return [72, 76, 82];
+    });
+    const solitaryProductCues = analyzeRgbaVisualCues(
+      notchedWhiteProduct,
+      400,
+      300,
+      DEFAULT_CALIBRATION_REFERENCES['credit-card']
+    );
+    expect(solitaryProductCues.calibrationDetected).toBeNull();
+    expect(solitaryProductCues.calibrationDiagnostic).toBeNull();
+
+    // 3. Single calibrated box view deducts wall thickness into usable internal axes (never raw external cm)
+    const emptyStamp = parsePrintedBoxText('');
+    const singleBoxView: CapturedViewAnalysis = {
+      viewId: 'front',
+      valid: true,
+      photoAccepted: true,
+      measurementReliable: true,
+      rejectedReason: null,
+      errorMessage: null,
+      previewDataUrl: 'data:image/jpeg;base64,box1',
+      foregroundPx: { width: 300, height: 150 }, // 30 x 15 cm external at 10 px/cm
+      edgeClipped: false,
+      imageQualityOk: true,
+      calibrationDetected: { label: 'CR80', pixelsPerCm: 10, kind: 'credit-card' },
+      checkerboardDetected: false,
+      structureState: 'closed',
+      ocrRawText: '',
+      parsedStamp: emptyStamp,
+      imageFingerprint: 'fp-single-box',
+    };
+    const singleBoxRec = solveMultiViewReconstruction(
+      { front: singleBoxView },
+      { targetKind: 'box', materialType: 'single-wall', establishedWallThicknessMm: 3 }
+    );
+    expect(singleBoxRec.partialDimensionsCm?.axis1Cm).toBe(29.4);
+    expect(singleBoxRec.partialDimensionsCm?.axis2Cm).toBe(14.4);
+    expect(singleBoxRec.partialDimensionsCm?.axis3Cm).toBeNull();
+    expect(singleBoxRec.wallDeductionMm).toBe(6);
+
+    // 4. Printed box dimensions OCR in capture workflow converts external carton label to internal cm
+    const printedBoxView: CapturedViewAnalysis = {
+      ...singleBoxView,
+      valid: false,
+      measurementReliable: false,
+      rejectedReason: 'missing-reference',
+      calibrationDetected: null,
+      ocrRawText: 'Outside 32 x 22 x 16 cm Double Wall',
+      parsedStamp: parsePrintedBoxText('Outside 32 x 22 x 16 cm Double Wall'),
+      matchedSpec: {
+        name: 'Printed Carton Specification',
+        lengthCm: 32,
+        widthCm: 22,
+        heightCm: 16,
+        source: 'printed-spec',
+        dimensionBasis: 'external',
+      },
+    };
+    const printedBoxRec = solveMultiViewReconstruction(
+      { front: printedBoxView },
+      { targetKind: 'box', materialType: 'double-wall' }
+    );
+    expect(printedBoxRec.status).toBe('estimated');
+    expect(printedBoxRec.isInternalBox).toBe(true);
+    expect(printedBoxRec.wallDeductionMm).toBe(12);
+    expect(printedBoxRec.dimensionsCm).toEqual({ length: 30.8, width: 20.8, height: 14.8 });
+
+    // 5. Verified product model spec populates dimensions cleanly even without reference card
+    const verifiedModelProductView: CapturedViewAnalysis = {
+      ...singleBoxView,
+      valid: false,
+      measurementReliable: false,
+      rejectedReason: 'missing-reference',
+      calibrationDetected: null,
+      matchedSpec: {
+        name: 'Apple iPhone 15',
+        lengthCm: 14.8,
+        widthCm: 7.2,
+        heightCm: 0.8,
+        source: 'verified-model',
+      },
+    };
+    const prodSpecRec = solveMultiViewReconstruction(
+      { front: verifiedModelProductView },
+      { targetKind: 'product' }
+    );
+    expect(prodSpecRec.status).toBe('verified');
+    expect(prodSpecRec.dimensionsCm).toEqual({ length: 14.8, width: 7.2, height: 0.8 });
+  });
 });

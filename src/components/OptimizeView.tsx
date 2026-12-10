@@ -499,7 +499,13 @@ export const OptimizeView: React.FC<OptimizeViewProps> = ({
     } else if (hasMissingRefOnly || hasStageBIncomplete) {
       // Stage A passed (photo is accepted and classified cleanly), Stage B could not compute full 3D dims:
       // preserve accepted photo preview, inferred product/view classification, and allow manual dimension entry
-      const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
+      const hadAutoDims = Boolean(
+        previousResult?.dimensionsCm ||
+          previousResult?.partialDimensionsCm ||
+          ((currentProduct.measurementStatus === 'verified' ||
+            currentProduct.measurementStatus === 'estimated') &&
+            productManualEditEpochRef.current === productAnalysisStartEpochRef.current)
+      );
       setProductPhotoValid(true);
       setHasEstimatedDims(false);
       setSubmittedRun(null);

@@ -413,7 +413,14 @@ export const BoxPhotoUploadCard: React.FC<BoxPhotoUploadCardProps> = ({
         reconstruction,
       });
     } else if (hasMissingRefOnly || hasStageBIncomplete) {
-      const hadAutoDims = Boolean(previousResult?.dimensionsCm || previousResult?.partialDimensionsCm);
+      const hadAutoDims = Boolean(
+        previousResult?.dimensionsCm ||
+          previousResult?.partialDimensionsCm ||
+          (initialBox &&
+            (initialBox.measurementStatus === 'verified' ||
+              initialBox.measurementStatus === 'estimated') &&
+            manualEditEpochRef.current === analysisStartManualEpochRef.current)
+      );
       if (hadAutoDims || hasHardRejected) {
         setLength('');
         setWidth('');
